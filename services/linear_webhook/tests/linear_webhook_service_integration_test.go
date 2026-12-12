@@ -93,10 +93,10 @@ func TestRegisterAgentSession_Success_WhenFirstSessionBecomesMain(t *testing.T) 
 	require.Len(t, fakeLinearClient.PostedActivities(), 1)
 	assert.Equal(t, "linear-session-1", fakeLinearClient.PostedActivities()[0].LinearAgentSessionUuid)
 	assert.Equal(t, infra.ThoughtLinearAgentActivityTypeEnum, fakeLinearClient.PostedActivities()[0].ActivityContent.Type)
-	require.Len(t, fakeAgentRunService.StartedRuns, 1)
-	assert.Equal(t, agentSession.Uuid, fakeAgentRunService.StartedRuns[0].AgentSessionUuid)
-	assert.Equal(t, issue.Uuid, fakeAgentRunService.StartedRuns[0].IssueUuid)
-	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", fakeAgentRunService.StartedRuns[0].Prompt)
+	require.Len(t, fakeAgentRunService.StartedRuns(), 1)
+	assert.Equal(t, agentSession.Uuid, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid)
+	assert.Equal(t, issue.Uuid, fakeAgentRunService.StartedRuns()[0].IssueUuid)
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", fakeAgentRunService.StartedRuns()[0].Prompt)
 }
 
 func TestRegisterAgentSession_Success_WhenSecondSessionBecomesMain(t *testing.T) {
@@ -124,7 +124,7 @@ func TestRegisterAgentSession_Success_WhenNewMentionContinuesCliSessionOfSameAge
 	ctx := context.Background()
 
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.CodexAgentKindEnum, "linear-session-1", "linear-issue-1")))
-	require.NoError(t, testDependencies.CentralRepo.AgentSessionWriteRepo.SetCliSessionId(ctx, fakeAgentRunService.StartedRuns[0].AgentSessionUuid, "codex-thread-1"))
+	require.NoError(t, testDependencies.CentralRepo.AgentSessionWriteRepo.SetCliSessionId(ctx, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid, "codex-thread-1"))
 
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-3", agentSessionModel.CodexAgentKindEnum, "linear-session-3", "linear-issue-1")))
@@ -135,12 +135,12 @@ func TestRegisterAgentSession_Success_WhenNewMentionContinuesCliSessionOfSameAge
 	secondCodexAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-3")
 	require.NoError(t, err)
 
-	require.Len(t, fakeAgentRunService.StartedRuns, 3)
+	require.Len(t, fakeAgentRunService.StartedRuns(), 3)
 	assert.Nil(t, claudeAgentSession.CliSessionId)
-	assert.False(t, fakeAgentRunService.StartedRuns[1].ResumeCliSession)
+	assert.False(t, fakeAgentRunService.StartedRuns()[1].ResumeCliSession)
 	require.NotNil(t, secondCodexAgentSession.CliSessionId)
 	assert.Equal(t, "codex-thread-1", *secondCodexAgentSession.CliSessionId)
-	assert.True(t, fakeAgentRunService.StartedRuns[2].ResumeCliSession)
+	assert.True(t, fakeAgentRunService.StartedRuns()[2].ResumeCliSession)
 }
 
 func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
@@ -155,7 +155,7 @@ func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
 
 	assert.Equal(t, int64(1), agentSessionCount)
 	assert.Len(t, fakeLinearClient.PostedActivities(), 1)
-	assert.Len(t, fakeAgentRunService.StartedRuns, 1)
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
 }
 
 func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
@@ -170,7 +170,7 @@ func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
 	assert.Equal(t, int64(0), issueCount)
 	require.Len(t, fakeLinearClient.PostedActivities(), 1)
 	assert.Equal(t, infra.ErrorLinearAgentActivityTypeEnum, fakeLinearClient.PostedActivities()[0].ActivityContent.Type)
-	assert.Empty(t, fakeAgentRunService.StartedRuns)
+	assert.Empty(t, fakeAgentRunService.StartedRuns())
 }
 
 func TestRegisterAgentSession_Failure_WhenAgentKindIsMissing(t *testing.T) {
@@ -193,10 +193,10 @@ func TestRouteAgentSessionPrompt_Success_WhenMessageResumesSession(t *testing.T)
 		PromptBody:             "Also add a test.",
 	}))
 
-	require.Len(t, fakeAgentRunService.StartedRuns, 2)
-	followUpRun := fakeAgentRunService.StartedRuns[1]
+	require.Len(t, fakeAgentRunService.StartedRuns(), 2)
+	followUpRun := fakeAgentRunService.StartedRuns()[1]
 	assert.True(t, followUpRun.ResumeCliSession)
-	assert.Equal(t, fakeAgentRunService.StartedRuns[0].AgentSessionUuid, followUpRun.AgentSessionUuid)
+	assert.Equal(t, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid, followUpRun.AgentSessionUuid)
 	assert.Equal(t, "linear-session-1", followUpRun.LinearAgentSessionUuid)
 	assert.Contains(t, followUpRun.Prompt, "Also add a test.")
 }
@@ -219,7 +219,7 @@ func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testi
 		LinearAgentSessionUuid: "linear-session-1",
 	}))
 
-	assert.Len(t, fakeAgentRunService.StartedRuns, 1)
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenSessionIsUnknown(t *testing.T) {
@@ -232,5 +232,5 @@ func TestRouteAgentSessionPrompt_Success_WhenSessionIsUnknown(t *testing.T) {
 		PromptBody:             "Also add a test.",
 	}))
 
-	assert.Empty(t, fakeAgentRunService.StartedRuns)
+	assert.Empty(t, fakeAgentRunService.StartedRuns())
 }

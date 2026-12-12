@@ -69,13 +69,24 @@ func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActiv
 
 // FakeAgentRunService records each started run and runs nothing.
 type FakeAgentRunService struct {
-	StartedRuns []agentRunServicePackage.StartAgentRunInput
+	startedRunsMutex sync.Mutex
+	startedRuns      []agentRunServicePackage.StartAgentRunInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunServicePackage.StartAgentRunInput) error {
-	fakeAgentRunService.StartedRuns = append(fakeAgentRunService.StartedRuns, *input)
+	fakeAgentRunService.startedRunsMutex.Lock()
+	defer fakeAgentRunService.startedRunsMutex.Unlock()
+
+	fakeAgentRunService.startedRuns = append(fakeAgentRunService.startedRuns, *input)
 
 	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StartedRuns() []agentRunServicePackage.StartAgentRunInput {
+	fakeAgentRunService.startedRunsMutex.Lock()
+	defer fakeAgentRunService.startedRunsMutex.Unlock()
+
+	return append([]agentRunServicePackage.StartAgentRunInput{}, fakeAgentRunService.startedRuns...)
 }
 
 // NewTestDatabase opens a new SQLite file in a temporary folder with the production constructor.

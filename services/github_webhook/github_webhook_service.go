@@ -3,7 +3,10 @@ package github_webhook
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/davidh16/coding-agent-bridge/logger"
@@ -11,17 +14,28 @@ import (
 	pullRequestModel "github.com/davidh16/coding-agent-bridge/models/pull_request"
 	webhookDeliveryModel "github.com/davidh16/coding-agent-bridge/models/webhook_delivery"
 	"github.com/davidh16/coding-agent-bridge/repos"
+	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
 	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
 	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
 	pullRequestRepo "github.com/davidh16/coding-agent-bridge/repos/pull_request"
 	webhookDeliveryRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_delivery"
 	"github.com/davidh16/coding-agent-bridge/services"
+	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
 	"github.com/davidh16/coding-agent-bridge/validator"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// The verbs take the pull request number and the comments.
+const pullRequestCommentsPromptFormat = `New comments on pull request #%d:
+
+%s
+
+Work on the comments, and push your changes to the branch of the pull request. When a comment asks a question, answer it on the pull request with "gh pr comment".`
+
+const pullRequestCommentSeparator = "\n\n---\n\n"
 
 // Matches a Linear issue identifier such as "ENG-123" inside a branch name.
 var linearIssueIdentifierPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*-[0-9]+`)
@@ -41,6 +55,11 @@ type GithubWebhookService struct {
 	issueReadRepo            issueRepo.IssueReadRepoInterface
 	pullRequestReadRepo      pullRequestRepo.PullRequestReadRepoInterface
 	pullRequestWriteRepo     pullRequestRepo.PullRequestWriteRepoInterface
+	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
+	agentRunService          agentRunServicePackage.AgentRunServiceInterface
+	// Empty lets no comment reach an agent.
+	allowedCommentLogins map[string]struct{}
+	commentCollector     *pullRequestCommentCollector
 }
 
 func NewGithubWebhookService(
@@ -53,8 +72,25 @@ func NewGithubWebhookService(
 	issueReadRepo issueRepo.IssueReadRepoInterface,
 	pullRequestReadRepo pullRequestRepo.PullRequestReadRepoInterface,
 	pullRequestWriteRepo pullRequestRepo.PullRequestWriteRepoInterface,
+	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
+	agentRunService agentRunServicePackage.AgentRunServiceInterface,
+	commentCollectionWait time.Duration,
 ) *GithubWebhookService {
+	allowedCommentLogins := map[string]struct{}{}
+
+	// GITHUB_ALLOWED_LOGINS is a comma-separated list of GitHub logins, such as "davidh16,octocat".
+	for _, allowedCommentLogin := range strings.Split(os.Getenv("GITHUB_ALLOWED_LOGINS"), ",") {
+		allowedCommentLogin = strings.ToLower(strings.TrimSpace(allowedCommentLogin))
+		if allowedCommentLogin != "" {
+			allowedCommentLogins[allowedCommentLogin] = struct{}{}
+		}
+	}
+
 	return &GithubWebhookService{
+		agentSessionReadRepo:     agentSessionReadRepo,
+		agentRunService:          agentRunService,
+		allowedCommentLogins:     allowedCommentLogins,
+		commentCollector:         newPullRequestCommentCollector(commentCollectionWait),
 		inputValidator:           inputValidator,
 		appLogger:                appLogger,
 		unitOfWork:               unitOfWork,
@@ -168,7 +204,7 @@ func (githubWebhookService *GithubWebhookService) RegisterPullRequest(ctx contex
 	return nil
 }
 
-// RoutePullRequestComment finds the main session of the issue that a pull request comment belongs to.
+// RoutePullRequestComment sends a comment of an allowed person to the main session of the issue of the pull request.
 func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx context.Context, input *RoutePullRequestCommentInput) error {
 	if err := githubWebhookService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -176,6 +212,19 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 			sentinel_errors.InvalidWebhookInputErrMessage,
 			err,
 		)
+	}
+
+	_, senderIsAllowed := githubWebhookService.allowedCommentLogins[strings.ToLower(input.SenderLogin)]
+
+	if input.SenderIsBot || !senderIsAllowed || strings.TrimSpace(input.CommentBody) == "" {
+		githubWebhookService.appLogger.Info().
+			Str("event_name", input.EventName).
+			Str("sender_login", input.SenderLogin).
+			Bool("sender_is_bot", input.SenderIsBot).
+			Bool("sender_is_allowed", senderIsAllowed).
+			Msg("pull request comment is not for an agent, so the bridge ignores it")
+
+		return nil
 	}
 
 	err := githubWebhookService.webhookDeliveryWriteRepo.CreateWebhookDelivery(ctx, &webhookDeliveryModel.WebhookDelivery{
@@ -224,13 +273,66 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 	}
 
+	if issue.MainAgentSessionUuid == nil {
+		githubWebhookService.appLogger.Warn().
+			Str("issue_identifier", issue.Identifier).
+			Msg("the issue of the pull request has no main agent session, so the bridge ignores the comment")
+
+		return nil
+	}
+
+	mainAgentSession, err := githubWebhookService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, *issue.MainAgentSessionUuid)
+	if err != nil || mainAgentSession == nil {
+		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, errors.Join(errors.New("read the main agent session"), err))
+	}
+
+	formattedComment := fmt.Sprintf("Comment by @%s (%s):\n%s", input.SenderLogin, input.CommentUrl, input.CommentBody)
+
+	if input.CommentFilePath != "" {
+		formattedComment = fmt.Sprintf(
+			"Comment by @%s on %s, line %d (%s):\n%s",
+			input.SenderLogin,
+			input.CommentFilePath,
+			input.CommentLineNumber,
+			input.CommentUrl,
+			input.CommentBody,
+		)
+	}
+
+	if input.ReviewState != "" {
+		formattedComment = fmt.Sprintf(
+			"Review by @%s with state %s (%s):\n%s",
+			input.SenderLogin,
+			input.ReviewState,
+			input.CommentUrl,
+			input.CommentBody,
+		)
+	}
+
 	githubWebhookService.appLogger.Info().
 		Str("event_name", input.EventName).
 		Str("sender_login", input.SenderLogin).
 		Int("pull_request_number", input.PullRequestNumber).
 		Str("issue_identifier", issue.Identifier).
-		Interface("main_agent_session_uuid", issue.MainAgentSessionUuid).
+		Str("main_agent_session_uuid", mainAgentSession.Uuid).
 		Msg("pull request comment routed")
+
+	githubWebhookService.commentCollector.addComment(pullRequest.Uuid, formattedComment, func(formattedComments []string) {
+		err := githubWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+			AgentSessionUuid:       mainAgentSession.Uuid,
+			AgentKind:              mainAgentSession.AgentKind,
+			LinearAgentSessionUuid: mainAgentSession.LinearAgentSessionUuid,
+			IssueUuid:              issue.Uuid,
+			Prompt:                 fmt.Sprintf(pullRequestCommentsPromptFormat, input.PullRequestNumber, strings.Join(formattedComments, pullRequestCommentSeparator)),
+			ResumeCliSession:       true,
+		})
+		if err != nil {
+			githubWebhookService.appLogger.Error().
+				Err(err).
+				Int("pull_request_number", input.PullRequestNumber).
+				Msg("failed to start the agent run for the pull request comments")
+		}
+	})
 
 	return nil
 }

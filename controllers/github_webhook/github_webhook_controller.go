@@ -11,6 +11,8 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+const githubBotUserType = "Bot"
+
 const (
 	githubPullRequestEvent              = "pull_request"
 	githubIssueCommentEvent             = "issue_comment"
@@ -121,6 +123,20 @@ func (githubWebhookController *GithubWebhookController) ReceiveGithubWebhook(ech
 
 	if githubRequest.Sender != nil {
 		routeInput.SenderLogin = githubRequest.Sender.Login
+		routeInput.SenderIsBot = githubRequest.Sender.Type == githubBotUserType
+	}
+
+	if githubRequest.Comment != nil {
+		routeInput.CommentBody = githubRequest.Comment.Body
+		routeInput.CommentUrl = githubRequest.Comment.HtmlUrl
+		routeInput.CommentFilePath = githubRequest.Comment.Path
+		routeInput.CommentLineNumber = githubRequest.Comment.Line
+	}
+
+	if githubRequest.Review != nil {
+		routeInput.CommentBody = githubRequest.Review.Body
+		routeInput.CommentUrl = githubRequest.Review.HtmlUrl
+		routeInput.ReviewState = githubRequest.Review.State
 	}
 
 	if err := githubWebhookController.GithubWebhookService.RoutePullRequestComment(ctx, routeInput); err != nil {

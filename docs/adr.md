@@ -278,3 +278,13 @@
 - Decision: When a person writes in a Linear agent session, the bridge continues the CLI session of that agent session. It uses `claude -p --resume <id>` or `codex exec resume <id> -`, in the same worktree. When the agent session has no CLI session yet, the bridge starts a new one. A new agent session of an issue continues the CLI session of the newest earlier session of the same agent on that issue. A different agent starts a new CLI session. A run that comes while the issue has an active run waits in a queue for the issue. The bridge then posts a "thought" that says so. The runs of the queue start one after the other. The bridge ignores a prompt with the "stop" signal or with no text.
 - Why: A follow-up must keep what the agent already knows about the issue. A person also writes to the agent with a new mention in a comment, and Linear makes a new agent session for each mention. Claude cannot continue a Codex session, and Codex cannot continue a Claude session. Two runs in one worktree would change the same files at the same time. A message must not get lost because the agent is busy.
 - Effect: The queue is in memory, so a restart of the bridge loses it. The answer goes to the agent session in which the person wrote. Linear does not document the JSON path of the "stop" signal, so the bridge reads `agentActivity.signal`. A stop does not yet stop an active run.
+
+## ADR-032: Pull request comments of allowed people go to the main session
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/github_webhook/`, `controllers/github_webhook/`.
+- Decision: A comment, a line comment or a review on a pull request goes to the main agent session of the issue of the pull request. The bridge continues the CLI session of that agent session, through the queue of the issue. Only the logins in `GITHUB_ALLOWED_LOGINS` reach an agent. The bridge ignores comments of bots and comments with no text. The bridge waits 10 seconds after the last comment on a pull request. Then it sends all the comments of that time to the agent as one message. The agent answers a question on the pull request with `gh pr comment`, and its final message goes to Linear.
+- Why: An agent runs with full permissions, so a stranger's comment on a public repository must not control it. Bot comments include the comments of the agents and of the Linear integration, and an agent must not answer itself. A review with line comments arrives as several webhooks, and the agent must see the whole review before it starts.
+- Effect: An empty `GITHUB_ALLOWED_LOGINS` lets no comment reach an agent. The waiting comments are in memory, so a restart loses them. A review with no text, such as an approval, does not start a run.
+

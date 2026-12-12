@@ -13,4 +13,12 @@ type RoutePullRequestCommentInput struct {
 	RepositoryFullName string `validate:"required"`
 	PullRequestNumber  int    `validate:"required"`
 	SenderLogin        string
+	SenderIsBot        bool
+	CommentBody        string
+	CommentUrl         string
+	// CommentFilePath and CommentLineNumber are set for a comment on a line of code.
+	CommentFilePath   string
+	CommentLineNumber int
+	// ReviewState is set for a review, for example "changes_requested".
+	ReviewState string
 }

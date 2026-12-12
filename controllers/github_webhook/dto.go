@@ -8,6 +8,24 @@ type GithubWebhookRequest struct {
 	Sender       *GithubUser        `json:"sender"`
 	PullRequest  *GithubPullRequest `json:"pull_request"`
 	Issue        *GithubIssue       `json:"issue"`
+	// Comment is set in issue_comment and pull_request_review_comment events.
+	Comment *GithubComment `json:"comment"`
+	// Review is set in pull_request_review events.
+	Review *GithubReview `json:"review"`
+}
+
+type GithubComment struct {
+	Body    string `json:"body"`
+	HtmlUrl string `json:"html_url"`
+	// Path and Line are set for a comment on a line of code.
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
+type GithubReview struct {
+	Body    string `json:"body"`
+	HtmlUrl string `json:"html_url"`
+	State   string `json:"state"`
 }
 
 type GithubRepository struct {
@@ -16,6 +34,8 @@ type GithubRepository struct {
 
 type GithubUser struct {
 	Login string `json:"login" validate:"required"`
+	// Type is "Bot" for an app, and "User" for a person.
+	Type string `json:"type"`
 }
 
 type GithubPullRequest struct {

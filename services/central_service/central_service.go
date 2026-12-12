@@ -2,6 +2,7 @@ package central_service
 
 import (
 	"context"
+	"time"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
@@ -12,6 +13,9 @@ import (
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
 	"github.com/davidh16/coding-agent-bridge/validator"
 )
+
+// The bridge waits this long after the last comment on a pull request, so all comments of a review reach the agent together.
+const pullRequestCommentCollectionWait = 10 * time.Second
 
 type CentralService struct {
 	AgentRunService      agentRunServicePackage.AgentRunServiceInterface
@@ -72,6 +76,9 @@ func NewCentralService(
 		centralRepo.IssueReadRepo,
 		centralRepo.PullRequestReadRepo,
 		centralRepo.PullRequestWriteRepo,
+		centralRepo.AgentSessionReadRepo,
+		agentRunService,
+		pullRequestCommentCollectionWait,
 	)
 
 	projectService := projectServicePackage.NewProjectService(

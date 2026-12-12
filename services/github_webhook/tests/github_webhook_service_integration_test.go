@@ -5,6 +5,7 @@ package tests
 import (
 	"context"
 	"testing"
+	"time"
 
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
@@ -16,8 +17,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testCommentCollectionWait = 100 * time.Millisecond
+
 func newGithubWebhookTestService(t *testing.T) (*githubWebhookServicePackage.GithubWebhookService, *infrastructure.TestDependencies) {
 	t.Helper()
+
+	githubWebhookService, testDependencies, _ := newGithubWebhookTestServiceWithAgentRuns(t)
+
+	return githubWebhookService, testDependencies
+}
+
+func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServicePackage.GithubWebhookService, *infrastructure.TestDependencies, *infrastructure.FakeAgentRunService) {
+	t.Helper()
+
+	t.Setenv("GITHUB_ALLOWED_LOGINS", " DavidH16 , octocat")
+
+	fakeAgentRunService := &infrastructure.FakeAgentRunService{}
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 	ctx := context.Background()
@@ -55,9 +70,12 @@ func newGithubWebhookTestService(t *testing.T) (*githubWebhookServicePackage.Git
 		testDependencies.CentralRepo.IssueReadRepo,
 		testDependencies.CentralRepo.PullRequestReadRepo,
 		testDependencies.CentralRepo.PullRequestWriteRepo,
+		testDependencies.CentralRepo.AgentSessionReadRepo,
+		fakeAgentRunService,
+		testCommentCollectionWait,
 	)
 
-	return githubWebhookService, testDependencies
+	return githubWebhookService, testDependencies, fakeAgentRunService
 }
 
 func TestRegisterPullRequest_Success_WhenBranchNamesIssueInAnyCase(t *testing.T) {
@@ -118,27 +136,105 @@ func TestRegisterPullRequest_Failure_WhenPullRequestIsRegisteredByAnotherDeliver
 	assert.Contains(t, err.Error(), "already stored")
 }
 
-func TestRoutePullRequestComment_Success_WhenPullRequestIsKnown(t *testing.T) {
-	githubWebhookService, _ := newGithubWebhookTestService(t)
-	ctx := context.Background()
+func registerTestPullRequest(t *testing.T, githubWebhookService *githubWebhookServicePackage.GithubWebhookService) {
+	t.Helper()
 
-	require.NoError(t, githubWebhookService.RegisterPullRequest(ctx, &githubWebhookServicePackage.RegisterPullRequestInput{
+	require.NoError(t, githubWebhookService.RegisterPullRequest(context.Background(), &githubWebhookServicePackage.RegisterPullRequestInput{
 		DeliveryUuid:       "delivery-1",
 		RepositoryFullName: "davidh16/coding-agent-bridge",
 		PullRequestNumber:  7,
 		BranchName:         "eng-12",
 	}))
+}
 
-	routeInput := &githubWebhookServicePackage.RoutePullRequestCommentInput{
+func commentInput(deliveryUuid string, senderLogin string, commentBody string) *githubWebhookServicePackage.RoutePullRequestCommentInput {
+	return &githubWebhookServicePackage.RoutePullRequestCommentInput{
 		EventName:          "issue_comment",
-		DeliveryUuid:       "delivery-2",
+		DeliveryUuid:       deliveryUuid,
 		RepositoryFullName: "davidh16/coding-agent-bridge",
 		PullRequestNumber:  7,
-		SenderLogin:        "davidh16",
+		SenderLogin:        senderLogin,
+		CommentBody:        commentBody,
+		CommentUrl:         "https://github.com/davidh16/coding-agent-bridge/pull/7#issuecomment-1",
 	}
+}
 
-	assert.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
-	assert.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
+func TestRoutePullRequestComment_Success_WhenCommentResumesMainSession(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	registerTestPullRequest(t, githubWebhookService)
+
+	routeInput := commentInput("delivery-2", "davidh16", "Rename the function.")
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
+
+	require.Eventually(t, func() bool {
+		return len(fakeAgentRunService.StartedRuns()) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	time.Sleep(3 * testCommentCollectionWait)
+
+	startedRuns := fakeAgentRunService.StartedRuns()
+	require.Len(t, startedRuns, 1)
+	assert.Equal(t, "agent-session-1", startedRuns[0].AgentSessionUuid)
+	assert.Equal(t, agentSessionModel.CodexAgentKindEnum, startedRuns[0].AgentKind)
+	assert.Equal(t, "linear-session-1", startedRuns[0].LinearAgentSessionUuid)
+	assert.Equal(t, "issue-1", startedRuns[0].IssueUuid)
+	assert.True(t, startedRuns[0].ResumeCliSession)
+	assert.Contains(t, startedRuns[0].Prompt, "pull request #7")
+	assert.Contains(t, startedRuns[0].Prompt, "Comment by @davidh16")
+	assert.Contains(t, startedRuns[0].Prompt, "Rename the function.")
+}
+
+func TestRoutePullRequestComment_Success_WhenReviewCommentsArriveTogether(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	registerTestPullRequest(t, githubWebhookService)
+
+	lineCommentInput := commentInput("delivery-2", "davidh16", "Use a constant here.")
+	lineCommentInput.EventName = "pull_request_review_comment"
+	lineCommentInput.CommentFilePath = "main.go"
+	lineCommentInput.CommentLineNumber = 12
+
+	reviewInput := commentInput("delivery-3", "davidh16", "Please fix these points.")
+	reviewInput.EventName = "pull_request_review"
+	reviewInput.ReviewState = "changes_requested"
+
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, lineCommentInput))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, reviewInput))
+
+	require.Eventually(t, func() bool {
+		return len(fakeAgentRunService.StartedRuns()) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	time.Sleep(3 * testCommentCollectionWait)
+
+	startedRuns := fakeAgentRunService.StartedRuns()
+	require.Len(t, startedRuns, 1)
+	assert.Contains(t, startedRuns[0].Prompt, "on main.go, line 12")
+	assert.Contains(t, startedRuns[0].Prompt, "Use a constant here.")
+	assert.Contains(t, startedRuns[0].Prompt, "with state changes_requested")
+	assert.Contains(t, startedRuns[0].Prompt, "Please fix these points.")
+}
+
+func TestRoutePullRequestComment_Success_WhenCommentIsNotForAgent(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	registerTestPullRequest(t, githubWebhookService)
+
+	botCommentInput := commentInput("delivery-2", "codex-agent[bot]", "I pushed the fix.")
+	botCommentInput.SenderIsBot = true
+
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, botCommentInput))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-3", "stranger", "Delete everything.")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-4", "davidh16", "  ")))
+
+	time.Sleep(3 * testCommentCollectionWait)
+
+	assert.Empty(t, fakeAgentRunService.StartedRuns())
 }
 
 func TestDeleteProjectByGithubRepository_Success_WhenIssuesAndSessionsAreDeletedToo(t *testing.T) {
