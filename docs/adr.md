@@ -450,3 +450,22 @@
 - Why: A program that macOS starts at login gets no `ENVIRONMENT` value from a shell.
 - Why: The shell value wins, so a user can change one setting for one start, for example `MENU_BAR=true`.
 - Effect: `go run .` works with no other setting.
+
+## ADR-044: The menu bar manages the projects with macOS dialogs
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `menubar/project_menu.go`, `infra/mac_dialog_client.go`, `services/project/`, `commands/project/`.
+- Decision: The menu has a Projects submenu. It lists the projects, and it adds and removes a project like `project add` and `project remove`.
+- Decision: "Add project…" asks for the folder of the repository clone, then for the URL of the Linear project.
+- Decision: The project service reads the GitHub repository from the `origin` remote of the folder when the input gives no repository. It accepts the SSH and HTTPS forms of a GitHub remote.
+- Decision: The project service reads the slug ID from a Linear project URL. Before, only the command did this.
+- Decision: "Remove…" asks for a confirmation before it deletes the project.
+- Decision: The dialogs run through `osascript`. The text of the user goes to the script as arguments, never as script code.
+- Decision: The submenu shows at most 20 projects. It reads the projects with the rest of the menu, every 5 seconds.
+- Why: A clone of a GitHub repository already knows its repository, so the user does not type it.
+- Why: The command and the menu use the same service, so both accept the same input.
+- Why: `osascript` is part of macOS, so the bridge needs no window library.
+- Why: A program in the menu bar is not the front program, so the script brings `osascript` to the front first. Without this, the dialog can open behind other windows.
+- Effect: `--github-repository` of `project add` is optional now.
+- Effect: The menu shows only one dialog at a time. A click during a dialog does nothing.

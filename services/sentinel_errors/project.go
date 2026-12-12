@@ -10,6 +10,9 @@ const (
 	InvalidLocalRepositoryPathErrCategory = "INVALID_LOCAL_REPOSITORY_PATH"
 	InvalidLocalRepositoryPathErrMessage  = "The local repository path must be a folder that contains a git repository."
 
+	GithubRemoteNotFoundErrCategory = "GITHUB_REMOTE_NOT_FOUND"
+	GithubRemoteNotFoundErrMessage  = "The local repository has no origin remote. Add the GitHub repository as origin, or give it by hand."
+
 	LinearProjectLookupFailedErrCategory = "LINEAR_PROJECT_LOOKUP_FAILED"
 	LinearProjectLookupFailedErrMessage  = "Linear did not return the project. Check the project URL and the access of the Linear app."
 

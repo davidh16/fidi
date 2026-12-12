@@ -6,8 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
@@ -24,8 +22,7 @@ func newProjectTestService(t *testing.T) (*projectServicePackage.ProjectService,
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 
-	localRepositoryPath := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(localRepositoryPath, ".git"), 0o700))
+	localRepositoryPath := newTestGitRepository(t, "git@github.com:davidh16/political-spotlight.git")
 
 	fakeLinearClient := &infrastructure.FakeLinearClient{
 		ProjectsByReference: map[string]*infra.LinearProject{
@@ -42,9 +39,28 @@ func newProjectTestService(t *testing.T) (*projectServicePackage.ProjectService,
 		testDependencies.CentralRepo.ProjectReadRepo,
 		testDependencies.CentralRepo.ProjectWriteRepo,
 		fakeLinearClient,
+		infra.NewGitClient(),
 	)
 
 	return projectService, localRepositoryPath
+}
+
+// newTestGitRepository creates a git repository with the origin remote originRemoteURL. Empty adds no remote.
+func newTestGitRepository(t *testing.T, originRemoteURL string) string {
+	t.Helper()
+
+	localRepositoryPath := t.TempDir()
+	gitClient := infra.NewGitClient()
+
+	_, err := gitClient.RunGitCommand(context.Background(), localRepositoryPath, "init", "--quiet")
+	require.NoError(t, err)
+
+	if originRemoteURL != "" {
+		_, err = gitClient.RunGitCommand(context.Background(), localRepositoryPath, "remote", "add", "origin", originRemoteURL)
+		require.NoError(t, err)
+	}
+
+	return localRepositoryPath
 }
 
 func requireBusinessStatus(t *testing.T, err error, expectedStatus int) {
@@ -73,6 +89,36 @@ func TestCreateProject_Success_WhenInputIsValid(t *testing.T) {
 	assert.Equal(t, "Bridge", createdProject.Name)
 	require.Len(t, projects, 1)
 	assert.Equal(t, createdProject.Uuid, projects[0].Uuid)
+}
+
+func TestCreateProject_Success_WhenRepositoryComesFromOriginRemote(t *testing.T) {
+	projectService, _ := newProjectTestService(t)
+
+	testCases := []struct {
+		name            string
+		originRemoteURL string
+	}{
+		{name: "SSH remote", originRemoteURL: "git@github.com:davidh16/political-spotlight.git"},
+		{name: "SSH URL remote", originRemoteURL: "ssh://git@github.com/davidh16/political-spotlight.git"},
+		{name: "HTTPS remote", originRemoteURL: "https://github.com/davidh16/political-spotlight"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			createdProject, err := projectService.CreateProject(context.Background(), &projectServicePackage.CreateProjectInput{
+				LinearProjectReference: "https://linear.app/team/project/bridge-8a6b3c2d1e0f/overview",
+				LocalRepositoryPath:    newTestGitRepository(t, testCase.originRemoteURL),
+			})
+			require.NoError(t, err)
+
+			assert.Equal(t, "davidh16/political-spotlight", createdProject.GithubRepository)
+			assert.Equal(t, "linear-project-1", createdProject.LinearProjectUuid)
+
+			require.NoError(t, projectService.DeleteProject(context.Background(), &projectServicePackage.DeleteProjectInput{
+				GithubRepository: createdProject.GithubRepository,
+			}))
+		})
+	}
 }
 
 func TestCreateProject_Failure_WhenRepositoryIsAddedTwiceInOtherCase(t *testing.T) {
@@ -116,6 +162,20 @@ func TestCreateProject_Failure_WhenInputIsInvalid(t *testing.T) {
 				LinearProjectReference: "8a6b3c2d1e0f",
 				GithubRepository:       "davidh16/coding-agent-bridge",
 				LocalRepositoryPath:    t.TempDir(),
+			},
+		},
+		{
+			name: "folder without origin remote",
+			createInput: &projectServicePackage.CreateProjectInput{
+				LinearProjectReference: "8a6b3c2d1e0f",
+				LocalRepositoryPath:    newTestGitRepository(t, ""),
+			},
+		},
+		{
+			name: "origin remote outside GitHub",
+			createInput: &projectServicePackage.CreateProjectInput{
+				LinearProjectReference: "8a6b3c2d1e0f",
+				LocalRepositoryPath:    newTestGitRepository(t, "git@gitlab.com:davidh16/political-spotlight.git"),
 			},
 		},
 		{

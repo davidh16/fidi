@@ -92,6 +92,7 @@ func NewCentralService(
 		centralRepo.ProjectReadRepo,
 		centralRepo.ProjectWriteRepo,
 		centralInfra.LinearReadClient,
+		centralInfra.GitClient,
 	)
 
 	// The Linear webhook address of an agent works only when the bridge has the webhook secret of its Linear app.

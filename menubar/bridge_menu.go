@@ -9,6 +9,8 @@ import (
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
+	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
+	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
 
 const bridgeMenuRefreshInterval = 5 * time.Second
@@ -21,19 +23,34 @@ const bridgeMenuReadTimeout = 2 * time.Second
 
 // BridgeMenu shows the state of the bridge in the macOS menu bar.
 type BridgeMenu struct {
-	agentRunService    agentRunServicePackage.AgentRunServiceInterface
-	webhookRelayClient *infra.WebhookRelayClient
-	appLogger          *logger.Logger
-	quitBridge         func()
+	agentRunService     agentRunServicePackage.AgentRunServiceInterface
+	projectService      projectServicePackage.ProjectServiceInterface
+	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
+	webhookRelayClient  *infra.WebhookRelayClient
+	macDialogClient     infra.MacDialogClientInterface
+	appLogger           *logger.Logger
+	quitBridge          func()
+	projectMenu         *projectMenu
 }
 
 // NewBridgeMenu takes a nil webhookRelayClient when no relay is set up. quitBridge starts the shutdown of the bridge.
-func NewBridgeMenu(agentRunService agentRunServicePackage.AgentRunServiceInterface, webhookRelayClient *infra.WebhookRelayClient, appLogger *logger.Logger, quitBridge func()) *BridgeMenu {
+func NewBridgeMenu(
+	agentRunService agentRunServicePackage.AgentRunServiceInterface,
+	projectService projectServicePackage.ProjectServiceInterface,
+	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
+	webhookRelayClient *infra.WebhookRelayClient,
+	macDialogClient infra.MacDialogClientInterface,
+	appLogger *logger.Logger,
+	quitBridge func(),
+) *BridgeMenu {
 	return &BridgeMenu{
-		agentRunService:    agentRunService,
-		webhookRelayClient: webhookRelayClient,
-		appLogger:          appLogger,
-		quitBridge:         quitBridge,
+		agentRunService:     agentRunService,
+		projectService:      projectService,
+		webhookRelayService: webhookRelayService,
+		webhookRelayClient:  webhookRelayClient,
+		macDialogClient:     macDialogClient,
+		appLogger:           appLogger,
+		quitBridge:          quitBridge,
 	}
 }
 
@@ -72,6 +89,11 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 
 	systray.AddSeparator()
 
+	bridgeMenu.projectMenu = addProjectMenu()
+	bridgeMenu.listenToProjectMenu(menuCtx)
+
+	systray.AddSeparator()
+
 	quitItem := systray.AddMenuItem("Quit bridge", "Stop the bridge. Unfinished runs continue at the next start.")
 
 	go func() {
@@ -103,6 +125,8 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 			for agentUsageItemIndex, agentUsageItem := range agentUsageItems {
 				agentUsageItem.SetTitle(bridgeMenuTitles.AgentUsageTitles[agentUsageItemIndex])
 			}
+
+			bridgeMenu.refreshProjectMenu(menuCtx)
 
 			select {
 			case <-menuCtx.Done():

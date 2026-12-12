@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
 	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
@@ -33,6 +35,7 @@ type ProjectService struct {
 	projectReadRepo  projectRepo.ProjectReadRepoInterface
 	projectWriteRepo projectRepo.ProjectWriteRepoInterface
 	linearClient     infra.LinearClientInterface
+	gitClient        infra.GitClientInterface
 }
 
 func NewProjectService(
@@ -40,12 +43,14 @@ func NewProjectService(
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
 	projectWriteRepo projectRepo.ProjectWriteRepoInterface,
 	linearClient infra.LinearClientInterface,
+	gitClient infra.GitClientInterface,
 ) *ProjectService {
 	return &ProjectService{
 		inputValidator:   inputValidator,
 		projectReadRepo:  projectReadRepo,
 		projectWriteRepo: projectWriteRepo,
 		linearClient:     linearClient,
+		gitClient:        gitClient,
 	}
 }
 
@@ -56,14 +61,6 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 			sentinel_errors.InvalidProjectInputErrCategory,
 			sentinel_errors.InvalidProjectInputErrMessage,
 			err,
-		)
-	}
-
-	if !githubRepositoryPattern.MatchString(input.GithubRepository) {
-		return nil, services.BadRequest(
-			sentinel_errors.InvalidGithubRepositoryErrCategory,
-			sentinel_errors.InvalidGithubRepositoryErrMessage,
-			fmt.Errorf("repository %q", input.GithubRepository),
 		)
 	}
 
@@ -84,7 +81,30 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 		)
 	}
 
-	linearProject, err := projectService.linearClient.GetProject(ctx, input.LinearProjectReference)
+	githubRepository := input.GithubRepository
+
+	if githubRepository == "" {
+		originRemoteURL, err := projectService.gitClient.RunGitCommand(ctx, localRepositoryPath, "remote", "get-url", "origin")
+		if err != nil {
+			return nil, services.BadRequest(
+				sentinel_errors.GithubRemoteNotFoundErrCategory,
+				sentinel_errors.GithubRemoteNotFoundErrMessage,
+				err,
+			)
+		}
+
+		githubRepository = githubRepositoryFromRemoteURL(originRemoteURL)
+	}
+
+	if !githubRepositoryPattern.MatchString(githubRepository) {
+		return nil, services.BadRequest(
+			sentinel_errors.InvalidGithubRepositoryErrCategory,
+			sentinel_errors.InvalidGithubRepositoryErrMessage,
+			fmt.Errorf("repository %q", githubRepository),
+		)
+	}
+
+	linearProject, err := projectService.linearClient.GetProject(ctx, linearProjectReferenceFromURL(input.LinearProjectReference))
 	if err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.LinearProjectLookupFailedErrCategory,
@@ -97,7 +117,7 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 		Uuid:                uuid.NewString(),
 		LinearProjectUuid:   linearProject.Uuid,
 		Name:                linearProject.Name,
-		GithubRepository:    input.GithubRepository,
+		GithubRepository:    githubRepository,
 		LocalRepositoryPath: localRepositoryPath,
 	}
 
@@ -150,4 +170,39 @@ func (projectService *ProjectService) DeleteProject(ctx context.Context, input *
 	}
 
 	return nil
+}
+
+// linearProjectReferenceFromURL returns the slug ID of a Linear project URL, and any other reference unchanged.
+// A Linear project URL looks like https://linear.app/<team>/project/<name>-<slugId>/overview.
+func linearProjectReferenceFromURL(linearProjectReference string) string {
+	linearProjectURL, err := url.Parse(linearProjectReference)
+	if err != nil || linearProjectURL.Host == "" {
+		return linearProjectReference
+	}
+
+	_, projectPathPart, found := strings.Cut(linearProjectURL.Path, "/project/")
+	if !found {
+		return linearProjectReference
+	}
+
+	projectSlug, _, _ := strings.Cut(projectPathPart, "/")
+
+	return projectSlug[strings.LastIndex(projectSlug, "-")+1:]
+}
+
+// githubRepositoryFromRemoteURL returns "owner/name" from a GitHub remote URL, and "" for a remote of another host.
+// It reads git@github.com:owner/name.git, ssh://git@github.com/owner/name.git and https://github.com/owner/name.git.
+func githubRepositoryFromRemoteURL(remoteURL string) string {
+	repositoryPath, found := strings.CutPrefix(remoteURL, "git@github.com:")
+
+	if !found {
+		parsedRemoteURL, err := url.Parse(remoteURL)
+		if err != nil || parsedRemoteURL.Hostname() != "github.com" {
+			return ""
+		}
+
+		repositoryPath = strings.TrimPrefix(parsedRemoteURL.Path, "/")
+	}
+
+	return strings.TrimSuffix(strings.TrimSuffix(repositoryPath, "/"), ".git")
 }

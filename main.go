@@ -194,7 +194,15 @@ func main() {
 	serverFailed := false
 
 	if os.Getenv("MENU_BAR") == "true" {
-		bridgeMenu := menubar.NewBridgeMenu(centralService.AgentRunService, webhookRelayClient, appLogger, quitBridge)
+		bridgeMenu := menubar.NewBridgeMenu(
+			centralService.AgentRunService,
+			centralService.ProjectService,
+			centralService.WebhookRelayService,
+			webhookRelayClient,
+			infra.NewMacDialogClient(),
+			appLogger,
+			quitBridge,
+		)
 		serverFailedResult := make(chan bool, 1)
 
 		// macOS runs the menu bar only on the main thread, so systray.Run takes it, and the bridge runs beside it.

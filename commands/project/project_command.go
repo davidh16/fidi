@@ -6,8 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
-	"strings"
 	"text/tabwriter"
 
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
@@ -15,7 +13,7 @@ import (
 )
 
 const projectCommandUsage = `usage:
-  coding-agent-bridge project add --linear-project <url, slug or UUID> --github-repository <owner/name> --local-path <folder>
+  coding-agent-bridge project add --linear-project <url, slug or UUID> --local-path <folder> [--github-repository <owner/name>]
   coding-agent-bridge project list
   coding-agent-bridge project remove --github-repository <owner/name>`
 
@@ -43,29 +41,15 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 		addFlags.SetOutput(output)
 
 		linearProject := addFlags.String("linear-project", "", "the URL, slug or UUID of the Linear project")
-		githubRepository := addFlags.String("github-repository", "", "the GitHub repository as owner/name")
+		githubRepository := addFlags.String("github-repository", "", "the GitHub repository as owner/name; empty reads the origin remote of --local-path")
 		localRepositoryPath := addFlags.String("local-path", "", "the folder of the repository clone on this computer")
 
 		if err := addFlags.Parse(projectArgs[1:]); err != nil {
 			return err
 		}
 
-		// A Linear project URL looks like https://linear.app/<team>/project/<name>-<slugId>/overview.
-		linearProjectReference := *linearProject
-
-		linearProjectURL, err := url.Parse(linearProjectReference)
-		if err == nil && linearProjectURL.Host != "" {
-			_, projectPathPart, found := strings.Cut(linearProjectURL.Path, "/project/")
-			if !found {
-				return fmt.Errorf("the Linear URL %q is not a project URL", linearProjectReference)
-			}
-
-			projectSlug, _, _ := strings.Cut(projectPathPart, "/")
-			linearProjectReference = projectSlug[strings.LastIndex(projectSlug, "-")+1:]
-		}
-
 		createdProject, err := projectCommand.ProjectService.CreateProject(ctx, &projectServicePackage.CreateProjectInput{
-			LinearProjectReference: linearProjectReference,
+			LinearProjectReference: *linearProject,
 			GithubRepository:       *githubRepository,
 			LocalRepositoryPath:    *localRepositoryPath,
 		})
