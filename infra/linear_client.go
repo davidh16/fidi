@@ -28,6 +28,7 @@ const (
 	ThoughtLinearAgentActivityTypeEnum  LinearAgentActivityTypeEnum = "thought"
 	ResponseLinearAgentActivityTypeEnum LinearAgentActivityTypeEnum = "response"
 	ErrorLinearAgentActivityTypeEnum    LinearAgentActivityTypeEnum = "error"
+	ActionLinearAgentActivityTypeEnum   LinearAgentActivityTypeEnum = "action"
 	// ElicitationLinearAgentActivityTypeEnum asks the person a question, and Linear shows that the session waits for an answer.
 	ElicitationLinearAgentActivityTypeEnum LinearAgentActivityTypeEnum = "elicitation"
 )
@@ -39,9 +40,12 @@ type LinearClientInterface interface {
 }
 
 // LinearAgentActivityContent is the content of one message in a Linear agent session.
+// An "action" uses Action and Parameter. All other types use Body.
 type LinearAgentActivityContent struct {
-	Type LinearAgentActivityTypeEnum `json:"type"`
-	Body string                      `json:"body"`
+	Type      LinearAgentActivityTypeEnum `json:"type"`
+	Body      string                      `json:"body,omitempty"`
+	Action    string                      `json:"action,omitempty"`
+	Parameter string                      `json:"parameter,omitempty"`
 }
 
 type LinearProject struct {

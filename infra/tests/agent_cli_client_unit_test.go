@@ -176,3 +176,66 @@ echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\"
 	assert.Equal(t, "args=exec resume --json --dangerously-bypass-approvals-and-sandbox codex-thread-1 - prompt=Also add a test.", agentRunResult.FinalMessage)
 	assert.Empty(t, startedCliSessionIds)
 }
+
+func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string) (*infra.AgentRunResult, []infra.AgentStep) {
+	t.Helper()
+
+	agentOutputPath := filepath.Join(t.TempDir(), "agent-output.jsonl")
+	require.NoError(t, os.WriteFile(agentOutputPath, []byte(agentOutputLines), 0o600))
+
+	fakeCLIPath := writeFakeCLI(t, "cat '"+agentOutputPath+"'")
+	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
+
+	agentSteps := []infra.AgentStep{}
+
+	agentRunResult, err := agentCLIClient.RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:          agentKind,
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Fix the bug.",
+		BridgeInstructions: "Work only here.",
+		CliSessionStarted:  func(cliSessionId string) {},
+		AgentStepTaken: func(agentStep *infra.AgentStep) {
+			agentSteps = append(agentSteps, *agentStep)
+		},
+	})
+	require.NoError(t, err)
+
+	return agentRunResult, agentSteps
+}
+
+func TestAgentCLIClient_Success_WhenClaudeReportsSteps(t *testing.T) {
+	agentRunResult, agentSteps := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"system","subtype":"init"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"I will read the README."},{"type":"tool_use","name":"Read","input":{"file_path":"/w/README.md"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cat <<EOF > notes.txt\nhello\nEOF"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/w/README.md"}},{"type":"tool_use","name":"TodoWrite","input":{}}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}
+{"type":"result","is_error":false,"result":"Done."}
+`)
+
+	assert.Equal(t, "Done.", agentRunResult.FinalMessage)
+	assert.Equal(t, []infra.AgentStep{
+		{Message: "I will read the README."},
+		{Action: "Read", Parameter: "/w/README.md"},
+		{Action: "Ran", Parameter: "cat <<EOF > notes.txt …"},
+		{Action: "Edited", Parameter: "/w/README.md"},
+		{Action: "Used", Parameter: "TodoWrite"},
+	}, agentSteps)
+}
+
+func TestAgentCLIClient_Success_WhenCodexReportsSteps(t *testing.T) {
+	agentRunResult, agentSteps := runFakeAgentForSteps(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
+{"type":"item.completed","item":{"type":"agent_message","text":"I will start.","phase":"commentary"}}
+{"type":"item.started","item":{"type":"command_execution","command":"/bin/zsh -lc 'ls -la'"}}
+{"type":"item.completed","item":{"type":"command_execution","command":"/bin/zsh -lc 'ls -la'","exit_code":0}}
+{"type":"item.completed","item":{"type":"file_change","changes":[{"path":"README.md","kind":"update"}]}}
+{"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}
+`)
+
+	assert.Equal(t, "Done.", agentRunResult.FinalMessage)
+	assert.Equal(t, []infra.AgentStep{
+		{Message: "I will start."},
+		{Action: "Ran", Parameter: "ls -la"},
+		{Action: "Edited", Parameter: "README.md"},
+	}, agentSteps)
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +25,14 @@ const agentOutputLineMaxBytes = 64 << 20
 const agentStopGracePeriod = 10 * time.Second
 
 const agentErrorOutputTailBytes = 2000
+
+const agentStepParameterMaxRunes = 200
+
+// Codex marks a message between its actions with this phase. Its final message has the phase "final_answer".
+const codexCommentaryPhase = "commentary"
+
+// Codex runs each command as "<shell> -lc '<command>'".
+var codexShellWrapperPattern = regexp.MustCompile(`(?s)^\S+ -l?c '(.*)'$`)
 
 // The agent must not see the settings of the bridge, because they hold its secrets.
 // The GitHub and git login entries go too, because the agent must use only the login of its run.
@@ -54,6 +63,16 @@ type AgentRunRequest struct {
 	AgentEnvironment []string
 	// CliSessionStarted receives the session ID of the CLI as soon as the bridge knows it.
 	CliSessionStarted func(cliSessionId string)
+	// AgentStepTaken receives each step of the agent while it works. It must return fast. Nil ignores the steps.
+	AgentStepTaken func(agentStep *AgentStep)
+}
+
+// AgentStep is an action of the agent, such as a command, or a message of the agent between its actions.
+type AgentStep struct {
+	// Action is a verb such as "Ran". It is empty for a message.
+	Action    string
+	Parameter string
+	Message   string
 }
 
 type AgentRunResult struct {
@@ -67,14 +86,33 @@ type agentOutputLine struct {
 	IsError  bool   `json:"is_error"`
 	Result   string `json:"result"`
 	ThreadId string `json:"thread_id"`
-	Message  string `json:"message"`
-	Item     *struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+	// Message is a string in a Codex "error" line, and an object in a Claude "assistant" line.
+	Message json.RawMessage `json:"message"`
+	Item    *struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Phase   string `json:"phase"`
+		Command string `json:"command"`
+		Changes []struct {
+			Path string `json:"path"`
+		} `json:"changes"`
 	} `json:"item"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+type claudeAssistantMessage struct {
+	Content []struct {
+		Type  string `json:"type"`
+		Text  string `json:"text"`
+		Name  string `json:"name"`
+		Input struct {
+			Command  string `json:"command"`
+			FilePath string `json:"file_path"`
+			Pattern  string `json:"pattern"`
+		} `json:"input"`
+	} `json:"content"`
 }
 
 type AgentCLIClient struct {
@@ -94,6 +132,11 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 	var agentCommand *exec.Cmd
 
 	cliSessionId := agentRunRequest.ResumeCliSessionId
+
+	agentStepTaken := agentRunRequest.AgentStepTaken
+	if agentStepTaken == nil {
+		agentStepTaken = func(agentStep *AgentStep) {}
+	}
 
 	switch agentRunRequest.AgentKind {
 	case agentSessionModel.ClaudeAgentKindEnum:
@@ -177,6 +220,9 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 	turnFailureMessage := ""
 	lastErrorMessage := ""
 
+	// The last Claude text is also its result, so a text becomes a step only when another step follows it.
+	pendingClaudeMessage := ""
+
 	agentOutputScanner := bufio.NewScanner(agentStdout)
 	agentOutputScanner.Buffer(make([]byte, 0, 64*1024), agentOutputLineMaxBytes)
 
@@ -187,6 +233,29 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 		}
 
 		switch outputLine.Type {
+		case "assistant":
+			var assistantMessage claudeAssistantMessage
+			if err := json.Unmarshal(outputLine.Message, &assistantMessage); err != nil {
+				continue
+			}
+
+			for _, contentBlock := range assistantMessage.Content {
+				if contentBlock.Type != "text" && contentBlock.Type != "tool_use" {
+					continue
+				}
+
+				if pendingClaudeMessage != "" {
+					agentStepTaken(&AgentStep{Message: pendingClaudeMessage})
+					pendingClaudeMessage = ""
+				}
+
+				if contentBlock.Type == "text" {
+					pendingClaudeMessage = strings.TrimSpace(contentBlock.Text)
+					continue
+				}
+
+				agentStepTaken(claudeToolStep(contentBlock.Name, contentBlock.Input.Command, contentBlock.Input.FilePath, contentBlock.Input.Pattern))
+			}
 		case "result":
 			finalMessage = outputLine.Result
 			resultIsError = outputLine.IsError
@@ -195,16 +264,36 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 				cliSessionId = outputLine.ThreadId
 				agentRunRequest.CliSessionStarted(cliSessionId)
 			}
+		case "item.started":
+			if outputLine.Item != nil && outputLine.Item.Type == "command_execution" {
+				agentStepTaken(&AgentStep{
+					Action:    "Ran",
+					Parameter: shortenStepParameter(unwrapCodexShellCommand(outputLine.Item.Command)),
+				})
+			}
 		case "item.completed":
-			if outputLine.Item != nil && outputLine.Item.Type == "agent_message" {
+			if outputLine.Item == nil {
+				continue
+			}
+
+			switch outputLine.Item.Type {
+			case "agent_message":
 				finalMessage = outputLine.Item.Text
+
+				if outputLine.Item.Phase == codexCommentaryPhase {
+					agentStepTaken(&AgentStep{Message: strings.TrimSpace(outputLine.Item.Text)})
+				}
+			case "file_change":
+				for _, fileChange := range outputLine.Item.Changes {
+					agentStepTaken(&AgentStep{Action: "Edited", Parameter: shortenStepParameter(fileChange.Path)})
+				}
 			}
 		case "turn.failed":
 			if outputLine.Error != nil {
 				turnFailureMessage = outputLine.Error.Message
 			}
 		case "error":
-			lastErrorMessage = outputLine.Message
+			_ = json.Unmarshal(outputLine.Message, &lastErrorMessage)
 		}
 	}
 
@@ -249,4 +338,46 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 		CliSessionId: cliSessionId,
 		FinalMessage: finalMessage,
 	}, nil
+}
+
+// claudeToolStep names a Claude tool call with a verb and its main input.
+func claudeToolStep(toolName string, toolCommand string, toolFilePath string, toolPattern string) *AgentStep {
+	switch toolName {
+	case "Bash":
+		return &AgentStep{Action: "Ran", Parameter: shortenStepParameter(toolCommand)}
+	case "Edit", "MultiEdit", "Write", "NotebookEdit":
+		return &AgentStep{Action: "Edited", Parameter: shortenStepParameter(toolFilePath)}
+	case "Read":
+		return &AgentStep{Action: "Read", Parameter: shortenStepParameter(toolFilePath)}
+	case "Grep", "Glob":
+		return &AgentStep{Action: "Searched", Parameter: shortenStepParameter(toolPattern)}
+	default:
+		return &AgentStep{Action: "Used", Parameter: toolName}
+	}
+}
+
+// unwrapCodexShellCommand returns the command inside "/bin/zsh -lc '...'", or the whole command when it has no wrapper.
+func unwrapCodexShellCommand(codexCommand string) string {
+	shellCommandMatch := codexShellWrapperPattern.FindStringSubmatch(codexCommand)
+	if shellCommandMatch == nil {
+		return codexCommand
+	}
+
+	return shellCommandMatch[1]
+}
+
+// shortenStepParameter keeps the first line, and at most agentStepParameterMaxRunes characters.
+func shortenStepParameter(stepParameter string) string {
+	firstLine, _, hasMoreLines := strings.Cut(strings.TrimSpace(stepParameter), "\n")
+	parameterRunes := []rune(firstLine)
+
+	if len(parameterRunes) > agentStepParameterMaxRunes {
+		return string(parameterRunes[:agentStepParameterMaxRunes]) + "…"
+	}
+
+	if hasMoreLines {
+		return firstLine + " …"
+	}
+
+	return firstLine
 }

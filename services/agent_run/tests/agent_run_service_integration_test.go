@@ -59,11 +59,16 @@ type fakeAgentCLIClient struct {
 	agentRunErr      error
 	// Empty means "Opened pull request 7."
 	finalMessage string
+	agentSteps   []*infra.AgentStep
 }
 
 func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRequest *infra.AgentRunRequest) (*infra.AgentRunResult, error) {
 	agentRunRequest.CliSessionStarted("cli-session-1")
 	fakeAgentCLI.agentRunRequests <- *agentRunRequest
+
+	for _, agentStep := range fakeAgentCLI.agentSteps {
+		agentRunRequest.AgentStepTaken(agentStep)
+	}
 
 	if fakeAgentCLI.ghHostsFiles != nil {
 		fakeAgentCLI.ghHostsFiles <- readGhHostsFile(agentRunRequest)
@@ -418,6 +423,31 @@ func TestStartAgentRun_Success_WhenAgentAsksQuestion(t *testing.T) {
 	assert.Equal(t, "Which page must show the new button?", questionActivity.ActivityContent.Body)
 	assert.Zero(t, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
 	assert.Contains(t, agentRunRequest.BridgeInstructions, "QUESTION:")
+}
+
+func TestStartAgentRun_Success_WhenStepsArePostedBeforeAnswer(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 1),
+		agentSteps: []*infra.AgentStep{
+			{Message: "I will run the tests."},
+			{Action: "Ran", Parameter: "go test ./..."},
+			{Action: "Edited", Parameter: ""},
+		},
+	})
+
+	startTestAgentRun(t, testSetup)
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+
+	postedContents := []infra.LinearAgentActivityContent{}
+	for _, postedActivity := range testSetup.fakeLinearClient.PostedActivities() {
+		postedContents = append(postedContents, postedActivity.ActivityContent)
+	}
+
+	assert.Equal(t, []infra.LinearAgentActivityContent{
+		{Type: infra.ThoughtLinearAgentActivityTypeEnum, Body: "I will run the tests."},
+		{Type: infra.ActionLinearAgentActivityTypeEnum, Action: "Ran", Parameter: "go test ./..."},
+		{Type: infra.ResponseLinearAgentActivityTypeEnum, Body: "Opened pull request 7."},
+	}, postedContents)
 }
 
 func TestStartAgentRun_Failure_WhenAgentFails(t *testing.T) {

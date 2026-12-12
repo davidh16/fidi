@@ -297,3 +297,12 @@
 - Why: A guess on an unclear or unplanned point can waste a whole run. Linear shows an "elicitation" as a question that waits for an answer. A question on every small point would stop the work too often.
 - Effect: The person answers in the agent session thread, or with a new mention of the same agent. Both continue the CLI session (ADR-031).
 
+## ADR-034: Linear shows the steps of an agent while it works
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `infra/agent_cli_client.go`, `services/agent_run/`.
+- Decision: The bridge reads each step from the JSON output of the CLI. A command, a file edit, a file read, a search or another tool call goes to Linear as an "action". A message of the agent between its actions goes to Linear as a "thought". The final message is not posted as a thought. A command keeps only its first line and at most 200 characters. Codex wraps each command in `<shell> -lc '...'`, and the bridge removes that wrapper. One goroutine for each run posts the steps in order, before the final message. At most 100 steps wait for Linear; the bridge drops later steps and logs that.
+- Why: Without the steps, the person sees nothing between the start and the end of a run, which can take minutes. A slow Linear request must not stop the agent. Long commands, such as a heredoc, would fill the Linear session.
+- Effect: A run posts one Linear activity for each step. Codex messages count as steps only when Codex marks them with the phase "commentary".
+

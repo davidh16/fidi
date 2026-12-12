@@ -25,6 +25,9 @@ const defaultAgentRunTimeout = 2 * time.Hour
 // The bridge gives Linear this long to accept one reply.
 const linearReplyTimeout = 10 * time.Second
 
+// A run keeps at most this many steps that wait to be posted to Linear. Later steps are dropped.
+const maxWaitingAgentSteps = 100
+
 // A final message that starts with this marker is a question to the person.
 const agentQuestionMarker = "QUESTION:"
 
@@ -305,6 +308,20 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		githubLogin.remove()
 	}()
 
+	waitingAgentSteps := make(chan *infra.AgentStep, maxWaitingAgentSteps)
+	agentStepsPosted := make(chan struct{})
+
+	go func() {
+		defer close(agentStepsPosted)
+		agentRunService.postAgentSteps(input, waitingAgentSteps)
+	}()
+
+	// The steps are posted before the final message, so Linear shows them in order.
+	defer func() {
+		close(waitingAgentSteps)
+		<-agentStepsPosted
+	}()
+
 	agentRunService.appLogger.Info().
 		Str("agent_kind", string(input.AgentKind)).
 		Str("issue_identifier", issue.Identifier).
@@ -319,6 +336,15 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		Prompt:             input.Prompt,
 		BridgeInstructions: fmt.Sprintf(bridgeInstructionsFormat, issue.Identifier, branchName, githubLogin.botIdentity.Login),
 		AgentEnvironment:   githubLogin.agentEnvironment(),
+		AgentStepTaken: func(agentStep *infra.AgentStep) {
+			select {
+			case waitingAgentSteps <- agentStep:
+			default:
+				agentRunService.appLogger.Warn().
+					Str("agent_session_uuid", input.AgentSessionUuid).
+					Msg("too many agent steps wait for Linear, so the bridge drops this step")
+			}
+		},
 		CliSessionStarted: func(cliSessionId string) {
 			err := agentRunService.agentSessionWriteRepo.SetCliSessionId(agentRunCtx, input.AgentSessionUuid, cliSessionId)
 			if err != nil {
@@ -329,6 +355,31 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 			}
 		},
 	})
+}
+
+// postAgentSteps posts each step to Linear, one after the other, until waitingAgentSteps is closed.
+func (agentRunService *AgentRunService) postAgentSteps(input *StartAgentRunInput, waitingAgentSteps <-chan *infra.AgentStep) {
+	for agentStep := range waitingAgentSteps {
+		// Linear needs a body for a thought, and a parameter for an action.
+		if agentStep.Message == "" && agentStep.Parameter == "" {
+			continue
+		}
+
+		stepActivityContent := &infra.LinearAgentActivityContent{
+			Type:      infra.ActionLinearAgentActivityTypeEnum,
+			Action:    agentStep.Action,
+			Parameter: agentStep.Parameter,
+		}
+
+		if agentStep.Action == "" {
+			stepActivityContent = &infra.LinearAgentActivityContent{
+				Type: infra.ThoughtLinearAgentActivityTypeEnum,
+				Body: agentStep.Message,
+			}
+		}
+
+		agentRunService.postAgentActivityOrLogFailure(input, stepActivityContent)
+	}
 }
 
 // postAgentActivityOrLogFailure posts with its own timeout, so a reply works also after the run timed out.
