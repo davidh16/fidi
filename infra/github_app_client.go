@@ -102,11 +102,23 @@ type githubUserResponse struct {
 	Login string `json:"login"`
 }
 
+// githubAPIClient sends requests to the GitHub REST API. The GitHub clients embed it.
+type githubAPIClient struct {
+	apiBaseURL string
+	httpClient *http.Client
+}
+
+func newGithubAPIClient(apiBaseURL string) githubAPIClient {
+	return githubAPIClient{
+		apiBaseURL: strings.TrimRight(apiBaseURL, "/"),
+		httpClient: &http.Client{Timeout: githubRequestTimeout},
+	}
+}
+
 type GithubAppClient struct {
-	apiBaseURL        string
+	githubAPIClient
 	appId             string
 	appPrivateKey     *rsa.PrivateKey
-	httpClient        *http.Client
 	botIdentityMutex  sync.Mutex
 	cachedBotIdentity *GithubBotIdentity
 }
@@ -129,10 +141,9 @@ func NewGithubAppClient(apiBaseURL string, appId string, privateKeyPath string) 
 	}
 
 	return &GithubAppClient{
-		apiBaseURL:    strings.TrimRight(apiBaseURL, "/"),
-		appId:         appId,
-		appPrivateKey: appPrivateKey,
-		httpClient:    &http.Client{Timeout: githubRequestTimeout},
+		githubAPIClient: newGithubAPIClient(apiBaseURL),
+		appId:           appId,
+		appPrivateKey:   appPrivateKey,
 	}, nil
 }
 
@@ -299,7 +310,7 @@ func (githubAppClient *GithubAppClient) signAppJWT(signedAt time.Time) (string, 
 }
 
 // doJSON sends one request to the GitHub API and decodes the JSON answer. An empty bearerToken sends no login. A nil responseBody skips the answer.
-func (githubAppClient *GithubAppClient) doJSON(ctx context.Context, method string, apiPath string, bearerToken string, requestBody any, responseBody any) error {
+func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, apiPath string, bearerToken string, requestBody any, responseBody any) error {
 	var requestBodyReader io.Reader
 
 	if requestBody != nil {
@@ -311,7 +322,7 @@ func (githubAppClient *GithubAppClient) doJSON(ctx context.Context, method strin
 		requestBodyReader = bytes.NewReader(requestBodyJSON)
 	}
 
-	githubRequest, err := http.NewRequestWithContext(ctx, method, githubAppClient.apiBaseURL+apiPath, requestBodyReader)
+	githubRequest, err := http.NewRequestWithContext(ctx, method, githubAPI.apiBaseURL+apiPath, requestBodyReader)
 	if err != nil {
 		return err
 	}
@@ -327,7 +338,7 @@ func (githubAppClient *GithubAppClient) doJSON(ctx context.Context, method strin
 		githubRequest.Header.Set("Content-Type", "application/json")
 	}
 
-	githubResponse, err := githubAppClient.httpClient.Do(githubRequest)
+	githubResponse, err := githubAPI.httpClient.Do(githubRequest)
 	if err != nil {
 		return err
 	}

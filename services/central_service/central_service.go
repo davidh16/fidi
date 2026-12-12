@@ -2,6 +2,7 @@ package central_service
 
 import (
 	"context"
+	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
 	"os"
 	"time"
 
@@ -21,11 +22,12 @@ import (
 const pullRequestCommentCollectionWait = 10 * time.Second
 
 type CentralService struct {
-	AgentRunService      agentRunServicePackage.AgentRunServiceInterface
-	LinearWebhookService linearWebhookServicePackage.LinearWebhookServiceInterface
-	GithubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface
-	ProjectService       projectServicePackage.ProjectServiceInterface
-	WebhookRelayService  webhookRelayServicePackage.WebhookRelayServiceInterface
+	AgentRunService       agentRunServicePackage.AgentRunServiceInterface
+	LinearWebhookService  linearWebhookServicePackage.LinearWebhookServiceInterface
+	GithubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
+	ProjectService        projectServicePackage.ProjectServiceInterface
+	WebhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
+	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -118,11 +120,18 @@ func NewCentralService(
 		linearAgentKinds,
 	)
 
+	githubAppSetupService := githubAppSetupServicePackage.NewGithubAppSetupService(
+		inputValidator,
+		appLogger,
+		centralInfra.GithubAppManifestClient,
+	)
+
 	return &CentralService{
-		AgentRunService:      agentRunService,
-		LinearWebhookService: linearWebhookService,
-		GithubWebhookService: githubWebhookService,
-		ProjectService:       projectService,
-		WebhookRelayService:  webhookRelayService,
+		GithubAppSetupService: githubAppSetupService,
+		AgentRunService:       agentRunService,
+		LinearWebhookService:  linearWebhookService,
+		GithubWebhookService:  githubWebhookService,
+		ProjectService:        projectService,
+		WebhookRelayService:   webhookRelayService,
 	}, nil
 }

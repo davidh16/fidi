@@ -503,3 +503,28 @@
 - Why: The relay brings the webhooks to the bridge on this Mac, so the server needs no other interface.
 - Effect: A path in `.env` still wins over its default.
 - Effect: Before, an empty `SERVER_BIND_ADDRESS` meant all interfaces.
+
+## ADR-047: The menu creates the GitHub Apps with the manifest flow
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/github_app_setup/`, `controllers/github_app_setup/`, `infra/github_app_manifest_client.go`, `menubar/setup_menu.go`, `bridge_data/`, `main.go`.
+- Decision: The Setup submenu has "Set up GitHub app for Claude…" and "…for Codex…". An agent that has an app ID already shows "set up" instead.
+- Decision: The item opens a local page in the browser. The page sends the manifest of the app to GitHub. The person creates the app on GitHub.
+- Decision: GitHub sends the browser back to `/setup/github-app/callback` with a one-time code. The bridge gets the app ID and the private key with this code.
+- Decision: The bridge writes the key to the default key path, with access for the user only. It writes the app ID to `settings.env` in the data folder.
+- Decision: When `GITHUB_WEBHOOK_SECRET` is empty, the setup creates it and saves it in `settings.env`.
+- Decision: The app is private. It asks for contents, pull requests and repository webhooks with write access. It has no app webhook.
+- Decision: After the app is saved, the browser goes to the GitHub page that installs the app on repositories.
+- Decision: Then the bridge stops. Under the LaunchAgent, it ends with exit code 75, and the LaunchAgent starts it again. In a terminal, the person starts it again.
+- Decision: The LaunchAgent sets `BRIDGE_LAUNCH_AGENT=true`, so the bridge knows who starts it again.
+- Decision: The bridge loads `settings.env` after `.env`. Only the bridge writes `settings.env`.
+- Why: The manifest flow needs no copied ID and no downloaded key file.
+- Why: The bridge reads its settings only at the start, so a new app needs a restart.
+- Why: A restart needs a new process. When the bridge replaces its program in the same process, macOS does not show the menu icon again.
+- Why: The setup does not replace an app, because an app ID in `.env` wins over the one in `settings.env`.
+- Why: The repository webhooks deliver the GitHub events, so the app needs no webhook (see ADR-041).
+- Why: Only one setup waits at a time, and an unguessable state ties the answer of GitHub to it. A state works once and for one hour, because the code of GitHub works for one hour.
+- Why: The relay accepts only the webhook paths, so the setup pages are open only on this Mac.
+- Effect: `services.NewRandomHex` replaces the copy in the webhook relay service.
+- Effect: The GitHub clients share `githubAPIClient` for their requests.

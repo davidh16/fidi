@@ -54,7 +54,7 @@ else
 fi
 
 # A LaunchAgent starts with a minimal PATH, so it gets the PATH of this shell, where claude, codex, git and npx are found.
-# KeepAlive restarts the bridge after a crash, but not after "Quit bridge", which ends with exit code 0.
+# KeepAlive starts the bridge again after a crash or a restart, but not after "Quit bridge", which ends with exit code 0.
 mkdir -p "$(dirname "$launch_agent_path")"
 cat >"$launch_agent_path" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,6 +70,7 @@ cat >"$launch_agent_path" <<PLIST
 	<dict>
 		<key>PATH</key><string>$(escape_xml "$PATH")</string>
 		<key>MENU_BAR</key><string>true</string>
+		<key>BRIDGE_LAUNCH_AGENT</key><string>true</string>
 	</dict>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key>

@@ -1,16 +1,15 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,10 +33,8 @@ import (
 
 const serverShutdownTimeout = 10 * time.Second
 
-const (
-	defaultServerBindAddress = "127.0.0.1"
-	defaultServerBindPort    = "8080"
-)
+// The LaunchAgent starts the bridge again after an exit code other than 0. 75 means "try again" (EX_TEMPFAIL).
+const restartExitCode = 75
 
 // The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
 const agentRunsStopTimeout = 30 * time.Second
@@ -50,10 +47,19 @@ func main() {
 	appCtx, quitBridge := context.WithCancel(signalCtx)
 	defer quitBridge()
 
+	var restartRequested atomic.Bool
+
+	// restartBridge stops the bridge like quitBridge. The LaunchAgent then starts it again.
+	restartBridge := func() {
+		restartRequested.Store(true)
+		quitBridge()
+	}
+
 	var serverWaitGroup sync.WaitGroup
 	serverErrors := make(chan error, 1)
 
-	// The first .env that exists is loaded. A value that the shell sets wins over the same value in .env.
+	// The first .env that exists is loaded, then the settings file of the bridge.
+	// A value that the shell sets wins over .env, and .env wins over the settings file.
 	envFilePaths := []string{".env"}
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
@@ -71,6 +77,16 @@ func main() {
 			fmt.Fprintln(os.Stderr, "failed to load .env:", err)
 			os.Exit(1)
 		}
+	}
+
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	if err == nil {
+		err = godotenv.Load(bridgeSettingsFilePath)
+	}
+
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, "failed to load the settings file:", err)
+		os.Exit(1)
 	}
 
 	appLogger := logger.NewLogger()
@@ -137,9 +153,7 @@ func main() {
 		appLogger.Fatal().Err(err).Msg("another bridge runs already")
 	}
 
-	serverBindAddress := cmp.Or(os.Getenv("SERVER_BIND_ADDRESS"), defaultServerBindAddress)
-	serverBindPort := cmp.Or(os.Getenv("SERVER_BIND_PORT"), defaultServerBindPort)
-	serverAddress := net.JoinHostPort(serverBindAddress, serverBindPort)
+	serverAddress := bridge_data.LocalServerAddress()
 
 	centralController := central_controller.NewCentralController(inputValidator, appLogger, centralService)
 
@@ -233,10 +247,12 @@ func main() {
 			centralService.AgentRunService,
 			centralService.ProjectService,
 			centralService.WebhookRelayService,
+			centralService.GithubAppSetupService,
 			webhookRelayClient,
 			infra.NewMacDialogClient(),
 			appLogger,
 			quitBridge,
+			restartBridge,
 		)
 		serverFailedResult := make(chan bool, 1)
 
@@ -256,6 +272,17 @@ func main() {
 	}
 
 	appLogger.Info().Msg("bridge stopped")
+
+	if restartRequested.Load() && !serverFailed {
+		sqlDatabase.Close()
+
+		if bridge_data.IsStartedByLaunchAgent() {
+			appLogger.Info().Msg("bridge stops for a restart by the LaunchAgent")
+			os.Exit(restartExitCode)
+		}
+
+		appLogger.Info().Msg("start the bridge again to use the new settings")
+	}
 
 	if serverFailed {
 		sqlDatabase.Close()

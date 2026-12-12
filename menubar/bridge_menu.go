@@ -9,6 +9,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
+	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
 	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
@@ -23,34 +24,41 @@ const bridgeMenuReadTimeout = 2 * time.Second
 
 // BridgeMenu shows the state of the bridge in the macOS menu bar.
 type BridgeMenu struct {
-	agentRunService     agentRunServicePackage.AgentRunServiceInterface
-	projectService      projectServicePackage.ProjectServiceInterface
-	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
-	webhookRelayClient  *infra.WebhookRelayClient
-	macDialogClient     infra.MacDialogClientInterface
-	appLogger           *logger.Logger
-	quitBridge          func()
-	projectMenu         *projectMenu
+	agentRunService       agentRunServicePackage.AgentRunServiceInterface
+	projectService        projectServicePackage.ProjectServiceInterface
+	webhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
+	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
+	webhookRelayClient    *infra.WebhookRelayClient
+	macDialogClient       infra.MacDialogClientInterface
+	appLogger             *logger.Logger
+	quitBridge            func()
+	restartBridge         func()
+	projectMenu           *projectMenu
 }
 
-// NewBridgeMenu takes a nil webhookRelayClient when no relay is set up. quitBridge starts the shutdown of the bridge.
+// NewBridgeMenu takes a nil webhookRelayClient when no relay is set up.
+// quitBridge starts the shutdown of the bridge, and restartBridge starts it again after the shutdown.
 func NewBridgeMenu(
 	agentRunService agentRunServicePackage.AgentRunServiceInterface,
 	projectService projectServicePackage.ProjectServiceInterface,
 	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
+	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
 	macDialogClient infra.MacDialogClientInterface,
 	appLogger *logger.Logger,
 	quitBridge func(),
+	restartBridge func(),
 ) *BridgeMenu {
 	return &BridgeMenu{
-		agentRunService:     agentRunService,
-		projectService:      projectService,
-		webhookRelayService: webhookRelayService,
-		webhookRelayClient:  webhookRelayClient,
-		macDialogClient:     macDialogClient,
-		appLogger:           appLogger,
-		quitBridge:          quitBridge,
+		agentRunService:       agentRunService,
+		projectService:        projectService,
+		webhookRelayService:   webhookRelayService,
+		githubAppSetupService: githubAppSetupService,
+		webhookRelayClient:    webhookRelayClient,
+		macDialogClient:       macDialogClient,
+		appLogger:             appLogger,
+		quitBridge:            quitBridge,
+		restartBridge:         restartBridge,
 	}
 }
 
@@ -91,6 +99,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 
 	bridgeMenu.projectMenu = addProjectMenu()
 	bridgeMenu.listenToProjectMenu(menuCtx)
+	bridgeMenu.addSetupMenu(menuCtx)
 
 	systray.AddSeparator()
 

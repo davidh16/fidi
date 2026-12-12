@@ -2,8 +2,6 @@ package webhook_relay
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -118,7 +116,7 @@ func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Co
 
 	// A second setup keeps the relay secret, so a running bridge stays connected.
 	if webhookRelay == nil {
-		relaySecret, err := newRandomHex(32)
+		relaySecret, err := services.NewRandomHex(32)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
 		}
@@ -267,7 +265,7 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 	}
 
 	if workersSubdomain == "" {
-		randomSubdomainPart, err := newRandomHex(4)
+		randomSubdomainPart, err := services.NewRandomHex(4)
 		if err != nil {
 			return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
 		}
@@ -330,13 +328,4 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 	}
 
 	return nil
-}
-
-func newRandomHex(randomByteCount int) (string, error) {
-	randomBytes := make([]byte, randomByteCount)
-	if _, err := rand.Read(randomBytes); err != nil {
-		return "", err
-	}
-
-	return hex.EncodeToString(randomBytes), nil
 }

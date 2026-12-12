@@ -34,5 +34,10 @@ func NewRouter(
 		centralMiddleware.GithubWebhookSignature,
 	)
 
+	// The setup pages open in the browser of the person on this Mac. The unguessable setup state protects them.
+	setupRoutes := echoRouter.Group("/setup")
+	setupRoutes.GET("/github-app/callback", centralController.GithubAppSetupController.FinishGithubAppSetup)
+	setupRoutes.GET("/github-app/:setup_state", centralController.GithubAppSetupController.ShowGithubAppSetupPage)
+
 	return echoRouter
 }

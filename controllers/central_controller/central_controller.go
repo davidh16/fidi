@@ -1,6 +1,7 @@
 package central_controller
 
 import (
+	githubAppSetupControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/github_app_setup"
 	githubWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/github_webhook"
 	linearWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/linear_webhook"
 	"github.com/davidh16/coding-agent-bridge/logger"
@@ -9,8 +10,9 @@ import (
 )
 
 type CentralController struct {
-	LinearWebhookController *linearWebhookControllerPackage.LinearWebhookController
-	GithubWebhookController *githubWebhookControllerPackage.GithubWebhookController
+	LinearWebhookController  *linearWebhookControllerPackage.LinearWebhookController
+	GithubWebhookController  *githubWebhookControllerPackage.GithubWebhookController
+	GithubAppSetupController *githubAppSetupControllerPackage.GithubAppSetupController
 }
 
 func NewCentralController(
@@ -30,8 +32,15 @@ func NewCentralController(
 		centralService.GithubWebhookService,
 	)
 
+	githubAppSetupController := githubAppSetupControllerPackage.NewGithubAppSetupController(
+		inputValidator,
+		appLogger,
+		centralService.GithubAppSetupService,
+	)
+
 	return &CentralController{
-		LinearWebhookController: linearWebhookController,
-		GithubWebhookController: githubWebhookController,
+		LinearWebhookController:  linearWebhookController,
+		GithubWebhookController:  githubWebhookController,
+		GithubAppSetupController: githubAppSetupController,
 	}
 }

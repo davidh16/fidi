@@ -14,6 +14,7 @@ type CentralInfra struct {
 	LinearReadClient        LinearClientInterface
 	LinearClientRegistry    *LinearClientRegistry
 	GithubAppClientRegistry *GithubAppClientRegistry
+	GithubAppManifestClient GithubAppManifestClientInterface
 	GitClient               GitClientInterface
 	AgentCLIClient          AgentCLIClientInterface
 	CloudflareClient        CloudflareClientInterface
@@ -90,6 +91,7 @@ func NewCentralInfra() (*CentralInfra, error) {
 		LinearReadClient:        linearReadClient,
 		LinearClientRegistry:    NewLinearClientRegistry(linearClientsByAgentKind),
 		GithubAppClientRegistry: NewGithubAppClientRegistry(githubAppClientsByAgentKind),
+		GithubAppManifestClient: NewGithubAppManifestClient(GithubAPIBaseURL),
 		GitClient:               NewGitClient(),
 		AgentCLIClient:          NewAgentCLIClient("claude", "codex"),
 		CloudflareClient:        NewCloudflareClient(CloudflareAPIBaseURL),
