@@ -15,6 +15,7 @@ type pullRequestCommentCollector struct {
 type pendingPullRequestComments struct {
 	formattedComments []string
 	collectionTimer   *time.Timer
+	commentsCollected func(formattedComments []string)
 	// collectionNumber changes with each comment, so a timer that fired too late does nothing.
 	collectionNumber int
 }
@@ -42,6 +43,7 @@ func (commentCollector *pullRequestCommentCollector) addComment(pullRequestUuid 
 	}
 
 	pendingComments.formattedComments = append(pendingComments.formattedComments, formattedComment)
+	pendingComments.commentsCollected = commentsCollected
 	pendingComments.collectionNumber++
 	timerCollectionNumber := pendingComments.collectionNumber
 
@@ -58,4 +60,21 @@ func (commentCollector *pullRequestCommentCollector) addComment(pullRequestUuid 
 
 		commentsCollected(pendingComments.formattedComments)
 	})
+}
+
+// collectAllCommentsNow hands over the comments of every pull request at once, without the wait.
+func (commentCollector *pullRequestCommentCollector) collectAllCommentsNow() {
+	commentCollector.pendingCommentsMutex.Lock()
+	pendingCommentsByPullRequestUuid := commentCollector.pendingCommentsByPullRequestUuid
+	commentCollector.pendingCommentsByPullRequestUuid = map[string]*pendingPullRequestComments{}
+
+	for _, pendingComments := range pendingCommentsByPullRequestUuid {
+		pendingComments.collectionTimer.Stop()
+		pendingComments.collectionNumber++
+	}
+	commentCollector.pendingCommentsMutex.Unlock()
+
+	for _, pendingComments := range pendingCommentsByPullRequestUuid {
+		pendingComments.commentsCollected(pendingComments.formattedComments)
+	}
 }

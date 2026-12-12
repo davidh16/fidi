@@ -12,12 +12,16 @@ import (
 
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
+	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
 	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
 	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
+	pendingAgentRunRepo "github.com/davidh16/coding-agent-bridge/repos/pending_agent_run"
 	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
 	"github.com/davidh16/coding-agent-bridge/services"
 	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
 	"github.com/davidh16/coding-agent-bridge/validator"
+
+	"github.com/google/uuid"
 )
 
 const defaultAgentRunTimeout = 2 * time.Hour
@@ -31,7 +35,17 @@ const maxWaitingAgentSteps = 100
 // A final message that starts with this marker is a question to the person.
 const agentQuestionMarker = "QUESTION:"
 
+// The bridge gives the database this long to store or delete one pending run.
+const pendingAgentRunStoreTimeout = 5 * time.Second
+
 const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
+
+const agentRunInterruptedMessage = "The bridge stopped. I will continue the work when it starts again."
+
+const agentRunContinuedMessage = "The bridge started again. I continue the work."
+
+// The agent receives this prompt in its CLI session when the bridge stopped during the run.
+const interruptedAgentRunPrompt = "The bridge stopped while you worked, and it stopped your last command. Check the state of the worktree, and then continue the work."
 
 // The verbs take the issue identifier, the branch name and the login of the GitHub App bot.
 const bridgeInstructionsFormat = `You work on Linear issue %[1]s, and no person watches you while you work.
@@ -44,26 +58,39 @@ Your final message is posted to the Linear issue. Summarize what you did, and gi
 
 type AgentRunServiceInterface interface {
 	StartAgentRun(input *StartAgentRunInput) error
+	ContinuePendingAgentRuns(ctx context.Context) error
+	WaitForAgentRuns(ctx context.Context) error
 }
 
 type AgentRunService struct {
-	runContext              context.Context
-	inputValidator          *validator.Validator
-	appLogger               *logger.Logger
-	projectReadRepo         projectRepo.ProjectReadRepoInterface
-	issueReadRepo           issueRepo.IssueReadRepoInterface
-	issueWriteRepo          issueRepo.IssueWriteRepoInterface
-	agentSessionReadRepo    agentSessionRepo.AgentSessionReadRepoInterface
-	agentSessionWriteRepo   agentSessionRepo.AgentSessionWriteRepoInterface
-	gitClient               infra.GitClientInterface
-	agentCLIClient          infra.AgentCLIClientInterface
-	linearClientRegistry    *infra.LinearClientRegistry
-	githubAppClientRegistry *infra.GithubAppClientRegistry
-	worktreesPath           string
-	agentRunTimeout         time.Duration
-	agentRunQueueMutex      sync.Mutex
+	runContext               context.Context
+	inputValidator           *validator.Validator
+	appLogger                *logger.Logger
+	projectReadRepo          projectRepo.ProjectReadRepoInterface
+	issueReadRepo            issueRepo.IssueReadRepoInterface
+	issueWriteRepo           issueRepo.IssueWriteRepoInterface
+	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
+	agentSessionWriteRepo    agentSessionRepo.AgentSessionWriteRepoInterface
+	pendingAgentRunReadRepo  pendingAgentRunRepo.PendingAgentRunReadRepoInterface
+	pendingAgentRunWriteRepo pendingAgentRunRepo.PendingAgentRunWriteRepoInterface
+	gitClient                infra.GitClientInterface
+	agentCLIClient           infra.AgentCLIClientInterface
+	linearClientRegistry     *infra.LinearClientRegistry
+	githubAppClientRegistry  *infra.GithubAppClientRegistry
+	worktreesPath            string
+	agentRunTimeout          time.Duration
+	agentRunQueueMutex       sync.Mutex
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
-	queuedAgentRunsByIssueUuid map[string][]*StartAgentRunInput
+	queuedAgentRunsByIssueUuid map[string][]*queuedAgentRun
+	activeIssueQueues          sync.WaitGroup
+}
+
+// queuedAgentRun is a run in memory, with the database row that keeps it over a restart.
+type queuedAgentRun struct {
+	input               *StartAgentRunInput
+	pendingAgentRunUuid string
+	// continuesInterruptedRun is set when the bridge stopped during this run before.
+	continuesInterruptedRun bool
 }
 
 // NewAgentRunService reads WORKTREES_PATH and AGENT_RUN_TIMEOUT. Agent runs stop when runContext ends.
@@ -76,6 +103,8 @@ func NewAgentRunService(
 	issueWriteRepo issueRepo.IssueWriteRepoInterface,
 	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
 	agentSessionWriteRepo agentSessionRepo.AgentSessionWriteRepoInterface,
+	pendingAgentRunReadRepo pendingAgentRunRepo.PendingAgentRunReadRepoInterface,
+	pendingAgentRunWriteRepo pendingAgentRunRepo.PendingAgentRunWriteRepoInterface,
 	gitClient infra.GitClientInterface,
 	agentCLIClient infra.AgentCLIClientInterface,
 	linearClientRegistry *infra.LinearClientRegistry,
@@ -106,17 +135,20 @@ func NewAgentRunService(
 		issueWriteRepo:             issueWriteRepo,
 		agentSessionReadRepo:       agentSessionReadRepo,
 		agentSessionWriteRepo:      agentSessionWriteRepo,
+		pendingAgentRunReadRepo:    pendingAgentRunReadRepo,
+		pendingAgentRunWriteRepo:   pendingAgentRunWriteRepo,
 		gitClient:                  gitClient,
 		agentCLIClient:             agentCLIClient,
 		linearClientRegistry:       linearClientRegistry,
 		githubAppClientRegistry:    githubAppClientRegistry,
 		worktreesPath:              worktreesPath,
 		agentRunTimeout:            agentRunTimeout,
-		queuedAgentRunsByIssueUuid: map[string][]*StartAgentRunInput{},
+		queuedAgentRunsByIssueUuid: map[string][]*queuedAgentRun{},
 	}, nil
 }
 
-// StartAgentRun starts the agent in the background and returns at once. Each issue has at most one run, and later runs wait in a queue.
+// StartAgentRun stores the run and starts it in the background. Each issue has at most one run, and later runs wait in a queue.
+// After the bridge stopped, it only stores the run, and the run starts after the next start of the bridge.
 func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput) error {
 	if err := agentRunService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -126,16 +158,35 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 		)
 	}
 
-	agentRunService.agentRunQueueMutex.Lock()
-	queuedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]
-	agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = queuedAgentRuns
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	defer cancelStore()
 
-	if issueHasActiveRun {
-		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = append(queuedAgentRuns, input)
+	pendingAgentRun := &pendingAgentRunModel.PendingAgentRun{
+		Uuid:             uuid.NewString(),
+		IssueUuid:        input.IssueUuid,
+		AgentSessionUuid: input.AgentSessionUuid,
+		Prompt:           input.Prompt,
+		ResumeCliSession: input.ResumeCliSession,
 	}
-	agentRunService.agentRunQueueMutex.Unlock()
 
-	if issueHasActiveRun {
+	if err := agentRunService.pendingAgentRunWriteRepo.CreatePendingAgentRun(storeCtx, pendingAgentRun); err != nil {
+		return fmt.Errorf("store the agent run: %w", err)
+	}
+
+	if agentRunService.runContext.Err() != nil {
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("agent run stored for the next start of the bridge")
+
+		return nil
+	}
+
+	runIsQueued := agentRunService.queueAgentRun(&queuedAgentRun{
+		input:               input,
+		pendingAgentRunUuid: pendingAgentRun.Uuid,
+	})
+
+	if runIsQueued {
 		agentRunService.appLogger.Info().
 			Str("agent_session_uuid", input.AgentSessionUuid).
 			Msg("agent run queued")
@@ -144,42 +195,171 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 			Type: infra.ThoughtLinearAgentActivityTypeEnum,
 			Body: agentRunQueuedMessage,
 		})
-
-		return nil
 	}
-
-	go agentRunService.runIssueQueueInBackground(input)
 
 	return nil
 }
 
-// runIssueQueueInBackground runs firstInput, and then each run that waits for the same issue.
-func (agentRunService *AgentRunService) runIssueQueueInBackground(firstInput *StartAgentRunInput) {
-	nextInput := firstInput
+// ContinuePendingAgentRuns starts the stored runs again, in the order in which they came. Call it once, before the server starts.
+func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {
+	pendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListPendingAgentRuns(ctx)
+	if err != nil {
+		return fmt.Errorf("read the stored agent runs: %w", err)
+	}
 
-	for nextInput != nil {
-		agentRunService.runAgent(nextInput)
+	for _, pendingAgentRun := range pendingAgentRuns {
+		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, pendingAgentRun.AgentSessionUuid)
+		if err != nil {
+			return fmt.Errorf("read the agent session of a stored agent run: %w", err)
+		}
+
+		if agentSession == nil {
+			return fmt.Errorf("the agent session %s of a stored agent run does not exist", pendingAgentRun.AgentSessionUuid)
+		}
+
+		storedAgentRun := &queuedAgentRun{
+			input: &StartAgentRunInput{
+				AgentSessionUuid:       agentSession.Uuid,
+				AgentKind:              agentSession.AgentKind,
+				LinearAgentSessionUuid: agentSession.LinearAgentSessionUuid,
+				IssueUuid:              pendingAgentRun.IssueUuid,
+				Prompt:                 pendingAgentRun.Prompt,
+				ResumeCliSession:       pendingAgentRun.ResumeCliSession,
+			},
+			pendingAgentRunUuid: pendingAgentRun.Uuid,
+		}
+
+		// Without a CLI session, the agent did not start, so the run starts again with its first prompt.
+		if pendingAgentRun.StartedAt != nil && agentSession.CliSessionId != nil {
+			storedAgentRun.input.Prompt = interruptedAgentRunPrompt
+			storedAgentRun.input.ResumeCliSession = true
+			storedAgentRun.continuesInterruptedRun = true
+		}
+
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", agentSession.Uuid).
+			Bool("continues_interrupted_run", storedAgentRun.continuesInterruptedRun).
+			Msg("stored agent run continued")
+
+		agentRunService.queueAgentRun(storedAgentRun)
+	}
+
+	return nil
+}
+
+// WaitForAgentRuns waits until every run has stopped after runContext ended, or until ctx ends.
+func (agentRunService *AgentRunService) WaitForAgentRuns(ctx context.Context) error {
+	agentRunsStopped := make(chan struct{})
+
+	go func() {
+		agentRunService.activeIssueQueues.Wait()
+		close(agentRunsStopped)
+	}()
+
+	select {
+	case <-agentRunsStopped:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the agent runs did not stop in time: %w", ctx.Err())
+	}
+}
+
+// queueAgentRun starts the run, or adds it to the queue of its issue. It returns true when the run waits.
+func (agentRunService *AgentRunService) queueAgentRun(agentRun *queuedAgentRun) bool {
+	agentRunService.agentRunQueueMutex.Lock()
+	defer agentRunService.agentRunQueueMutex.Unlock()
+
+	queuedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid]
+	if issueHasActiveRun {
+		agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid] = append(queuedAgentRuns, agentRun)
+		return true
+	}
+
+	agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid] = nil
+	agentRunService.activeIssueQueues.Add(1)
+
+	go agentRunService.runIssueQueueInBackground(agentRun)
+
+	return false
+}
+
+// runIssueQueueInBackground runs firstAgentRun, and then each run that waits for the same issue. It stops when runContext ends.
+func (agentRunService *AgentRunService) runIssueQueueInBackground(firstAgentRun *queuedAgentRun) {
+	defer agentRunService.activeIssueQueues.Done()
+
+	issueUuid := firstAgentRun.input.IssueUuid
+	nextAgentRun := firstAgentRun
+
+	for nextAgentRun != nil {
+		agentRunService.runAgent(nextAgentRun)
 
 		agentRunService.agentRunQueueMutex.Lock()
-		queuedAgentRuns := agentRunService.queuedAgentRunsByIssueUuid[firstInput.IssueUuid]
-		nextInput = nil
+		queuedAgentRuns := agentRunService.queuedAgentRunsByIssueUuid[issueUuid]
+		nextAgentRun = nil
 
-		if len(queuedAgentRuns) == 0 {
-			delete(agentRunService.queuedAgentRunsByIssueUuid, firstInput.IssueUuid)
+		if len(queuedAgentRuns) == 0 || agentRunService.runContext.Err() != nil {
+			delete(agentRunService.queuedAgentRunsByIssueUuid, issueUuid)
 		} else {
-			nextInput = queuedAgentRuns[0]
-			agentRunService.queuedAgentRunsByIssueUuid[firstInput.IssueUuid] = queuedAgentRuns[1:]
+			nextAgentRun = queuedAgentRuns[0]
+			agentRunService.queuedAgentRunsByIssueUuid[issueUuid] = queuedAgentRuns[1:]
 		}
 		agentRunService.agentRunQueueMutex.Unlock()
 	}
 }
 
 // runAgent runs one agent and posts its answer or its failure to Linear.
-func (agentRunService *AgentRunService) runAgent(input *StartAgentRunInput) {
+// When the bridge stops during the run, the stored run stays for the next start.
+func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
+	input := agentRun.input
+
+	if agentRunService.runContext.Err() != nil {
+		return
+	}
+
+	startStoreCtx, cancelStartStore := context.WithTimeout(agentRunService.runContext, pendingAgentRunStoreTimeout)
+	err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunStarted(startStoreCtx, agentRun.pendingAgentRunUuid, time.Now())
+	cancelStartStore()
+	if err != nil {
+		agentRunService.appLogger.Error().
+			Err(err).
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("failed to mark the stored agent run as started")
+	}
+
+	if agentRun.continuesInterruptedRun {
+		agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+			Type: infra.ThoughtLinearAgentActivityTypeEnum,
+			Body: agentRunContinuedMessage,
+		})
+	}
+
 	agentRunCtx, cancelAgentRun := context.WithTimeout(agentRunService.runContext, agentRunService.agentRunTimeout)
 	defer cancelAgentRun()
 
 	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input)
+	if err != nil && agentRunService.runContext.Err() != nil {
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("agent run stopped by the shutdown of the bridge")
+
+		agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+			Type: infra.ThoughtLinearAgentActivityTypeEnum,
+			Body: agentRunInterruptedMessage,
+		})
+
+		return
+	}
+
+	deleteStoreCtx, cancelDeleteStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	defer cancelDeleteStore()
+
+	if err := agentRunService.pendingAgentRunWriteRepo.DeletePendingAgentRun(deleteStoreCtx, agentRun.pendingAgentRunUuid); err != nil {
+		agentRunService.appLogger.Error().
+			Err(err).
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("failed to delete the stored agent run")
+	}
+
 	if err != nil {
 		agentRunService.appLogger.Error().
 			Err(err).

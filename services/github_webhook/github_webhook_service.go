@@ -43,6 +43,7 @@ var linearIssueIdentifierPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*-[0-9
 type GithubWebhookServiceInterface interface {
 	RegisterPullRequest(ctx context.Context, input *RegisterPullRequestInput) error
 	RoutePullRequestComment(ctx context.Context, input *RoutePullRequestCommentInput) error
+	HandOverCollectedPullRequestComments()
 }
 
 type GithubWebhookService struct {
@@ -335,4 +336,9 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 	})
 
 	return nil
+}
+
+// HandOverCollectedPullRequestComments sends the comments that wait for more comments to the agents now. The bridge calls it when it stops.
+func (githubWebhookService *GithubWebhookService) HandOverCollectedPullRequestComments() {
+	githubWebhookService.commentCollector.collectAllCommentsNow()
 }

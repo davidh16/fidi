@@ -273,7 +273,7 @@
 ## ADR-031: A message to the same agent on an issue continues its CLI session
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. The in-memory queue in Effect is replaced by ADR-035.
 - Scope: `services/linear_webhook/`, `services/agent_run/`, `infra/agent_cli_client.go`.
 - Decision: When a person writes in a Linear agent session, the bridge continues the CLI session of that agent session. It uses `claude -p --resume <id>` or `codex exec resume <id> -`, in the same worktree. When the agent session has no CLI session yet, the bridge starts a new one. A new agent session of an issue continues the CLI session of the newest earlier session of the same agent on that issue. A different agent starts a new CLI session. A run that comes while the issue has an active run waits in a queue for the issue. The bridge then posts a "thought" that says so. The runs of the queue start one after the other. The bridge ignores a prompt with the "stop" signal or with no text.
 - Why: A follow-up must keep what the agent already knows about the issue. A person also writes to the agent with a new mention in a comment, and Linear makes a new agent session for each mention. Claude cannot continue a Codex session, and Codex cannot continue a Claude session. Two runs in one worktree would change the same files at the same time. A message must not get lost because the agent is busy.
@@ -282,7 +282,7 @@
 ## ADR-032: Pull request comments of allowed people go to the main session
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. The loss of waiting comments at a restart in Effect is replaced by ADR-035.
 - Scope: `services/github_webhook/`, `controllers/github_webhook/`.
 - Decision: A comment, a line comment or a review on a pull request goes to the main agent session of the issue of the pull request. The bridge continues the CLI session of that agent session, through the queue of the issue. Only the logins in `GITHUB_ALLOWED_LOGINS` reach an agent. The bridge ignores comments of bots and comments with no text. The bridge waits 10 seconds after the last comment on a pull request. Then it sends all the comments of that time to the agent as one message. The agent answers a question on the pull request with `gh pr comment`, and its final message goes to Linear.
 - Why: An agent runs with full permissions, so a stranger's comment on a public repository must not control it. Bot comments include the comments of the agents and of the Linear integration, and an agent must not answer itself. A review with line comments arrives as several webhooks, and the agent must see the whole review before it starts.
@@ -305,4 +305,15 @@
 - Decision: The bridge reads each step from the JSON output of the CLI. A command, a file edit, a file read, a search or another tool call goes to Linear as an "action". A message of the agent between its actions goes to Linear as a "thought". The final message is not posted as a thought. A command keeps only its first line and at most 200 characters. Codex wraps each command in `<shell> -lc '...'`, and the bridge removes that wrapper. One goroutine for each run posts the steps in order, before the final message. At most 100 steps wait for Linear; the bridge drops later steps and logs that.
 - Why: Without the steps, the person sees nothing between the start and the end of a run, which can take minutes. A slow Linear request must not stop the agent. Long commands, such as a heredoc, would fill the Linear session.
 - Effect: A run posts one Linear activity for each step. Codex messages count as steps only when Codex marks them with the phase "commentary".
+
+## ADR-035: The bridge stores each agent run until it ends, and continues stored runs after a restart
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`, `services/github_webhook/`, `main.go`, the table `pending_agent_runs`.
+- Decision: Each agent run gets a row in `pending_agent_runs` before it starts or waits in the queue. The bridge deletes the row when the run ends with an answer or an error. When the run starts, the bridge sets `started_at`.
+- Decision: At shutdown, the bridge stops the agents and posts "The bridge stopped" to each interrupted session. It sends the waiting pull request comments into the stored queue at once. It then waits at most 30 seconds for the runs before it closes the database. A run that arrives after the stop is only stored.
+- Decision: At startup, before the server takes requests, the bridge starts the stored runs in the order in which they came. A run with `started_at` and a CLI session resumes that session with a prompt to check the worktree and continue. A run with no CLI session starts again with its first prompt.
+- Why: A restart of the bridge must not lose the work that a person asked for. An agent stopped in the middle of a command can leave the worktree in an unknown state, so it must check the state first. The comments wait only 10 seconds, so the bridge hands them over at once instead of storing them separately.
+- Effect: The memory queue now only decides the order of runs while the bridge runs. The database is the source of truth over a restart. A stopped run posts no error to Linear.
 

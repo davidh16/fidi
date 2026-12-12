@@ -219,6 +219,23 @@ func TestRoutePullRequestComment_Success_WhenReviewCommentsArriveTogether(t *tes
 	assert.Contains(t, startedRuns[0].Prompt, "Please fix these points.")
 }
 
+func TestHandOverCollectedPullRequestComments_Success_WhenBridgeStops(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	registerTestPullRequest(t, githubWebhookService)
+
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "davidh16", "Rename the function.")))
+	githubWebhookService.HandOverCollectedPullRequestComments()
+
+	startedRuns := fakeAgentRunService.StartedRuns()
+	require.Len(t, startedRuns, 1)
+	assert.Contains(t, startedRuns[0].Prompt, "Rename the function.")
+
+	time.Sleep(3 * testCommentCollectionWait)
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
 func TestRoutePullRequestComment_Success_WhenCommentIsNotForAgent(t *testing.T) {
 	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
 	ctx := context.Background()

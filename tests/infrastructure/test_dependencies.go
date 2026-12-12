@@ -82,6 +82,14 @@ func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunSer
 	return nil
 }
 
+func (fakeAgentRunService *FakeAgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) WaitForAgentRuns(ctx context.Context) error {
+	return nil
+}
+
 func (fakeAgentRunService *FakeAgentRunService) StartedRuns() []agentRunServicePackage.StartAgentRunInput {
 	fakeAgentRunService.startedRunsMutex.Lock()
 	defer fakeAgentRunService.startedRunsMutex.Unlock()

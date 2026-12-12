@@ -29,6 +29,9 @@ import (
 
 const serverShutdownTimeout = 10 * time.Second
 
+// The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
+const agentRunsStopTimeout = 30 * time.Second
+
 func main() {
 	appCtx, stopSignalNotification := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignalNotification()
@@ -107,6 +110,10 @@ func main() {
 
 	echoRouter := router.NewRouter(centralController, centralMiddleware)
 
+	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to continue the stored agent runs")
+	}
+
 	serverWaitGroup.Add(1)
 	go func() {
 		defer serverWaitGroup.Done()
@@ -137,6 +144,18 @@ func main() {
 	}
 
 	serverWaitGroup.Wait()
+
+	// The server takes no new requests now, so no new comment can arrive after the hand-over.
+	centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
+
+	agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)
+	defer cancelAgentRunsStop()
+
+	if err := centralService.AgentRunService.WaitForAgentRuns(agentRunsStopCtx); err != nil {
+		appLogger.Error().Err(err).Msg("agent runs did not stop")
+		serverFailed = true
+	}
+
 	appLogger.Info().Msg("bridge stopped")
 
 	if serverFailed {

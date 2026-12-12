@@ -17,6 +17,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/infra"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
+	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
 	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
@@ -51,7 +52,7 @@ func (fakeGithubApp *fakeGithubAppClient) GetBotIdentity(ctx context.Context) (*
 	}, nil
 }
 
-// fakeAgentCLIClient records each request. It waits for releaseRun when releaseRun is set.
+// fakeAgentCLIClient records each request. It waits for releaseRun when releaseRun is set, or until ctx ends.
 type fakeAgentCLIClient struct {
 	agentRunRequests chan infra.AgentRunRequest
 	ghHostsFiles     chan string
@@ -75,7 +76,11 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 	}
 
 	if fakeAgentCLI.releaseRun != nil {
-		<-fakeAgentCLI.releaseRun
+		select {
+		case <-fakeAgentCLI.releaseRun:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
 	if fakeAgentCLI.agentRunErr != nil {
@@ -94,11 +99,43 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 }
 
 type agentRunTestSetup struct {
-	agentRunService  *agentRunServicePackage.AgentRunService
-	testDependencies *infrastructure.TestDependencies
-	fakeLinearClient *infrastructure.FakeLinearClient
-	fakeAgentCLI     *fakeAgentCLIClient
-	worktreesPath    string
+	agentRunService         *agentRunServicePackage.AgentRunService
+	stopAgentRunService     context.CancelFunc
+	testDependencies        *infrastructure.TestDependencies
+	fakeLinearClient        *infrastructure.FakeLinearClient
+	fakeAgentCLI            *fakeAgentCLIClient
+	linearClientRegistry    *infra.LinearClientRegistry
+	githubAppClientRegistry *infra.GithubAppClientRegistry
+	worktreesPath           string
+}
+
+// startAgentRunService builds a new service on the same database, as a start of the bridge does.
+func (testSetup *agentRunTestSetup) startAgentRunService(t *testing.T) {
+	t.Helper()
+
+	runContext, cancelRunContext := context.WithCancel(context.Background())
+	t.Cleanup(cancelRunContext)
+
+	agentRunService, err := agentRunServicePackage.NewAgentRunService(
+		runContext,
+		testSetup.testDependencies.InputValidator,
+		testSetup.testDependencies.AppLogger,
+		testSetup.testDependencies.CentralRepo.ProjectReadRepo,
+		testSetup.testDependencies.CentralRepo.IssueReadRepo,
+		testSetup.testDependencies.CentralRepo.IssueWriteRepo,
+		testSetup.testDependencies.CentralRepo.AgentSessionReadRepo,
+		testSetup.testDependencies.CentralRepo.AgentSessionWriteRepo,
+		testSetup.testDependencies.CentralRepo.PendingAgentRunReadRepo,
+		testSetup.testDependencies.CentralRepo.PendingAgentRunWriteRepo,
+		infra.NewGitClient(),
+		testSetup.fakeAgentCLI,
+		testSetup.linearClientRegistry,
+		testSetup.githubAppClientRegistry,
+	)
+	require.NoError(t, err)
+
+	testSetup.agentRunService = agentRunService
+	testSetup.stopAgentRunService = cancelRunContext
 }
 
 func readGhHostsFile(agentRunRequest *infra.AgentRunRequest) string {
@@ -189,34 +226,19 @@ func newAgentRunTestSetupWithGithubApps(t *testing.T, fakeAgentCLI *fakeAgentCLI
 
 	fakeLinearClient := &infrastructure.FakeLinearClient{}
 
-	runContext, cancelRunContext := context.WithCancel(context.Background())
-	t.Cleanup(cancelRunContext)
-
-	agentRunService, err := agentRunServicePackage.NewAgentRunService(
-		runContext,
-		testDependencies.InputValidator,
-		testDependencies.AppLogger,
-		testDependencies.CentralRepo.ProjectReadRepo,
-		testDependencies.CentralRepo.IssueReadRepo,
-		testDependencies.CentralRepo.IssueWriteRepo,
-		testDependencies.CentralRepo.AgentSessionReadRepo,
-		testDependencies.CentralRepo.AgentSessionWriteRepo,
-		infra.NewGitClient(),
-		fakeAgentCLI,
-		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
-			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
-		}),
-		infra.NewGithubAppClientRegistry(githubAppClientsByAgentKind),
-	)
-	require.NoError(t, err)
-
-	return &agentRunTestSetup{
-		agentRunService:  agentRunService,
+	testSetup := &agentRunTestSetup{
 		testDependencies: testDependencies,
 		fakeLinearClient: fakeLinearClient,
 		fakeAgentCLI:     fakeAgentCLI,
-		worktreesPath:    worktreesPath,
+		linearClientRegistry: infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
+			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
+		}),
+		githubAppClientRegistry: infra.NewGithubAppClientRegistry(githubAppClientsByAgentKind),
+		worktreesPath:           worktreesPath,
 	}
+	testSetup.startAgentRunService(t)
+
+	return testSetup
 }
 
 func startTestAgentRun(t *testing.T, testSetup *agentRunTestSetup) {
@@ -462,10 +484,97 @@ func TestStartAgentRun_Failure_WhenAgentFails(t *testing.T) {
 	assert.Contains(t, errorActivity.ActivityContent.Body, "usage limit reached")
 }
 
+func listTestPendingAgentRuns(t *testing.T, testSetup *agentRunTestSetup) []pendingAgentRunModel.PendingAgentRun {
+	t.Helper()
+
+	pendingAgentRuns, err := testSetup.testDependencies.CentralRepo.PendingAgentRunReadRepo.ListPendingAgentRuns(context.Background())
+	require.NoError(t, err)
+
+	return pendingAgentRuns
+}
+
+func TestStartAgentRun_Success_WhenFinishedRunIsNoLongerStored(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	startTestAgentRun(t, testSetup)
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+
+	require.Eventually(t, func() bool {
+		return len(listTestPendingAgentRuns(t, testSetup)) == 0
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestStartAgentRun_Success_WhenShutdownKeepsInterruptedAndQueuedRuns(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		releaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	startTestFollowUpRun(t, testSetup)
+
+	testSetup.stopAgentRunService()
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	pendingAgentRuns := listTestPendingAgentRuns(t, testSetup)
+	require.Len(t, pendingAgentRuns, 2)
+	assert.NotNil(t, pendingAgentRuns[0].StartedAt)
+	assert.Nil(t, pendingAgentRuns[1].StartedAt)
+	assert.Equal(t, "Also add a test.", pendingAgentRuns[1].Prompt)
+
+	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum))
+	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
+
+	postedActivities := testSetup.fakeLinearClient.PostedActivities()
+	assert.Equal(t, "The bridge stopped. I will continue the work when it starts again.", postedActivities[len(postedActivities)-1].ActivityContent.Body)
+}
+
+func TestStartAgentRun_Success_WhenRunArrivesAfterShutdown(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	testSetup.stopAgentRunService()
+	startTestAgentRun(t, testSetup)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	assert.Len(t, listTestPendingAgentRuns(t, testSetup), 1)
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+}
+
+func TestContinuePendingAgentRuns_Success_WhenBridgeStartsAgain(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		releaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	startTestFollowUpRun(t, testSetup)
+
+	testSetup.stopAgentRunService()
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	testSetup.fakeAgentCLI.releaseRun = nil
+	testSetup.startAgentRunService(t)
+	require.NoError(t, testSetup.agentRunService.ContinuePendingAgentRuns(context.Background()))
+
+	continuedRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "cli-session-1", continuedRunRequest.ResumeCliSessionId)
+	assert.Contains(t, continuedRunRequest.Prompt, "The bridge stopped while you worked")
+
+	queuedRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "Also add a test.", queuedRunRequest.Prompt)
+
+	require.Eventually(t, func() bool {
+		return countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum) == 2 &&
+			len(listTestPendingAgentRuns(t, testSetup)) == 0
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 	t.Setenv("WORKTREES_PATH", "worktrees")
 
-	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	require.Error(t, err)
 }

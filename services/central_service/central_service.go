@@ -41,6 +41,8 @@ func NewCentralService(
 		centralRepo.IssueWriteRepo,
 		centralRepo.AgentSessionReadRepo,
 		centralRepo.AgentSessionWriteRepo,
+		centralRepo.PendingAgentRunReadRepo,
+		centralRepo.PendingAgentRunWriteRepo,
 		centralInfra.GitClient,
 		centralInfra.AgentCLIClient,
 		centralInfra.LinearClientRegistry,
