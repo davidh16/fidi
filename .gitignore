@@ -8,3 +8,6 @@ tmp/
 .DS_Store
 .idea/
 *.pem
+relay/.dev.vars
+relay/.wrangler/
+relay/node_modules/

@@ -349,3 +349,21 @@
 - Decision: When the issue's main session belongs to the other agent at the wake-up, the agent does not continue. A new session of the other agent gets the stored handoff in its first prompt. The bridge then clears the handoff.
 - Why: At the limit, the CLI refuses every request, so the agent can write a handoff only before the limit. The person decides whether to wait or to delegate. The extra minute covers a reset time that is slightly early.
 - Effect: A run at the limit posts no error. The person can stop a waiting run from Linear. While a run waits, new messages for the issue wait behind it. Claude's exact output at the limit is not verified with a real limit. The bridge treats a failed Claude run with a "rejected" usage window as a limit.
+
+## ADR-039: A Cloudflare Worker keeps the webhooks until the bridge collects them
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `relay/`.
+- Decision: Linear and GitHub send their webhooks to a Cloudflare Worker on a fixed `workers.dev` address. The Worker uses the same paths as the bridge.
+- Decision: The Worker stores each webhook in one SQLite Durable Object. It keeps the exact body bytes, the headers and the time of arrival. Then it answers 200.
+- Decision: The bridge connects out to `/relay/connect` over a WebSocket, with the relay secret as a bearer token. The Worker sends every stored webhook in the order of arrival. The bridge confirms each one with `{"type":"ack","id":N}`, and the Worker then deletes it.
+- Decision: Only one bridge connection is open at a time. A new connection closes the old one with code 4000.
+- Decision: The Worker refuses a body larger than 1,900,000 bytes with 413. It deletes webhooks older than 7 days.
+- Why: Linear cannot change the webhook address of an app by API, so the address must never change. A free tunnel either changes its address, has a low monthly limit, or needs a paid domain. A `workers.dev` address is fixed and free. The Worker free plan allows 100,000 requests a day.
+- Why: The Worker keeps webhooks while the Mac is asleep or offline. The bridge needs no public address.
+- Why: The Worker does not check the webhook signatures. The bridge checks them, so the Worker needs no Linear or GitHub secrets.
+- Why: A Durable Object SQLite row holds at most 2 MB. The body limit keeps room for the headers.
+- Why: The 7-day limit stops unsigned junk requests from filling the storage.
+- Effect: The bridge must check the age of a relayed Linear webhook against its time of arrival at the Worker, not against the current time.
+- Effect: `relay/wrangler.toml` is only for local development. The bridge deploys the Worker through the Cloudflare API.

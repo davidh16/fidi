@@ -1,0 +1,12 @@
+{
+  "name": "coding-agent-bridge-relay",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker that keeps Linear and GitHub webhooks until the bridge collects them.",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.13"
+  }
+}
