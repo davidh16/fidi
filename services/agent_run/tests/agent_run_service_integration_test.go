@@ -57,6 +57,8 @@ type fakeAgentCLIClient struct {
 	ghHostsFiles     chan string
 	releaseRun       chan struct{}
 	agentRunErr      error
+	// Empty means "Opened pull request 7."
+	finalMessage string
 }
 
 func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRequest *infra.AgentRunRequest) (*infra.AgentRunResult, error) {
@@ -75,9 +77,14 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 		return nil, fakeAgentCLI.agentRunErr
 	}
 
+	finalMessage := fakeAgentCLI.finalMessage
+	if finalMessage == "" {
+		finalMessage = "Opened pull request 7."
+	}
+
 	return &infra.AgentRunResult{
 		CliSessionId: "cli-session-1",
-		FinalMessage: "Opened pull request 7.",
+		FinalMessage: finalMessage,
 	}, nil
 }
 
@@ -395,6 +402,22 @@ func TestStartAgentRun_Success_WhenFollowUpHasNoCliSessionYet(t *testing.T) {
 	agentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
 
 	assert.Empty(t, agentRunRequest.ResumeCliSessionId)
+}
+
+func TestStartAgentRun_Success_WhenAgentAsksQuestion(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 1),
+		finalMessage:     "  QUESTION: Which page must show the new button?",
+	})
+
+	startTestAgentRun(t, testSetup)
+
+	questionActivity := waitForActivityType(t, testSetup.fakeLinearClient, infra.ElicitationLinearAgentActivityTypeEnum)
+	agentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+
+	assert.Equal(t, "Which page must show the new button?", questionActivity.ActivityContent.Body)
+	assert.Zero(t, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
+	assert.Contains(t, agentRunRequest.BridgeInstructions, "QUESTION:")
 }
 
 func TestStartAgentRun_Failure_WhenAgentFails(t *testing.T) {

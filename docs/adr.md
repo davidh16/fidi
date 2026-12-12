@@ -255,7 +255,7 @@
 ## ADR-029: The prompt of a run is Linear's issue context plus the bridge rules
 
 - Date: 2026-12-12
-- Status: accepted. The `gh` login in Effect is replaced by ADR-030.
+- Status: accepted. The `gh` login in Effect is replaced by ADR-030. The rule to ask no questions is replaced by ADR-033.
 - Scope: `services/agent_run/`, `services/linear_webhook/`.
 - Decision: The prompt is the `promptContext` of the Linear webhook. The bridge rules tell the agent to work only in its worktree, to ask no questions, and to commit, push and open a pull request with `gh`. Claude gets the rules as an added system prompt. Codex gets them before the prompt. The last agent message goes to Linear as a "response". A failed run goes to Linear as an "error".
 - Why: `promptContext` holds the issue, its comments and the guidance of the workspace for agents. The person reads the result in Linear.
@@ -287,4 +287,13 @@
 - Decision: A comment, a line comment or a review on a pull request goes to the main agent session of the issue of the pull request. The bridge continues the CLI session of that agent session, through the queue of the issue. Only the logins in `GITHUB_ALLOWED_LOGINS` reach an agent. The bridge ignores comments of bots and comments with no text. The bridge waits 10 seconds after the last comment on a pull request. Then it sends all the comments of that time to the agent as one message. The agent answers a question on the pull request with `gh pr comment`, and its final message goes to Linear.
 - Why: An agent runs with full permissions, so a stranger's comment on a public repository must not control it. Bot comments include the comments of the agents and of the Linear integration, and an agent must not answer itself. A review with line comments arrives as several webhooks, and the agent must see the whole review before it starts.
 - Effect: An empty `GITHUB_ALLOWED_LOGINS` lets no comment reach an agent. The waiting comments are in memory, so a restart loses them. A review with no text, such as an approval, does not start a run.
+
+## ADR-033: An agent can ask the person a question in Linear
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`.
+- Decision: The bridge rules let an agent ask a question only when the issue or the spec is unclear or not planned, and the agent cannot choose a reasonable option itself. The agent then stops, and its final message starts with `QUESTION:`. The bridge removes the marker and posts the message as an "elicitation" activity. In all other cases, the agent chooses a reasonable option and explains it.
+- Why: A guess on an unclear or unplanned point can waste a whole run. Linear shows an "elicitation" as a question that waits for an answer. A question on every small point would stop the work too often.
+- Effect: The person answers in the agent session thread, or with a new mention of the same agent. Both continue the CLI session (ADR-031).
 

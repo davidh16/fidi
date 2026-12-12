@@ -25,10 +25,15 @@ const defaultAgentRunTimeout = 2 * time.Hour
 // The bridge gives Linear this long to accept one reply.
 const linearReplyTimeout = 10 * time.Second
 
+// A final message that starts with this marker is a question to the person.
+const agentQuestionMarker = "QUESTION:"
+
 const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
 
 // The verbs take the issue identifier, the branch name and the login of the GitHub App bot.
-const bridgeInstructionsFormat = `You work on Linear issue %[1]s, and no person watches you. Do not ask questions. When something is unclear, choose a reasonable option and explain it in your final message.
+const bridgeInstructionsFormat = `You work on Linear issue %[1]s, and no person watches you while you work.
+Ask a question only when the issue or the spec is unclear or not planned, and you cannot choose a reasonable option yourself. Then stop the work, and make the question your final message. Start that message with "QUESTION:". The person answers in Linear, and you then continue in this session.
+In all other cases, do not ask. Choose a reasonable option, and explain it in your final message.
 Work only in the current folder. It is a git worktree on branch %[2]s.
 On GitHub you act as the GitHub App user %[3]s. gh and git already use its login, and new commits already have it as author and committer. Do not use another GitHub login, and do not change the git author. To verify the identity and its repository access, run: gh api /installation/repositories --jq '.repositories[].full_name'
 When the work is done, commit the changes, push the branch to origin, and open a pull request with "gh pr create" against the default branch. Put %[1]s at the start of the pull request title.
@@ -191,10 +196,18 @@ func (agentRunService *AgentRunService) runAgent(input *StartAgentRunInput) {
 		Str("cli_session_id", agentRunResult.CliSessionId).
 		Msg("agent run finished")
 
-	agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+	finalActivityContent := &infra.LinearAgentActivityContent{
 		Type: infra.ResponseLinearAgentActivityTypeEnum,
 		Body: agentRunResult.FinalMessage,
-	})
+	}
+
+	agentQuestion, finalMessageIsQuestion := strings.CutPrefix(strings.TrimSpace(agentRunResult.FinalMessage), agentQuestionMarker)
+	if finalMessageIsQuestion {
+		finalActivityContent.Type = infra.ElicitationLinearAgentActivityTypeEnum
+		finalActivityContent.Body = strings.TrimSpace(agentQuestion)
+	}
+
+	agentRunService.postAgentActivityOrLogFailure(input, finalActivityContent)
 }
 
 // executeAgentRun prepares the worktree of the issue and runs the agent in it.

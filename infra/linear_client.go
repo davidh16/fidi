@@ -28,6 +28,8 @@ const (
 	ThoughtLinearAgentActivityTypeEnum  LinearAgentActivityTypeEnum = "thought"
 	ResponseLinearAgentActivityTypeEnum LinearAgentActivityTypeEnum = "response"
 	ErrorLinearAgentActivityTypeEnum    LinearAgentActivityTypeEnum = "error"
+	// ElicitationLinearAgentActivityTypeEnum asks the person a question, and Linear shows that the session waits for an answer.
+	ElicitationLinearAgentActivityTypeEnum LinearAgentActivityTypeEnum = "elicitation"
 )
 
 type LinearClientInterface interface {
