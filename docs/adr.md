@@ -174,7 +174,7 @@
 ## ADR-020: The first agent session of an issue becomes its main session
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: replaced by ADR-026
 - Scope: `services/linear_webhook/`.
 - Decision: When an issue gets its first agent session, that session becomes the main session of the issue. A later session does not replace it.
 - Why: Each issue needs one session that receives its prompts and comments. Only a handoff changes the main session.
@@ -215,3 +215,57 @@
 - Decision: A unit of work runs a function in a transaction. Each write repository has `WithTx`, which returns its interface bound to that transaction.
 - Why: A registration writes several tables, and they must succeed or fail together. Returning the interface lets the services use mocks in tests.
 - Effect: Read repositories have no `WithTx`. A service reads before it opens a transaction.
+
+## ADR-025: The bridge replies in a Linear agent session as the app that owns the session
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `infra/`, `services/linear_webhook/`.
+- Decision: The bridge has one Linear client for each agent app. A reply in a session uses the client of the session's agent. After it stores a new session, the bridge posts a "thought" activity. When it ignores a new session, it posts an "error" activity with the reason. A failed post is logged and does not fail the webhook.
+- Why: Linear marks an agent as not responding when it gets no activity within 10 seconds after a session starts. A failed webhook would not help, because the retry finds the stored delivery and does no work.
+- Effect: Each agent app that receives webhooks also needs its client ID and secret. The reply is posted inside the webhook request, so the Linear lookup and the reply share the 5-second limit.
+
+## ADR-026: The newest agent session of an issue becomes its main session
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/linear_webhook/`.
+- Decision: Each new agent session of an issue becomes the main session of the issue. Each new session starts an agent run.
+- Why: When a person delegates an issue again, Linear creates a new session. The person watches that new session, so it must receive the work and the replies.
+- Effect: An older session of the issue stops receiving prompts and comments. Step 4 also changes the main session at a handoff.
+
+## ADR-027: Each issue has its own git worktree
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`, `infra/git_client.go`.
+- Decision: Before the first run of an issue, the bridge fetches the clone of the project. It creates a worktree at `WORKTREES_PATH/<owner>/<name>/<identifier>`, on a branch named after the issue identifier in lowercase, from `origin/HEAD`, with no upstream branch. Later runs of the issue use the same worktree.
+- Why: An agent must not change the person's own checkout. Two issues of one project must not share files. With `origin/main` as upstream, a plain `git push` would point at the default branch. The identifier in the branch name links the pull request to the issue (ADR-021).
+- Effect: Before it creates a worktree, the bridge runs `git remote set-head origin --auto`, so `origin/HEAD` names the default branch also in a clone that `git clone` did not make. When the worktree folder is missing, the bridge creates it again, and it uses the existing branch when there is one.
+
+## ADR-028: Agents run in the background with no permission checks
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`, `infra/agent_cli_client.go`.
+- Decision: The bridge runs `claude -p` with `--dangerously-skip-permissions`, or `codex exec` with `--dangerously-bypass-approvals-and-sandbox`. The run starts after the webhook has answered. Each issue has at most one run at a time. A run stops after `AGENT_RUN_TIMEOUT`, which is 2 hours when it is empty. The bridge stops the whole process group with SIGTERM, and kills it after 10 seconds. The agent does not see the settings of the bridge.
+- Why: No person watches the run, so a permission question would stop it. A hung agent must not run forever. The settings of the bridge hold its secrets.
+- Effect: An agent can do on the Mac what the user can do. A message for an issue with an active run gets an error reply until step 3c adds a queue.
+
+## ADR-029: The prompt of a run is Linear's issue context plus the bridge rules
+
+- Date: 2026-12-12
+- Status: accepted. The `gh` login in Effect is replaced by ADR-030.
+- Scope: `services/agent_run/`, `services/linear_webhook/`.
+- Decision: The prompt is the `promptContext` of the Linear webhook. The bridge rules tell the agent to work only in its worktree, to ask no questions, and to commit, push and open a pull request with `gh`. Claude gets the rules as an added system prompt. Codex gets them before the prompt. The last agent message goes to Linear as a "response". A failed run goes to Linear as an "error".
+- Why: `promptContext` holds the issue, its comments and the guidance of the workspace for agents. The person reads the result in Linear.
+- Effect: The Mac needs the `gh` CLI with a login. The bridge stores the session ID of the CLI, so a later step can resume the session.
+
+## ADR-030: Each agent works on GitHub as its own GitHub App
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`, `infra/github_app_client.go`, `infra/agent_cli_client.go`.
+- Decision: Claude and Codex each have a GitHub App. Before a run, the bridge creates an installation token of the agent's app. The token works only on the repository of the project, with write access to code and pull requests. The bridge writes the token into a `gh` settings folder that belongs to the run. `git` gets the same token through `gh auth git-credential`. The bot user of the app is the author and committer of new commits. The bridge renews the token 15 minutes before it expires, and deletes the folder when the run ends.
+- Why: The work of an agent must not show as the work of a person. Pull requests and commits must show which agent made them. An installation token is valid for one hour, but a run can take longer. `gh` and `git` read the folder again at each command, so a renewed token takes effect at once. An environment variable cannot change while the agent runs.
+- Effect: An agent with no GitHub App cannot run, and its run fails with an error in Linear. The settings are `GITHUB_<AGENT>_APP_ID` and `GITHUB_<AGENT>_APP_PRIVATE_KEY_PATH`. The bridge hides all `GITHUB_`, `GH_`, `GIT_CONFIG`, `GIT_AUTHOR_` and `GIT_COMMITTER_` entries from the agent. It also switches off the system git settings, so the keychain login of the person is not used. The Mac needs the `gh` CLI, but no `gh` login. The bridge still fetches the clone with the git login of the person.

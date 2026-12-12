@@ -11,6 +11,7 @@ import (
 type AgentSessionWriteRepoInterface interface {
 	WithTx(tx *gorm.DB) AgentSessionWriteRepoInterface
 	CreateAgentSession(ctx context.Context, agentSession *agentSessionModel.AgentSession) error
+	SetCliSessionId(ctx context.Context, agentSessionUuid string, cliSessionId string) error
 }
 
 type AgentSessionWriteRepo struct {
@@ -31,4 +32,11 @@ func (agentSessionWriteRepo *AgentSessionWriteRepo) WithTx(tx *gorm.DB) AgentSes
 
 func (agentSessionWriteRepo *AgentSessionWriteRepo) CreateAgentSession(ctx context.Context, agentSession *agentSessionModel.AgentSession) error {
 	return agentSessionWriteRepo.database.WithContext(ctx).Create(agentSession).Error
+}
+
+func (agentSessionWriteRepo *AgentSessionWriteRepo) SetCliSessionId(ctx context.Context, agentSessionUuid string, cliSessionId string) error {
+	return agentSessionWriteRepo.database.WithContext(ctx).
+		Model(&agentSessionModel.AgentSession{}).
+		Where("uuid = ?", agentSessionUuid).
+		Update("cli_session_id", cliSessionId).Error
 }

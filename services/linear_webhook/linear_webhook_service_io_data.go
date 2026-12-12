@@ -9,6 +9,7 @@ type RegisterAgentSessionInput struct {
 	LinearIssueUuid        string
 	IssueIdentifier        string `validate:"required_with=LinearIssueUuid"`
 	IssueTitle             string
+	PromptContext          string
 }
 
 type RouteAgentSessionPromptInput struct {

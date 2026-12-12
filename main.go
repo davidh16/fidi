@@ -68,7 +68,10 @@ func main() {
 
 	centralRepo := repos.NewCentralRepo(database)
 
-	centralService := central_service.NewCentralService(inputValidator, appLogger, centralRepo, centralInfra)
+	centralService, err := central_service.NewCentralService(appCtx, inputValidator, appLogger, centralRepo, centralInfra)
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to create the services")
+	}
 
 	if len(os.Args) > 1 {
 		centralCommand := central_command.NewCentralCommand(centralService)

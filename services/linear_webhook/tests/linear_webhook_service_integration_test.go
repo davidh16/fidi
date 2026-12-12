@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/davidh16/coding-agent-bridge/infra"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
 	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
@@ -16,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.LinearWebhookService, *infrastructure.TestDependencies) {
+func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.LinearWebhookService, *infrastructure.TestDependencies, *infrastructure.FakeLinearClient, *infrastructure.FakeAgentRunService) {
 	t.Helper()
 
 	testDependencies := infrastructure.NewTestDependencies(t)
@@ -28,6 +29,8 @@ func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.Lin
 		GithubRepository:    "davidh16/coding-agent-bridge",
 		LocalRepositoryPath: "/tmp/bridge",
 	}))
+
+	fakeAgentRunService := &infrastructure.FakeAgentRunService{}
 
 	fakeLinearClient := &infrastructure.FakeLinearClient{
 		ProjectUuidsByIssueUuid: map[string]string{
@@ -48,9 +51,14 @@ func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.Lin
 		testDependencies.CentralRepo.AgentSessionReadRepo,
 		testDependencies.CentralRepo.AgentSessionWriteRepo,
 		fakeLinearClient,
+		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
+			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
+			agentSessionModel.CodexAgentKindEnum:  fakeLinearClient,
+		}),
+		fakeAgentRunService,
 	)
 
-	return linearWebhookService, testDependencies
+	return linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService
 }
 
 func registerInput(deliveryUuid string, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, linearIssueUuid string) *linearWebhookServicePackage.RegisterAgentSessionInput {
@@ -65,7 +73,7 @@ func registerInput(deliveryUuid string, agentKind agentSessionModel.AgentKindEnu
 }
 
 func TestRegisterAgentSession_Success_WhenFirstSessionBecomesMain(t *testing.T) {
-	linearWebhookService, testDependencies := newLinearWebhookTestService(t)
+	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
 	err := linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1"))
@@ -82,10 +90,17 @@ func TestRegisterAgentSession_Success_WhenFirstSessionBecomesMain(t *testing.T) 
 	assert.Equal(t, "project-1", issue.ProjectUuid)
 	require.NotNil(t, issue.MainAgentSessionUuid)
 	assert.Equal(t, agentSession.Uuid, *issue.MainAgentSessionUuid)
+	require.Len(t, fakeLinearClient.PostedActivities(), 1)
+	assert.Equal(t, "linear-session-1", fakeLinearClient.PostedActivities()[0].LinearAgentSessionUuid)
+	assert.Equal(t, infra.ThoughtLinearAgentActivityTypeEnum, fakeLinearClient.PostedActivities()[0].ActivityContent.Type)
+	require.Len(t, fakeAgentRunService.StartedRuns, 1)
+	assert.Equal(t, agentSession.Uuid, fakeAgentRunService.StartedRuns[0].AgentSessionUuid)
+	assert.Equal(t, issue.Uuid, fakeAgentRunService.StartedRuns[0].IssueUuid)
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", fakeAgentRunService.StartedRuns[0].Prompt)
 }
 
-func TestRegisterAgentSession_Success_WhenSecondSessionKeepsFirstAsMain(t *testing.T) {
-	linearWebhookService, testDependencies := newLinearWebhookTestService(t)
+func TestRegisterAgentSession_Success_WhenSecondSessionBecomesMain(t *testing.T) {
+	linearWebhookService, testDependencies, _, _ := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
@@ -101,11 +116,11 @@ func TestRegisterAgentSession_Success_WhenSecondSessionKeepsFirstAsMain(t *testi
 	require.NoError(t, err)
 
 	assert.Equal(t, firstAgentSession.IssueUuid, secondAgentSession.IssueUuid)
-	assert.Equal(t, firstAgentSession.Uuid, *issue.MainAgentSessionUuid)
+	assert.Equal(t, secondAgentSession.Uuid, *issue.MainAgentSessionUuid)
 }
 
 func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
-	linearWebhookService, testDependencies := newLinearWebhookTestService(t)
+	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
@@ -115,10 +130,12 @@ func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
 	require.NoError(t, testDependencies.Database.Model(&agentSessionModel.AgentSession{}).Count(&agentSessionCount).Error)
 
 	assert.Equal(t, int64(1), agentSessionCount)
+	assert.Len(t, fakeLinearClient.PostedActivities(), 1)
+	assert.Len(t, fakeAgentRunService.StartedRuns, 1)
 }
 
 func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
-	linearWebhookService, testDependencies := newLinearWebhookTestService(t)
+	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 
 	err := linearWebhookService.RegisterAgentSession(context.Background(), registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-2"))
 	require.NoError(t, err)
@@ -127,10 +144,13 @@ func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
 	require.NoError(t, testDependencies.Database.Model(&issueModel.Issue{}).Count(&issueCount).Error)
 
 	assert.Equal(t, int64(0), issueCount)
+	require.Len(t, fakeLinearClient.PostedActivities(), 1)
+	assert.Equal(t, infra.ErrorLinearAgentActivityTypeEnum, fakeLinearClient.PostedActivities()[0].ActivityContent.Type)
+	assert.Empty(t, fakeAgentRunService.StartedRuns)
 }
 
 func TestRegisterAgentSession_Failure_WhenAgentKindIsMissing(t *testing.T) {
-	linearWebhookService, _ := newLinearWebhookTestService(t)
+	linearWebhookService, _, _, _ := newLinearWebhookTestService(t)
 
 	err := linearWebhookService.RegisterAgentSession(context.Background(), registerInput("delivery-1", agentSessionModel.NoneAgentKindEnum, "linear-session-1", "linear-issue-1"))
 
@@ -138,7 +158,7 @@ func TestRegisterAgentSession_Failure_WhenAgentKindIsMissing(t *testing.T) {
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenSessionIsKnownOrUnknown(t *testing.T) {
-	linearWebhookService, _ := newLinearWebhookTestService(t)
+	linearWebhookService, _, _, _ := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
 	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))

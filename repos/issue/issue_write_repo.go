@@ -13,6 +13,7 @@ type IssueWriteRepoInterface interface {
 	CreateIssue(ctx context.Context, issue *issueModel.Issue) error
 	UpdateIssueDetails(ctx context.Context, issueUuid string, issueIdentifier string, issueTitle string) error
 	SetMainAgentSession(ctx context.Context, issueUuid string, agentSessionUuid string) error
+	SetIssueWorktree(ctx context.Context, issueUuid string, worktreePath string, branchName string) error
 }
 
 type IssueWriteRepo struct {
@@ -50,4 +51,14 @@ func (issueWriteRepo *IssueWriteRepo) SetMainAgentSession(ctx context.Context, i
 		Model(&issueModel.Issue{}).
 		Where("uuid = ?", issueUuid).
 		Update("main_agent_session_uuid", agentSessionUuid).Error
+}
+
+func (issueWriteRepo *IssueWriteRepo) SetIssueWorktree(ctx context.Context, issueUuid string, worktreePath string, branchName string) error {
+	return issueWriteRepo.database.WithContext(ctx).
+		Model(&issueModel.Issue{}).
+		Where("uuid = ?", issueUuid).
+		Updates(map[string]any{
+			"worktree_path": worktreePath,
+			"branch_name":   branchName,
+		}).Error
 }

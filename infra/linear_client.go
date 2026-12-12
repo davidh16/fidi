@@ -22,9 +22,24 @@ const linearAccessTokenRenewalMargin = time.Hour
 
 const linearClientCredentialsScope = "read,write,app:assignable,app:mentionable"
 
+type LinearAgentActivityTypeEnum string
+
+const (
+	ThoughtLinearAgentActivityTypeEnum  LinearAgentActivityTypeEnum = "thought"
+	ResponseLinearAgentActivityTypeEnum LinearAgentActivityTypeEnum = "response"
+	ErrorLinearAgentActivityTypeEnum    LinearAgentActivityTypeEnum = "error"
+)
+
 type LinearClientInterface interface {
 	GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error)
 	GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error)
+	CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
+}
+
+// LinearAgentActivityContent is the content of one message in a Linear agent session.
+type LinearAgentActivityContent struct {
+	Type LinearAgentActivityTypeEnum `json:"type"`
+	Body string                      `json:"body"`
 }
 
 type LinearProject struct {
@@ -64,6 +79,12 @@ type linearProjectData struct {
 		Id   string `json:"id"`
 		Name string `json:"name"`
 	} `json:"project"`
+}
+
+type linearAgentActivityCreateData struct {
+	AgentActivityCreate struct {
+		Success bool `json:"success"`
+	} `json:"agentActivityCreate"`
 }
 
 type LinearClient struct {
@@ -127,6 +148,32 @@ func (linearClient *LinearClient) GetProject(ctx context.Context, linearProjectR
 		Uuid: projectData.Project.Id,
 		Name: projectData.Project.Name,
 	}, nil
+}
+
+// CreateAgentActivity posts one message into a Linear agent session, as the app of this client.
+func (linearClient *LinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+	var agentActivityCreateData linearAgentActivityCreateData
+
+	err := linearClient.queryGraphQL(
+		ctx,
+		`mutation AgentActivityCreate($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }`,
+		map[string]any{
+			"input": map[string]any{
+				"agentSessionId": linearAgentSessionUuid,
+				"content":        activityContent,
+			},
+		},
+		&agentActivityCreateData,
+	)
+	if err != nil {
+		return fmt.Errorf("create an activity in Linear agent session %s: %w", linearAgentSessionUuid, err)
+	}
+
+	if !agentActivityCreateData.AgentActivityCreate.Success {
+		return fmt.Errorf("Linear did not create the activity in agent session %s", linearAgentSessionUuid)
+	}
+
+	return nil
 }
 
 // queryGraphQL sends one GraphQL query with a valid access token and decodes its data into responseData.

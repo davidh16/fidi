@@ -143,3 +143,33 @@ func TestLinearClient_Failure_WhenTokenRequestIsRefused(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid_client")
 }
+
+func TestLinearClient_Success_WhenAgentActivityIsCreated(t *testing.T) {
+	fakeAPI := &fakeLinearAPI{
+		graphQLStatus: http.StatusOK,
+		graphQLBody:   `{"data":{"agentActivityCreate":{"success":true}}}`,
+	}
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.CreateAgentActivity(context.Background(), "agent-session-1", &infra.LinearAgentActivityContent{
+		Type: infra.ThoughtLinearAgentActivityTypeEnum,
+		Body: "Starting",
+	})
+
+	require.NoError(t, err)
+}
+
+func TestLinearClient_Failure_WhenAgentActivityIsNotCreated(t *testing.T) {
+	fakeAPI := &fakeLinearAPI{
+		graphQLStatus: http.StatusOK,
+		graphQLBody:   `{"data":{"agentActivityCreate":{"success":false}}}`,
+	}
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.CreateAgentActivity(context.Background(), "agent-session-1", &infra.LinearAgentActivityContent{
+		Type: infra.ThoughtLinearAgentActivityTypeEnum,
+		Body: "Starting",
+	})
+
+	require.Error(t, err)
+}

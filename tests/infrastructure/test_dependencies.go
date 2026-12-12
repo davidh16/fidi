@@ -6,12 +6,14 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/davidh16/coding-agent-bridge/databases"
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
 	"github.com/davidh16/coding-agent-bridge/repos"
+	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	"github.com/davidh16/coding-agent-bridge/validator"
 
 	"github.com/rs/zerolog"
@@ -24,6 +26,13 @@ type FakeLinearClient struct {
 	ProjectUuidsByIssueUuid map[string]string
 	ProjectsByReference     map[string]*infra.LinearProject
 	LinearProjectErr        error
+	postedActivitiesMutex   sync.Mutex
+	postedActivities        []PostedLinearActivity
+}
+
+type PostedLinearActivity struct {
+	LinearAgentSessionUuid string
+	ActivityContent        infra.LinearAgentActivityContent
 }
 
 func (fakeLinearClient *FakeLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
@@ -37,6 +46,36 @@ func (fakeLinearClient *FakeLinearClient) GetProject(ctx context.Context, linear
 	}
 
 	return linearProject, nil
+}
+
+func (fakeLinearClient *FakeLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *infra.LinearAgentActivityContent) error {
+	fakeLinearClient.postedActivitiesMutex.Lock()
+	defer fakeLinearClient.postedActivitiesMutex.Unlock()
+
+	fakeLinearClient.postedActivities = append(fakeLinearClient.postedActivities, PostedLinearActivity{
+		LinearAgentSessionUuid: linearAgentSessionUuid,
+		ActivityContent:        *activityContent,
+	})
+
+	return nil
+}
+
+func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActivity {
+	fakeLinearClient.postedActivitiesMutex.Lock()
+	defer fakeLinearClient.postedActivitiesMutex.Unlock()
+
+	return append([]PostedLinearActivity{}, fakeLinearClient.postedActivities...)
+}
+
+// FakeAgentRunService records each started run and runs nothing.
+type FakeAgentRunService struct {
+	StartedRuns []agentRunServicePackage.StartAgentRunInput
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunServicePackage.StartAgentRunInput) error {
+	fakeAgentRunService.StartedRuns = append(fakeAgentRunService.StartedRuns, *input)
+
+	return nil
 }
 
 // NewTestDatabase opens a new SQLite file in a temporary folder with the production constructor.

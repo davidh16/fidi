@@ -1,0 +1,119 @@
+package tests
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/davidh16/coding-agent-bridge/infra"
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// writeFakeCLI writes a shell script that stands in for the claude or codex CLI.
+func writeFakeCLI(t *testing.T, scriptBody string) string {
+	t.Helper()
+
+	fakeCLIPath := filepath.Join(t.TempDir(), "fake-cli")
+	require.NoError(t, os.WriteFile(fakeCLIPath, []byte("#!/bin/sh\ncat > /dev/null\n"+scriptBody+"\n"), 0o700))
+
+	return fakeCLIPath
+}
+
+func runFakeAgent(t *testing.T, ctx context.Context, agentKind agentSessionModel.AgentKindEnum, scriptBody string) (*infra.AgentRunResult, []string, error) {
+	t.Helper()
+
+	fakeCLIPath := writeFakeCLI(t, scriptBody)
+	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
+
+	startedCliSessionIds := []string{}
+
+	agentRunResult, err := agentCLIClient.RunAgent(ctx, &infra.AgentRunRequest{
+		AgentKind:          agentKind,
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Fix the bug.",
+		BridgeInstructions: "Work only here.",
+		AgentEnvironment:   []string{"GH_CONFIG_DIR=/run-login"},
+		CliSessionStarted: func(cliSessionId string) {
+			startedCliSessionIds = append(startedCliSessionIds, cliSessionId)
+		},
+	})
+
+	return agentRunResult, startedCliSessionIds, err
+}
+
+func TestAgentCLIClient_Success_WhenClaudeReportsResult(t *testing.T) {
+	agentRunResult, startedCliSessionIds, err := runFakeAgent(t, context.Background(), agentSessionModel.ClaudeAgentKindEnum, `
+echo '{"type":"system","subtype":"init"}'
+echo 'not json'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"Opened the pull request."}'`)
+
+	require.NoError(t, err)
+	require.Len(t, startedCliSessionIds, 1)
+	assert.Equal(t, startedCliSessionIds[0], agentRunResult.CliSessionId)
+	assert.Equal(t, "Opened the pull request.", agentRunResult.FinalMessage)
+}
+
+func TestAgentCLIClient_Failure_WhenClaudeResultIsError(t *testing.T) {
+	_, _, err := runFakeAgent(t, context.Background(), agentSessionModel.ClaudeAgentKindEnum, `
+echo '{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Too many turns."}'`)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Too many turns.")
+}
+
+func TestAgentCLIClient_Success_WhenCodexReportsAgentMessage(t *testing.T) {
+	agentRunResult, startedCliSessionIds, err := runFakeAgent(t, context.Background(), agentSessionModel.CodexAgentKindEnum, `
+echo '{"type":"thread.started","thread_id":"codex-thread-1"}'
+echo '{"type":"error","message":"Reconnecting... 1/5"}'
+echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"First note."}}'
+echo '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Opened the pull request."}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":10}}'`)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"codex-thread-1"}, startedCliSessionIds)
+	assert.Equal(t, "codex-thread-1", agentRunResult.CliSessionId)
+	assert.Equal(t, "Opened the pull request.", agentRunResult.FinalMessage)
+}
+
+func TestAgentCLIClient_Failure_WhenCodexTurnFails(t *testing.T) {
+	_, _, err := runFakeAgent(t, context.Background(), agentSessionModel.CodexAgentKindEnum, `
+echo '{"type":"thread.started","thread_id":"codex-thread-1"}'
+echo '{"type":"turn.failed","error":{"message":"Usage limit reached."}}'
+echo 'stack trace' >&2
+exit 1`)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Usage limit reached.")
+	assert.Contains(t, err.Error(), "stack trace")
+}
+
+func TestAgentCLIClient_Success_WhenBridgeSettingsAreHiddenFromAgent(t *testing.T) {
+	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "bridge-secret")
+	t.Setenv("GH_TOKEN", "personal-token")
+	t.Setenv("GH_CONFIG_DIR", "/personal-login")
+	t.Setenv("AGENT_VISIBLE_SETTING", "visible")
+
+	agentRunResult, _, err := runFakeAgent(t, context.Background(), agentSessionModel.ClaudeAgentKindEnum, `
+echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"secret=$LINEAR_CLAUDE_CLIENT_SECRET token=$GH_TOKEN login=$GH_CONFIG_DIR visible=$AGENT_VISIBLE_SETTING\"}"`)
+
+	require.NoError(t, err)
+	assert.Equal(t, "secret= token= login=/run-login visible=visible", agentRunResult.FinalMessage)
+}
+
+func TestAgentCLIClient_Failure_WhenRunIsCancelled(t *testing.T) {
+	agentRunCtx, cancelAgentRun := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelAgentRun()
+
+	startedAt := time.Now()
+
+	_, _, err := runFakeAgent(t, agentRunCtx, agentSessionModel.ClaudeAgentKindEnum, `sleep 30`)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "stopped")
+	assert.Less(t, time.Since(startedAt), 5*time.Second)
+}

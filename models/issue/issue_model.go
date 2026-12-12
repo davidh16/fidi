@@ -9,6 +9,8 @@ type Issue struct {
 	Identifier           string    `gorm:"column:identifier;type:text;not null"`
 	Title                string    `gorm:"column:title;type:text;not null"`
 	MainAgentSessionUuid *string   `gorm:"column:main_agent_session_uuid;type:text"`
+	WorktreePath         *string   `gorm:"column:worktree_path;type:text"`
+	BranchName           *string   `gorm:"column:branch_name;type:text"`
 	CreatedAt            time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt            time.Time `gorm:"column:updated_at;not null"`
 }

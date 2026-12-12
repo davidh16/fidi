@@ -9,6 +9,8 @@ type LinearWebhookRequest struct {
 	Type         string                          `json:"type" validate:"required"`
 	Action       string                          `json:"action" validate:"required"`
 	AgentSession *LinearAgentSession             `json:"agentSession" validate:"required_if=Type AgentSessionEvent"`
+	// PromptContext is Linear's text form of the issue, its comments and its guidance for agents.
+	PromptContext string `json:"promptContext"`
 }
 
 type LinearAgentSession struct {

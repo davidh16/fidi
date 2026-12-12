@@ -3,6 +3,7 @@ package linear_webhook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
@@ -16,11 +17,19 @@ import (
 	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
 	webhookDeliveryRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_delivery"
 	"github.com/davidh16/coding-agent-bridge/services"
+	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
 	"github.com/davidh16/coding-agent-bridge/validator"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+)
+
+const (
+	agentSessionStartedMessage      = "I received the issue, and I will start to work on it."
+	issueWithoutProjectMessage      = "This issue is in no Linear project, so the bridge cannot work on it. Add the issue to a project that is set up in the bridge."
+	projectNotSetUpMessage          = "The project of this issue is not set up in the bridge. Add it with `coding-agent-bridge project add`."
+	agentSessionWithoutIssueMessage = "This agent session has no issue, so the bridge cannot work on it. Delegate an issue to the agent."
 )
 
 type LinearWebhookServiceInterface interface {
@@ -39,7 +48,9 @@ type LinearWebhookService struct {
 	issueWriteRepo           issueRepo.IssueWriteRepoInterface
 	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
 	agentSessionWriteRepo    agentSessionRepo.AgentSessionWriteRepoInterface
-	linearClient             infra.LinearClientInterface
+	linearReadClient         infra.LinearClientInterface
+	linearClientRegistry     *infra.LinearClientRegistry
+	agentRunService          agentRunServicePackage.AgentRunServiceInterface
 }
 
 func NewLinearWebhookService(
@@ -53,7 +64,9 @@ func NewLinearWebhookService(
 	issueWriteRepo issueRepo.IssueWriteRepoInterface,
 	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
 	agentSessionWriteRepo agentSessionRepo.AgentSessionWriteRepoInterface,
-	linearClient infra.LinearClientInterface,
+	linearReadClient infra.LinearClientInterface,
+	linearClientRegistry *infra.LinearClientRegistry,
+	agentRunService agentRunServicePackage.AgentRunServiceInterface,
 ) *LinearWebhookService {
 	return &LinearWebhookService{
 		inputValidator:           inputValidator,
@@ -66,7 +79,9 @@ func NewLinearWebhookService(
 		issueWriteRepo:           issueWriteRepo,
 		agentSessionReadRepo:     agentSessionReadRepo,
 		agentSessionWriteRepo:    agentSessionWriteRepo,
-		linearClient:             linearClient,
+		linearReadClient:         linearReadClient,
+		linearClientRegistry:     linearClientRegistry,
+		agentRunService:          agentRunService,
 	}
 }
 
@@ -99,6 +114,11 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
 			Msg("linear agent session has no issue, so the bridge ignores it")
 
+		linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+			Type: infra.ErrorLinearAgentActivityTypeEnum,
+			Body: agentSessionWithoutIssueMessage,
+		})
+
 		return nil
 	}
 
@@ -115,7 +135,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 	}
 
 	if existingIssue == nil {
-		linearProjectUuid, err := linearWebhookService.linearClient.GetIssueProjectUuid(ctx, input.LinearIssueUuid)
+		linearProjectUuid, err := linearWebhookService.linearReadClient.GetIssueProjectUuid(ctx, input.LinearIssueUuid)
 		if err != nil {
 			return services.Internal(sentinel_errors.LinearIssueLookupFailedErrCategory, err)
 		}
@@ -124,6 +144,11 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			linearWebhookService.appLogger.Warn().
 				Str("issue_identifier", input.IssueIdentifier).
 				Msg("linear issue is in no project, so the bridge ignores it")
+
+			linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+				Type: infra.ErrorLinearAgentActivityTypeEnum,
+				Body: issueWithoutProjectMessage,
+			})
 
 			return nil
 		}
@@ -138,6 +163,11 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 				Str("issue_identifier", input.IssueIdentifier).
 				Str("linear_project_uuid", linearProjectUuid).
 				Msg("the project of the linear issue is not set up, so the bridge ignores it")
+
+			linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+				Type: infra.ErrorLinearAgentActivityTypeEnum,
+				Body: projectNotSetUpMessage,
+			})
 
 			return nil
 		}
@@ -185,10 +215,6 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			return err
 		}
 
-		if existingIssue != nil && existingIssue.MainAgentSessionUuid != nil {
-			return nil
-		}
-
 		return linearWebhookService.issueWriteRepo.WithTx(tx).SetMainAgentSession(ctx, newAgentSession.IssueUuid, newAgentSession.Uuid)
 	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
@@ -209,7 +235,23 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		Str("agent_session_uuid", newAgentSession.Uuid).
 		Msg("agent session registered")
 
-	return nil
+	linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+		Type: infra.ThoughtLinearAgentActivityTypeEnum,
+		Body: agentSessionStartedMessage,
+	})
+
+	agentRunPrompt := input.PromptContext
+	if agentRunPrompt == "" {
+		agentRunPrompt = fmt.Sprintf("Work on Linear issue %s: %s", input.IssueIdentifier, input.IssueTitle)
+	}
+
+	return linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+		AgentSessionUuid:       newAgentSession.Uuid,
+		AgentKind:              input.AgentKind,
+		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
+		IssueUuid:              newAgentSession.IssueUuid,
+		Prompt:                 agentRunPrompt,
+	})
 }
 
 // RouteAgentSessionPrompt finds the main session of the issue that a Linear prompt belongs to.
@@ -261,4 +303,15 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		Msg("linear prompt routed")
 
 	return nil
+}
+
+// postAgentActivityOrLogFailure posts as the app of agentKind. A failed post does not fail the webhook.
+func (linearWebhookService *LinearWebhookService) postAgentActivityOrLogFailure(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *infra.LinearAgentActivityContent) {
+	err := linearWebhookService.linearClientRegistry.CreateAgentActivity(ctx, agentKind, linearAgentSessionUuid, activityContent)
+	if err != nil {
+		linearWebhookService.appLogger.Error().
+			Err(err).
+			Str("linear_agent_session_uuid", linearAgentSessionUuid).
+			Msg("failed to post the agent activity to Linear")
+	}
 }
