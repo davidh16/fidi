@@ -34,6 +34,9 @@ const (
 )
 
 // The verb takes the message that the person wrote in the Linear agent session.
+// The verbs take the agent kind that wrote the handoff, and the handoff document.
+const delegatedHandoffPromptFormat = "\n\nThe %s agent worked on this issue before you, and it stopped near its usage limit. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
+
 const linearFollowUpPromptFormat = "The person wrote this new message in the Linear agent session:\n\n%s"
 
 // Linear sets this signal on a prompt when the person asks the agent to stop.
@@ -265,7 +268,16 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		agentRunPrompt = fmt.Sprintf("Work on Linear issue %s: %s", input.IssueIdentifier, input.IssueTitle)
 	}
 
-	return linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+	takesOverHandoff := existingIssue != nil &&
+		existingIssue.HandoffDocument != nil &&
+		existingIssue.HandoffAgentKind != nil &&
+		*existingIssue.HandoffAgentKind != input.AgentKind
+
+	if takesOverHandoff {
+		agentRunPrompt += fmt.Sprintf(delegatedHandoffPromptFormat, *existingIssue.HandoffAgentKind, *existingIssue.HandoffDocument)
+	}
+
+	err = linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       newAgentSession.Uuid,
 		AgentKind:              input.AgentKind,
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
@@ -273,6 +285,23 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		Prompt:                 agentRunPrompt,
 		ResumeCliSession:       newAgentSession.CliSessionId != nil,
 	})
+	if err != nil {
+		return err
+	}
+
+	// The handoff is used once, so a later delegation does not get an old handoff.
+	if takesOverHandoff {
+		if err := linearWebhookService.issueWriteRepo.ClearIssueHandoff(ctx, existingIssue.Uuid); err != nil {
+			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+		}
+
+		linearWebhookService.appLogger.Info().
+			Str("issue_identifier", input.IssueIdentifier).
+			Str("handoff_agent_kind", string(*existingIssue.HandoffAgentKind)).
+			Msg("agent session takes over the handoff of the other agent")
+	}
+
+	return nil
 }
 
 // RouteAgentSessionPrompt continues the CLI session of the agent session in which the person wrote.

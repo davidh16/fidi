@@ -63,6 +63,10 @@ type fakeAgentCLIClient struct {
 	finalMessage  string
 	agentSteps    []*infra.AgentStep
 	contextTokens int
+	usage         *infra.AgentUsage
+	// firstRunErr fails only the first run.
+	firstRunErr error
+	runCount    atomic.Int32
 	// newCliSessionCount numbers the new CLI sessions: cli-session-1, cli-session-2, and so on.
 	newCliSessionCount atomic.Int32
 }
@@ -96,6 +100,10 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 		return nil, fakeAgentCLI.agentRunErr
 	}
 
+	if fakeAgentCLI.runCount.Add(1) == 1 && fakeAgentCLI.firstRunErr != nil {
+		return nil, fakeAgentCLI.firstRunErr
+	}
+
 	finalMessage := fakeAgentCLI.finalMessage
 	if finalMessage == "" {
 		finalMessage = "Opened pull request 7."
@@ -105,6 +113,7 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 		CliSessionId:  cliSessionId,
 		FinalMessage:  finalMessage,
 		ContextTokens: fakeAgentCLI.contextTokens,
+		Usage:         fakeAgentCLI.usage,
 	}, nil
 }
 
@@ -708,6 +717,133 @@ func TestStartAgentRun_Success_WhenSmallContextStays(t *testing.T) {
 	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
 
 	assert.Len(t, testSetup.fakeAgentCLI.agentRunRequests, 1)
+}
+
+func waitForActivityBody(t *testing.T, fakeLinearClient *infrastructure.FakeLinearClient, bodyPrefix string) {
+	t.Helper()
+
+	require.Eventually(t, func() bool {
+		for _, postedActivity := range fakeLinearClient.PostedActivities() {
+			if strings.HasPrefix(postedActivity.ActivityContent.Body, bodyPrefix) {
+				return true
+			}
+		}
+
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestStartAgentRun_Success_WhenUsageNearLimitWritesHandoff(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		usage:            &infra.AgentUsage{UsedPercent: 96},
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+
+	handoffRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "cli-session-1", handoffRequest.ResumeCliSessionId)
+	assert.Contains(t, handoffRequest.Prompt, "the other coding agent may continue your work")
+
+	waitForActivityBody(t, testSetup.fakeLinearClient, "I wrote a handoff.")
+
+	issue, err := testSetup.testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(context.Background(), "issue-1")
+	require.NoError(t, err)
+	require.NotNil(t, issue.HandoffDocument)
+	assert.Equal(t, "Opened pull request 7.", *issue.HandoffDocument)
+	assert.Equal(t, agentSessionModel.ClaudeAgentKindEnum, *issue.HandoffAgentKind)
+}
+
+func TestStartAgentRun_Success_WhenUsageLimitMakesRunWait(t *testing.T) {
+	usageLimitResetsAt := time.Now().Add(time.Hour).Truncate(time.Second)
+
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		firstRunErr: &infra.AgentUsageLimitError{
+			AgentKind:    agentSessionModel.ClaudeAgentKindEnum,
+			ResetsAt:     usageLimitResetsAt,
+			LimitMessage: "You've hit your limit.",
+		},
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	waitForActivityBody(t, testSetup.fakeLinearClient, "I stopped because I reached my usage limit.")
+
+	pendingAgentRuns := listTestPendingAgentRuns(t, testSetup)
+	require.Len(t, pendingAgentRuns, 1)
+	require.NotNil(t, pendingAgentRuns[0].NotBefore)
+	assert.Equal(t, usageLimitResetsAt.Add(time.Minute).Unix(), pendingAgentRuns[0].NotBefore.Unix())
+	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum))
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+
+	stopTestAgentRuns(t, testSetup)
+	waitForActivityBody(t, testSetup.fakeLinearClient, "I stopped the work, as you asked.")
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
+}
+
+// stopAtUsageLimitAndRestart lets the first run reach the usage limit, and starts the bridge again after the reset time.
+func stopAtUsageLimitAndRestart(t *testing.T, testSetup *agentRunTestSetup) {
+	t.Helper()
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	waitForActivityBody(t, testSetup.fakeLinearClient, "I stopped because I reached my usage limit.")
+
+	testSetup.stopAgentRunService()
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	pendingAgentRuns := listTestPendingAgentRuns(t, testSetup)
+	require.Len(t, pendingAgentRuns, 1)
+	require.NoError(t, testSetup.testDependencies.CentralRepo.PendingAgentRunWriteRepo.SetPendingAgentRunNotBefore(
+		context.Background(),
+		pendingAgentRuns[0].Uuid,
+		time.Now().Add(50*time.Millisecond),
+	))
+
+	testSetup.startAgentRunService(t)
+	require.NoError(t, testSetup.agentRunService.ContinuePendingAgentRuns(context.Background()))
+}
+
+func TestContinuePendingAgentRuns_Success_WhenUsageLimitHasReset(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		firstRunErr:      &infra.AgentUsageLimitError{AgentKind: agentSessionModel.ClaudeAgentKindEnum},
+	})
+
+	stopAtUsageLimitAndRestart(t, testSetup)
+
+	continuedRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "cli-session-1", continuedRunRequest.ResumeCliSessionId)
+	assert.Contains(t, continuedRunRequest.Prompt, "stopped at the usage limit")
+
+	waitForActivityBody(t, testSetup.fakeLinearClient, "Opened pull request 7.")
+	waitForActivityBody(t, testSetup.fakeLinearClient, "My usage limit has reset")
+}
+
+func TestContinuePendingAgentRuns_Success_WhenIssueWasDelegated(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		firstRunErr:      &infra.AgentUsageLimitError{AgentKind: agentSessionModel.ClaudeAgentKindEnum},
+	})
+	ctx := context.Background()
+
+	require.NoError(t, testSetup.testDependencies.CentralRepo.AgentSessionWriteRepo.CreateAgentSession(ctx, &agentSessionModel.AgentSession{
+		Uuid:                   "agent-session-codex",
+		IssueUuid:              "issue-1",
+		AgentKind:              agentSessionModel.CodexAgentKindEnum,
+		LinearAgentSessionUuid: "linear-session-codex",
+	}))
+	require.NoError(t, testSetup.testDependencies.CentralRepo.IssueWriteRepo.SetMainAgentSession(ctx, "issue-1", "agent-session-codex"))
+
+	stopAtUsageLimitAndRestart(t, testSetup)
+
+	waitForActivityBody(t, testSetup.fakeLinearClient, "This issue now belongs to the other agent")
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(ctx))
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
 }
 
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {

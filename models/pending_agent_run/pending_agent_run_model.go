@@ -11,6 +11,8 @@ type PendingAgentRun struct {
 	ResumeCliSession bool   `gorm:"column:resume_cli_session;not null"`
 	// StartedAt is set while the agent runs. A row with StartedAt at startup was stopped in the middle.
 	StartedAt *time.Time `gorm:"column:started_at"`
+	// NotBefore is the time at which the usage limit of the agent resets. Nil means at once.
+	NotBefore *time.Time `gorm:"column:not_before"`
 	CreatedAt time.Time  `gorm:"column:created_at;not null"`
 	UpdatedAt time.Time  `gorm:"column:updated_at;not null"`
 }

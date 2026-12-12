@@ -12,6 +12,7 @@ import (
 type PendingAgentRunWriteRepoInterface interface {
 	CreatePendingAgentRun(ctx context.Context, pendingAgentRun *pendingAgentRunModel.PendingAgentRun) error
 	SetPendingAgentRunStarted(ctx context.Context, pendingAgentRunUuid string, startedAt time.Time) error
+	SetPendingAgentRunNotBefore(ctx context.Context, pendingAgentRunUuid string, notBefore time.Time) error
 	DeletePendingAgentRun(ctx context.Context, pendingAgentRunUuid string) error
 }
 
@@ -34,6 +35,13 @@ func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) SetPendingAgentRunStar
 		Model(&pendingAgentRunModel.PendingAgentRun{}).
 		Where("uuid = ?", pendingAgentRunUuid).
 		Update("started_at", startedAt).Error
+}
+
+func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) SetPendingAgentRunNotBefore(ctx context.Context, pendingAgentRunUuid string, notBefore time.Time) error {
+	return pendingAgentRunWriteRepo.database.WithContext(ctx).
+		Model(&pendingAgentRunModel.PendingAgentRun{}).
+		Where("uuid = ?", pendingAgentRunUuid).
+		Update("not_before", notBefore).Error
 }
 
 func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) DeletePendingAgentRun(ctx context.Context, pendingAgentRunUuid string) error {

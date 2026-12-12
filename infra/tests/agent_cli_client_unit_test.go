@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -180,10 +181,20 @@ echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\"
 func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string) (*infra.AgentRunResult, []infra.AgentStep) {
 	t.Helper()
 
+	agentRunResult, agentSteps, err := runFakeAgentFromOutput(t, agentKind, agentOutputLines, "exit 0")
+	require.NoError(t, err)
+
+	return agentRunResult, agentSteps
+}
+
+// runFakeAgentFromOutput prints agentOutputLines as the CLI output, and then runs exitCommand.
+func runFakeAgentFromOutput(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string, exitCommand string) (*infra.AgentRunResult, []infra.AgentStep, error) {
+	t.Helper()
+
 	agentOutputPath := filepath.Join(t.TempDir(), "agent-output.jsonl")
 	require.NoError(t, os.WriteFile(agentOutputPath, []byte(agentOutputLines), 0o600))
 
-	fakeCLIPath := writeFakeCLI(t, "cat '"+agentOutputPath+"'")
+	fakeCLIPath := writeFakeCLI(t, "cat '"+agentOutputPath+"'\n"+exitCommand)
 	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
 
 	agentSteps := []infra.AgentStep{}
@@ -198,9 +209,7 @@ func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnu
 			agentSteps = append(agentSteps, *agentStep)
 		},
 	})
-	require.NoError(t, err)
-
-	return agentRunResult, agentSteps
+	return agentRunResult, agentSteps, err
 }
 
 func TestAgentCLIClient_Success_WhenClaudeReportsSteps(t *testing.T) {
@@ -265,4 +274,60 @@ func TestAgentCLIClient_Success_WhenCodexLogHoldsContextSize(t *testing.T) {
 `)
 
 	assert.Equal(t, 41200, agentRunResult.ContextTokens)
+}
+
+func writeTestCodexLog(t *testing.T, codexThreadId string, codexLogLines string) {
+	t.Helper()
+
+	codexHomePath := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHomePath)
+
+	codexLogFolderPath := filepath.Join(codexHomePath, "sessions", "2026", "12", "12")
+	require.NoError(t, os.MkdirAll(codexLogFolderPath, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(codexLogFolderPath, "rollout-2026-12-12T11-05-56-"+codexThreadId+".jsonl"), []byte(codexLogLines), 0o600))
+}
+
+func TestAgentCLIClient_Success_WhenClaudeReportsUsage(t *testing.T) {
+	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797078600,"unifiedWindows":{"five_hour":{"utilization":0.69,"resetsAt":1797078600,"status":"allowed"},"seven_day":{"utilization":0.43,"resetsAt":1797231600,"status":"allowed"}}}}
+{"type":"result","is_error":false,"result":"Done."}
+`)
+
+	require.NotNil(t, agentRunResult.Usage)
+	assert.InDelta(t, 69, agentRunResult.Usage.UsedPercent, 0.001)
+	assert.Equal(t, time.Unix(1797078600, 0), agentRunResult.Usage.ResetsAt)
+}
+
+func TestAgentCLIClient_Failure_WhenClaudeReachesUsageLimit(t *testing.T) {
+	_, _, err := runFakeAgentFromOutput(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1797078600,"unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1797078600,"status":"rejected"}}}}
+{"type":"result","is_error":true,"result":"You've hit your limit."}
+`, "exit 1")
+
+	var usageLimitError *infra.AgentUsageLimitError
+	require.ErrorAs(t, err, &usageLimitError)
+	assert.Equal(t, time.Unix(1797078600, 0), usageLimitError.ResetsAt)
+}
+
+func TestAgentCLIClient_Failure_WhenCodexReachesUsageLimit(t *testing.T) {
+	writeTestCodexLog(t, "codex-thread-1", `{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":100.0,"window_minutes":300,"resets_at":1796684258},"secondary":{"used_percent":62.0,"window_minutes":10080,"resets_at":1796901522}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"premium","primary":null,"secondary":null}}}
+`)
+
+	_, _, err := runFakeAgentFromOutput(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
+{"type":"error","message":"You’ve hit your usage limit. Upgrade to Pro, or try again at 11:57 PM."}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Upgrade to Pro, or try again at 11:57 PM."}}
+`, "exit 1")
+
+	var usageLimitError *infra.AgentUsageLimitError
+	require.ErrorAs(t, err, &usageLimitError)
+	assert.Equal(t, time.Unix(1796684258, 0), usageLimitError.ResetsAt)
+}
+
+func TestAgentCLIClient_Failure_WhenOtherErrorIsNoUsageLimit(t *testing.T) {
+	_, _, err := runFakeAgentFromOutput(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1797078600,"status":"allowed"}}}}
+{"type":"result","is_error":true,"result":"The API is overloaded."}
+`, "exit 1")
+
+	var usageLimitError *infra.AgentUsageLimitError
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &usageLimitError))
 }

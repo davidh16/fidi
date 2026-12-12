@@ -337,3 +337,15 @@
 - Decision: When the size is `CONTEXT_HANDOFF_TOKENS` (default 250000) or more, the full CLI session writes a handoff document. The bridge then starts a fresh CLI session with the handoff. Every agent session that used the full CLI session then uses the fresh one.
 - Why: A large context makes the agent slow and expensive, and the agent loses track of early details. The bridge acts only after a run, because a stop in the middle of a run can leave the work half done.
 - Effect: The Linear agent session and the issue's main session stay the same. Linear shows a thought before the handoff, and a response after it. Linear shows a session as active until its last activity is a response. When the handoff fails, the agent session keeps the full CLI session. The bridge does not delete the log of the full CLI session; the CLI removes old logs itself. A handoff cannot be stopped from Linear, and it posts no steps.
+
+## ADR-038: An agent near its usage limit writes a handoff, and an agent at its limit wakes itself up
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `infra/agent_cli_client.go`, `services/agent_run/`, `services/linear_webhook/`, the column `pending_agent_runs.not_before`, the columns `issues.handoff_document` and `issues.handoff_agent_kind`.
+- Decision: The bridge reads the usage of the subscription of each agent. Claude reports it in a `rate_limit_event` line. Codex reports it in the `token_count` lines of its session log, under the limit ID "codex". The bridge uses the fullest window, such as the 5-hour window.
+- Decision: When a run ends at 95% usage or more, the agent writes a handoff in the same CLI session. The bridge stores it on the issue and posts it in Linear.
+- Decision: When a run stops at the usage limit, the bridge keeps the stored run. It sets `not_before` to the reset time plus one minute, and posts that time in Linear. When the CLI reports no reset time, the bridge waits 30 minutes. At that time, the agent continues its CLI session.
+- Decision: When the issue's main session belongs to the other agent at the wake-up, the agent does not continue. A new session of the other agent gets the stored handoff in its first prompt. The bridge then clears the handoff.
+- Why: At the limit, the CLI refuses every request, so the agent can write a handoff only before the limit. The person decides whether to wait or to delegate. The extra minute covers a reset time that is slightly early.
+- Effect: A run at the limit posts no error. The person can stop a waiting run from Linear. While a run waits, new messages for the issue wait behind it. Claude's exact output at the limit is not verified with a real limit. The bridge treats a failed Claude run with a "rejected" usage window as a limit.
