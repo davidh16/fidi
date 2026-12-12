@@ -1,13 +1,19 @@
 -include .env
 export
 
-.PHONY: run build test test-unit test-integration test-e2e test-all
+.PHONY: run build install-app uninstall-app test test-unit test-integration test-e2e test-all
 
 run:
 	go run .
 
 build:
 	go build -o bin/coding-agent-bridge .
+
+install-app:
+	./scripts/install_app.sh
+
+uninstall-app:
+	./scripts/uninstall_app.sh
 
 test: test-unit
 

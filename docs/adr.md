@@ -441,7 +441,7 @@
 ## ADR-043: The bridge always loads .env when the file exists
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-045 adds a second place for `.env`.
 - Scope: `main.go`, `.env.example`.
 - Decision: At the start, `main.go` loads `.env` from the working directory when the file exists. A missing file is not an error.
 - Decision: A setting that the shell sets wins over the same setting in `.env`.
@@ -469,3 +469,22 @@
 - Why: A program in the menu bar is not the front program, so the script brings `osascript` to the front first. Without this, the dialog can open behind other windows.
 - Effect: `--github-repository` of `project add` is optional now.
 - Effect: The menu shows only one dialog at a time. A click during a dialog does nothing.
+
+## ADR-045: The bridge installs as a menu bar app that starts at login
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `scripts/install_app.sh`, `scripts/uninstall_app.sh`, `Makefile`, `main.go`.
+- Decision: `make install-app` builds `~/Applications/Coding Agent Bridge.app` and signs it ad hoc. The app has no Dock icon.
+- Decision: The install writes a LaunchAgent. It starts the app at login with `MENU_BAR=true`, and writes the logs to `~/Library/Logs/coding-agent-bridge.log`.
+- Decision: The LaunchAgent restarts the bridge after a crash, but not after "Quit bridge".
+- Decision: The LaunchAgent gets the `PATH` of the shell that runs the install.
+- Decision: When the working folder has no `.env`, the bridge loads `~/Library/Application Support/coding-agent-bridge/.env`. The install copies `.env` there once, and keeps a file that is there already.
+- Decision: The server mode takes a lock on the file `<DATABASE_PATH>.lock`. A second bridge stops at the start.
+- Decision: `make uninstall-app` removes the app and the LaunchAgent. The data and the settings stay.
+- Why: macOS starts a LaunchAgent with a minimal `PATH`. Without the shell `PATH`, the bridge cannot find `claude`, `codex`, `git` and `npx`.
+- Why: An app that macOS starts has no repository folder as its working folder.
+- Why: "Quit bridge" ends with exit code 0. The user wants the bridge to stay stopped then.
+- Why: Two bridges on one database start the same agent runs twice.
+- Effect: The app uses its own copy of the settings. A change to `.env` in the repository does not reach the app.
+- Effect: The bridge must be installed again after a code change.

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -31,6 +32,9 @@ import (
 
 const serverShutdownTimeout = 10 * time.Second
 
+// The folder in ~/Library/Application Support that holds the data of the bridge.
+const bridgeDataFolderName = "coding-agent-bridge"
+
 // The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
 const agentRunsStopTimeout = 30 * time.Second
 
@@ -45,10 +49,24 @@ func main() {
 	var serverWaitGroup sync.WaitGroup
 	serverErrors := make(chan error, 1)
 
-	// A value that the shell sets wins over the same value in .env.
-	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(os.Stderr, "failed to load .env:", err)
-		os.Exit(1)
+	// The first .env that exists is loaded. A value that the shell sets wins over the same value in .env.
+	envFilePaths := []string{".env"}
+
+	userConfigPath, err := os.UserConfigDir()
+	if err == nil {
+		envFilePaths = append(envFilePaths, filepath.Join(userConfigPath, bridgeDataFolderName, ".env"))
+	}
+
+	for _, envFilePath := range envFilePaths {
+		err := godotenv.Load(envFilePath)
+		if err == nil {
+			break
+		}
+
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "failed to load .env:", err)
+			os.Exit(1)
+		}
 	}
 
 	appLogger := logger.NewLogger()
@@ -97,6 +115,17 @@ func main() {
 		}
 
 		return
+	}
+
+	// The lock is released when the process ends, also after a crash.
+	bridgeLockFile, err := os.OpenFile(os.Getenv("DATABASE_PATH")+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to open the bridge lock file")
+	}
+	defer bridgeLockFile.Close()
+
+	if err := syscall.Flock(int(bridgeLockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		appLogger.Fatal().Err(err).Msg("another bridge runs already")
 	}
 
 	serverBindPort := os.Getenv("SERVER_BIND_PORT")
