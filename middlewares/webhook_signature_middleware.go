@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"strings"
@@ -29,6 +28,7 @@ type linearWebhookTimestamp struct {
 }
 
 // NewLinearWebhookSignatureMiddleware checks a Linear agent app webhook with the secret of that agent app.
+// An agent with no secret has no Linear app yet, so its webhooks get "not found".
 func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecretsByAgentKind := map[agentSessionModel.AgentKindEnum]string{}
 
@@ -40,10 +40,6 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	codexWebhookSecret := os.Getenv("LINEAR_CODEX_WEBHOOK_SECRET")
 	if codexWebhookSecret != "" {
 		webhookSecretsByAgentKind[agentSessionModel.CodexAgentKindEnum] = codexWebhookSecret
-	}
-
-	if len(webhookSecretsByAgentKind) == 0 {
-		return nil, errors.New("set LINEAR_CLAUDE_WEBHOOK_SECRET, LINEAR_CODEX_WEBHOOK_SECRET or both")
 	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
@@ -109,14 +105,20 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 }
 
 // NewGithubWebhookSignatureMiddleware checks the X-Hub-Signature-256 header of a GitHub App webhook.
+// With no secret, no GitHub App is set up yet, so every webhook is refused.
 func NewGithubWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecret := os.Getenv("GITHUB_WEBHOOK_SECRET")
-	if webhookSecret == "" {
-		return nil, errors.New("set GITHUB_WEBHOOK_SECRET")
-	}
 
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(echoContext echo.Context) error {
+			if webhookSecret == "" {
+				return services.Unauthorized(
+					sentinel_errors.InvalidWebhookSignatureErrCategory,
+					sentinel_errors.InvalidWebhookSignatureErrMessage,
+					nil,
+				)
+			}
+
 			requestBody, err := readAndRestoreBody(echoContext)
 			if err != nil {
 				return err

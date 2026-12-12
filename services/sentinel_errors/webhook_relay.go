@@ -1,7 +1,8 @@
 package sentinel_errors
 
 const (
-	CloudflareLoginFailedErrCategory = "CLOUDFLARE_LOGIN_FAILED"
+	InvalidWebhookRelayInputErrCategory = "INVALID_WEBHOOK_RELAY_INPUT"
+	InvalidWebhookRelayInputErrMessage  = "The webhook relay setup needs a Cloudflare API token."
 
 	WebhookRelayDeployFailedErrCategory = "WEBHOOK_RELAY_DEPLOY_FAILED"
 

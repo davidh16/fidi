@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 
+	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
@@ -22,6 +24,14 @@ import (
 )
 
 const webhookRelayWorkerName = "coding-agent-bridge-relay"
+
+// The setting that holds the Cloudflare API token. The bridge needs it again when the code of the Worker changes.
+const cloudflareAPITokenSettingName = "CLOUDFLARE_API_TOKEN"
+
+// CloudflareAPITokenPageURL opens the Cloudflare page that creates an API token, with the permissions of the relay filled in.
+const CloudflareAPITokenPageURL = "https://dash.cloudflare.com/profile/api-tokens" +
+	"?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%5D" +
+	"&accountId=*&zoneId=all&name=coding-agent-bridge"
 
 // The settings that relay/wrangler.toml holds for local development.
 const (
@@ -48,6 +58,8 @@ type WebhookRelayServiceInterface interface {
 	SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error)
 	// PrepareWebhookRelay returns the stored relay, or nil. It deploys the Worker again when its code changed.
 	PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error)
+	// GetWebhookRelayAddresses returns the addresses of the stored relay, or nil when no relay is set up.
+	GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error)
 	// ConnectGithubRepositoryToRelay points the webhook of githubRepository at the relay. It returns false when no relay is set up.
 	ConnectGithubRepositoryToRelay(ctx context.Context, githubRepository string) (bool, error)
 }
@@ -58,11 +70,9 @@ type WebhookRelayService struct {
 	webhookRelayReadRepo    webhookRelayRepo.WebhookRelayReadRepoInterface
 	webhookRelayWriteRepo   webhookRelayRepo.WebhookRelayWriteRepoInterface
 	cloudflareClient        infra.CloudflareClientInterface
-	wranglerClient          infra.WranglerClientInterface
 	githubAppClientRegistry *infra.GithubAppClientRegistry
 	projectReadRepo         projectRepo.ProjectReadRepoInterface
 	githubWebhookSecret     string
-	linearAgentKinds        []agentSessionModel.AgentKindEnum
 }
 
 // NewWebhookRelayService takes the agents that have a Linear app, for the Linear webhook addresses.
@@ -72,11 +82,9 @@ func NewWebhookRelayService(
 	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
 	cloudflareClient infra.CloudflareClientInterface,
-	wranglerClient infra.WranglerClientInterface,
 	githubAppClientRegistry *infra.GithubAppClientRegistry,
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
 	githubWebhookSecret string,
-	linearAgentKinds []agentSessionModel.AgentKindEnum,
 ) *WebhookRelayService {
 	return &WebhookRelayService{
 		inputValidator:          inputValidator,
@@ -84,29 +92,19 @@ func NewWebhookRelayService(
 		webhookRelayReadRepo:    webhookRelayReadRepo,
 		webhookRelayWriteRepo:   webhookRelayWriteRepo,
 		cloudflareClient:        cloudflareClient,
-		wranglerClient:          wranglerClient,
 		githubAppClientRegistry: githubAppClientRegistry,
 		projectReadRepo:         projectReadRepo,
 		githubWebhookSecret:     githubWebhookSecret,
-		linearAgentKinds:        linearAgentKinds,
 	}
 }
 
 func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error) {
 	if err := webhookRelayService.inputValidator.Struct(input); err != nil {
-		return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
-	}
-
-	cloudflareToken, err := webhookRelayService.wranglerClient.GetAuthToken(ctx)
-	if err != nil {
-		if err := webhookRelayService.wranglerClient.LogIn(ctx, input.LoginOutput); err != nil {
-			return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
-		}
-
-		cloudflareToken, err = webhookRelayService.wranglerClient.GetAuthToken(ctx)
-		if err != nil {
-			return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
-		}
+		return nil, services.BadRequest(
+			sentinel_errors.InvalidWebhookRelayInputErrCategory,
+			sentinel_errors.InvalidWebhookRelayInputErrMessage,
+			err,
+		)
 	}
 
 	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
@@ -127,19 +125,20 @@ func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Co
 		}
 	}
 
-	if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareToken, webhookRelay); err != nil {
+	if err := webhookRelayService.deployWebhookRelayWorker(ctx, input.CloudflareAPIToken, webhookRelay); err != nil {
 		return nil, err
 	}
 
-	setUpResult := &SetUpWebhookRelayResult{
-		WorkerURL:                       webhookRelay.WorkerURL,
-		LinearWebhookURLsByAgentKind:    map[agentSessionModel.AgentKindEnum]string{},
-		GithubWebhookURL:                webhookRelay.WorkerURL + githubWebhookPath,
-		GithubWebhookErrorsByRepository: map[string]error{},
+	if err := bridge_data.SaveBridgeSettings(map[string]string{cloudflareAPITokenSettingName: input.CloudflareAPIToken}); err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
 	}
 
-	for _, linearAgentKind := range webhookRelayService.linearAgentKinds {
-		setUpResult.LinearWebhookURLsByAgentKind[linearAgentKind] = webhookRelay.WorkerURL + fmt.Sprintf(linearWebhookPathFormat, string(linearAgentKind))
+	// The token works in this run too, until the next start loads the settings file.
+	os.Setenv(cloudflareAPITokenSettingName, input.CloudflareAPIToken)
+
+	setUpResult := &SetUpWebhookRelayResult{
+		WebhookRelayAddresses:           buildWebhookRelayAddresses(webhookRelay.WorkerURL),
+		GithubWebhookErrorsByRepository: map[string]error{},
 	}
 
 	projects, err := webhookRelayService.projectReadRepo.ListProjects(ctx)
@@ -175,12 +174,13 @@ func (webhookRelayService *WebhookRelayService) PrepareWebhookRelay(ctx context.
 	}
 
 	// The old Worker still relays the webhooks, so a failed update only delays the new code.
-	cloudflareToken, err := webhookRelayService.wranglerClient.GetAuthToken(ctx)
-	if err == nil {
-		err = webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareToken, webhookRelay)
+	cloudflareAPIToken := os.Getenv(cloudflareAPITokenSettingName)
+	if cloudflareAPIToken == "" {
+		webhookRelayService.appLogger.Warn().Msg("the webhook relay has new code, but the bridge has no Cloudflare API token; set up the relay again")
+		return webhookRelay, nil
 	}
 
-	if err != nil {
+	if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareAPIToken, webhookRelay); err != nil {
 		webhookRelayService.appLogger.Warn().
 			Err(err).
 			Msg("failed to deploy the new code of the webhook relay, the old code stays")
@@ -328,4 +328,34 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 	}
 
 	return nil
+}
+
+func (webhookRelayService *WebhookRelayService) GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error) {
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil {
+		return nil, nil
+	}
+
+	webhookRelayAddresses := buildWebhookRelayAddresses(webhookRelay.WorkerURL)
+
+	return &webhookRelayAddresses, nil
+}
+
+// buildWebhookRelayAddresses gives a Linear address to each agent, also to an agent with no Linear app yet, because the person enters it when they create the app.
+func buildWebhookRelayAddresses(workerURL string) WebhookRelayAddresses {
+	webhookRelayAddresses := WebhookRelayAddresses{
+		WorkerURL:                    workerURL,
+		LinearWebhookURLsByAgentKind: map[agentSessionModel.AgentKindEnum]string{},
+		GithubWebhookURL:             workerURL + githubWebhookPath,
+	}
+
+	for _, linearAgentKind := range []agentSessionModel.AgentKindEnum{agentSessionModel.ClaudeAgentKindEnum, agentSessionModel.CodexAgentKindEnum} {
+		webhookRelayAddresses.LinearWebhookURLsByAgentKind[linearAgentKind] = workerURL + fmt.Sprintf(linearWebhookPathFormat, string(linearAgentKind))
+	}
+
+	return webhookRelayAddresses
 }

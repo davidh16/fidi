@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -33,8 +34,13 @@ import (
 
 const serverShutdownTimeout = 10 * time.Second
 
-// The LaunchAgent starts the bridge again after an exit code other than 0. 75 means "try again" (EX_TEMPFAIL).
-const restartExitCode = 75
+// A restarted bridge sets this setting, and waits until the old bridge releases the lock.
+const restartedBridgeSettingName = "BRIDGE_RESTARTED"
+
+// The old bridge stops its runs first, so the new bridge waits up to this long for the lock.
+const restartLockWaitTimeout = 2 * time.Minute
+
+const restartLockRetryInterval = 500 * time.Millisecond
 
 // The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
 const agentRunsStopTimeout = 30 * time.Second
@@ -49,7 +55,7 @@ func main() {
 
 	var restartRequested atomic.Bool
 
-	// restartBridge stops the bridge like quitBridge. The LaunchAgent then starts it again.
+	// restartBridge stops the bridge like quitBridge. The app then opens a new copy of itself.
 	restartBridge := func() {
 		restartRequested.Store(true)
 		quitBridge()
@@ -89,7 +95,25 @@ func main() {
 		os.Exit(1)
 	}
 
+	appBundlePath, runsFromAppBundle := bridge_data.AppBundlePath()
+
+	// macOS gives an app no terminal, so the app writes its logs to a file, and always shows the menu.
+	if runsFromAppBundle {
+		if err := redirectOutputToLogFile(); err != nil {
+			fmt.Fprintln(os.Stderr, "failed to open the log file:", err)
+			os.Exit(1)
+		}
+
+		os.Setenv("MENU_BAR", "true")
+	}
+
 	appLogger := logger.NewLogger()
+
+	if runsFromAppBundle {
+		if err := bridge_data.LoadLoginShellPath(appCtx); err != nil {
+			appLogger.Warn().Err(err).Msg("the agents may not find their programs")
+		}
+	}
 
 	inputValidator, err := validator.NewValidator()
 	if err != nil {
@@ -149,7 +173,14 @@ func main() {
 	}
 	defer bridgeLockFile.Close()
 
-	if err := syscall.Flock(int(bridgeLockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockBridge(appCtx, bridgeLockFile, os.Getenv(restartedBridgeSettingName) == "true"); err != nil {
+		// A second open of the app only finds the bridge that runs already.
+		if runsFromAppBundle {
+			appLogger.Info().Err(err).Msg("another bridge runs already")
+			sqlDatabase.Close()
+			return
+		}
+
 		appLogger.Fatal().Err(err).Msg("another bridge runs already")
 	}
 
@@ -250,6 +281,7 @@ func main() {
 			centralService.GithubAppSetupService,
 			webhookRelayClient,
 			infra.NewMacDialogClient(),
+			infra.NewMacLoginItemClient(),
 			appLogger,
 			quitBridge,
 			restartBridge,
@@ -276,16 +308,65 @@ func main() {
 	if restartRequested.Load() && !serverFailed {
 		sqlDatabase.Close()
 
-		if bridge_data.IsStartedByLaunchAgent() {
-			appLogger.Info().Msg("bridge stops for a restart by the LaunchAgent")
-			os.Exit(restartExitCode)
+		if !runsFromAppBundle {
+			appLogger.Info().Msg("start the bridge again to use the new settings")
+			return
 		}
 
-		appLogger.Info().Msg("start the bridge again to use the new settings")
+		// -n opens a new copy, because the old copy runs until this process ends.
+		openOutput, err := exec.Command("open", "-n", "--env", restartedBridgeSettingName+"=true", appBundlePath).CombinedOutput()
+		if err != nil {
+			appLogger.Error().Err(err).Str("output", string(openOutput)).Msg("failed to open the app again")
+			os.Exit(1)
+		}
+
+		appLogger.Info().Msg("bridge stopped for a restart")
 	}
 
 	if serverFailed {
 		sqlDatabase.Close()
 		os.Exit(1)
 	}
+}
+
+// lockBridge takes the bridge lock. A restarted bridge waits for the lock, because the old bridge still stops.
+func lockBridge(ctx context.Context, bridgeLockFile *os.File, waitForOldBridge bool) error {
+	lockWaitDeadline := time.Now().Add(restartLockWaitTimeout)
+
+	for {
+		err := syscall.Flock(int(bridgeLockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil || !waitForOldBridge || time.Now().After(lockWaitDeadline) {
+			return err
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(restartLockRetryInterval):
+		}
+	}
+}
+
+// redirectOutputToLogFile sends the standard output and the standard error to the log file of the bridge.
+func redirectOutputToLogFile() error {
+	bridgeLogFilePath, err := bridge_data.BridgeLogFilePath()
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(bridgeLogFilePath), 0o700); err != nil {
+		return err
+	}
+
+	bridgeLogFile, err := os.OpenFile(bridgeLogFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+
+	// The descriptors 1 and 2 then point to the file, also for the output of the menu library.
+	if err := syscall.Dup2(int(bridgeLogFile.Fd()), int(os.Stdout.Fd())); err != nil {
+		return err
+	}
+
+	return syscall.Dup2(int(bridgeLogFile.Fd()), int(os.Stderr.Fd()))
 }

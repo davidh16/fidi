@@ -112,13 +112,23 @@ func TestLinearWebhookSignature_NotFound_WhenAgentSecretIsNotSet(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusNotFound, sentinel_errors.UnknownLinearAgentErrCategory)
 }
 
-func TestNewLinearWebhookSignatureMiddleware_Error_WhenNoSecretIsSet(t *testing.T) {
+func TestLinearWebhookSignature_NotFound_WhenNoSecretIsSet(t *testing.T) {
 	t.Setenv("LINEAR_CLAUDE_WEBHOOK_SECRET", "")
 	t.Setenv("LINEAR_CODEX_WEBHOOK_SECRET", "")
 
-	_, err := middlewares.NewLinearWebhookSignatureMiddleware()
+	linearWebhookSignature, err := middlewares.NewLinearWebhookSignatureMiddleware()
+	require.NoError(t, err)
 
-	assert.Error(t, err)
+	echoRouter := echo.New()
+	echoRouter.HTTPErrorHandler = controller_errors.HandleErrorResponse
+	echoRouter.POST("/linear/:agent_kind", echoRequestBody, linearWebhookSignature)
+	requestBody := linearTestBody(time.Now())
+
+	response := sendWebhook(echoRouter, "/linear/claude", requestBody, map[string]string{
+		"Linear-Signature": signBody("", requestBody),
+	})
+
+	assertErrorResponse(t, response, http.StatusNotFound, sentinel_errors.UnknownLinearAgentErrCategory)
 }
 
 func TestGithubWebhookSignature_Success_WhenSignatureMatches(t *testing.T) {
@@ -155,12 +165,22 @@ func TestGithubWebhookSignature_Unauthorized_WhenPrefixIsMissing(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
-func TestNewGithubWebhookSignatureMiddleware_Error_WhenSecretIsNotSet(t *testing.T) {
+func TestGithubWebhookSignature_Unauthorized_WhenSecretIsNotSet(t *testing.T) {
 	t.Setenv("GITHUB_WEBHOOK_SECRET", "")
 
-	_, err := middlewares.NewGithubWebhookSignatureMiddleware()
+	githubWebhookSignature, err := middlewares.NewGithubWebhookSignatureMiddleware()
+	require.NoError(t, err)
 
-	assert.Error(t, err)
+	echoRouter := echo.New()
+	echoRouter.HTTPErrorHandler = controller_errors.HandleErrorResponse
+	echoRouter.POST("/github", echoRequestBody, githubWebhookSignature)
+	requestBody := `{"action":"opened"}`
+
+	response := sendWebhook(echoRouter, "/github", requestBody, map[string]string{
+		"X-Hub-Signature-256": "sha256=" + signBody("", requestBody),
+	})
+
+	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
 func newLinearTestRouter(t *testing.T) *echo.Echo {

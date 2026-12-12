@@ -49,6 +49,7 @@ var codexShellWrapperPattern = regexp.MustCompile(`(?s)^\S+ -l?c '(.*)'$`)
 var agentHiddenEnvironmentPrefixes = []string{
 	"LINEAR_",
 	"GITHUB_",
+	"CLOUDFLARE_",
 	"GH_",
 	"GIT_CONFIG",
 	"GIT_AUTHOR_",

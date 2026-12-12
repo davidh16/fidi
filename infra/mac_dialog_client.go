@@ -18,6 +18,7 @@ var ErrMacDialogCanceled = errors.New("the dialog was canceled")
 type MacDialogClientInterface interface {
 	ChooseFolder(ctx context.Context, dialogPrompt string) (string, error)
 	AskForText(ctx context.Context, dialogPrompt string) (string, error)
+	AskForSecretText(ctx context.Context, dialogPrompt string) (string, error)
 	AskForConfirmation(ctx context.Context, dialogPrompt string, confirmButtonTitle string) error
 	ShowMessage(ctx context.Context, dialogMessage string) error
 	OpenURL(ctx context.Context, pageURL string) error
@@ -39,6 +40,16 @@ func (macDialogClient *MacDialogClient) AskForText(ctx context.Context, dialogPr
 	return runAppleScript(
 		ctx,
 		`text returned of (display dialog (item 1 of argv) default answer "" with title (item 2 of argv))`,
+		dialogPrompt,
+		macDialogTitle,
+	)
+}
+
+// AskForSecretText shows dots instead of the typed text, for a token or a password.
+func (macDialogClient *MacDialogClient) AskForSecretText(ctx context.Context, dialogPrompt string) (string, error) {
+	return runAppleScript(
+		ctx,
+		`text returned of (display dialog (item 1 of argv) default answer "" with title (item 2 of argv) with hidden answer)`,
 		dialogPrompt,
 		macDialogTitle,
 	)

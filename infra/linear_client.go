@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -292,4 +293,22 @@ func (linearClient *LinearClient) queryGraphQL(ctx context.Context, query string
 	}
 
 	return json.Unmarshal(graphQLResponse.Data, responseData)
+}
+
+// ErrLinearAppNotSetUp is the error of every Linear call while no Linear app is set up.
+var ErrLinearAppNotSetUp = errors.New("no Linear app is set up: set up the Linear app of Claude or Codex first")
+
+// missingLinearClient stands in for the Linear read client while no Linear app is set up, so the bridge can start and show the setup.
+type missingLinearClient struct{}
+
+func (missingClient missingLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
+	return "", ErrLinearAppNotSetUp
+}
+
+func (missingClient missingLinearClient) GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error) {
+	return nil, ErrLinearAppNotSetUp
+}
+
+func (missingClient missingLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+	return ErrLinearAppNotSetUp
 }

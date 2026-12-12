@@ -6,13 +6,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 
 	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
 
 const webhookRelayCommandUsage = `usage:
-  coding-agent-bridge relay setup`
+  CLOUDFLARE_API_TOKEN=<token> coding-agent-bridge relay setup`
 
 type WebhookRelayCommand struct {
 	WebhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
@@ -30,8 +31,14 @@ func (webhookRelayCommand *WebhookRelayCommand) RunWebhookRelayCommand(ctx conte
 		return errors.New(webhookRelayCommandUsage)
 	}
 
+	// The token comes from the environment, so it does not stay in the shell history.
+	cloudflareAPIToken := os.Getenv("CLOUDFLARE_API_TOKEN")
+	if cloudflareAPIToken == "" {
+		return fmt.Errorf("set CLOUDFLARE_API_TOKEN to a Cloudflare API token. Create one at:\n%s", webhookRelayServicePackage.CloudflareAPITokenPageURL)
+	}
+
 	setUpResult, err := webhookRelayCommand.WebhookRelayService.SetUpWebhookRelay(ctx, &webhookRelayServicePackage.SetUpWebhookRelayInput{
-		LoginOutput: output,
+		CloudflareAPIToken: cloudflareAPIToken,
 	})
 	if err != nil {
 		return err

@@ -1,9 +1,7 @@
 package infra
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 
 	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
@@ -18,7 +16,6 @@ type CentralInfra struct {
 	GitClient               GitClientInterface
 	AgentCLIClient          AgentCLIClientInterface
 	CloudflareClient        CloudflareClientInterface
-	WranglerClient          WranglerClientInterface
 }
 
 func NewCentralInfra() (*CentralInfra, error) {
@@ -44,7 +41,7 @@ func NewCentralInfra() (*CentralInfra, error) {
 	}
 
 	if !found {
-		return nil, errors.New("set the client ID and secret of the Claude or Codex Linear app")
+		linearReadClient = missingLinearClient{}
 	}
 
 	githubAppClientsByAgentKind := map[agentSessionModel.AgentKindEnum]GithubAppClientInterface{}
@@ -79,14 +76,6 @@ func NewCentralInfra() (*CentralInfra, error) {
 		githubAppClientsByAgentKind[agentSessionModel.CodexAgentKindEnum] = codexGithubAppClient
 	}
 
-	// Without Node.js, npx is missing, and only the Cloudflare setup fails.
-	npxPath, _ := exec.LookPath("npx")
-
-	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
-	if err != nil {
-		return nil, err
-	}
-
 	return &CentralInfra{
 		LinearReadClient:        linearReadClient,
 		LinearClientRegistry:    NewLinearClientRegistry(linearClientsByAgentKind),
@@ -95,6 +84,5 @@ func NewCentralInfra() (*CentralInfra, error) {
 		GitClient:               NewGitClient(),
 		AgentCLIClient:          NewAgentCLIClient("claude", "codex"),
 		CloudflareClient:        NewCloudflareClient(CloudflareAPIBaseURL),
-		WranglerClient:          NewWranglerClient(npxPath, bridgeDataFolderPath),
 	}, nil
 }

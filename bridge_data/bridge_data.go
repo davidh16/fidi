@@ -3,12 +3,16 @@ package bridge_data
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -18,8 +22,14 @@ const bridgeDataFolderName = "coding-agent-bridge"
 
 const bridgeSettingsFileName = "settings.env"
 
-// The LaunchAgent of the app sets this setting to "true".
-const launchAgentSettingName = "BRIDGE_LAUNCH_AGENT"
+// The program of an app is in <name>.app/Contents/MacOS/.
+const appBundleExecutableFolder = ".app/Contents/MacOS/"
+
+// The login shell gets this long to print its PATH.
+const loginShellTimeout = 10 * time.Second
+
+// The text around the PATH in the output of the login shell.
+const loginShellPathMarker = "<<coding-agent-bridge-path>>"
 
 const (
 	defaultServerBindAddress = "127.0.0.1"
@@ -101,10 +111,59 @@ func SaveBridgeSettings(settingValuesByName map[string]string) error {
 	return nil
 }
 
-// IsStartedByLaunchAgent is true when the LaunchAgent of the app started the bridge.
-// The LaunchAgent starts the bridge again when it stops with an exit code other than 0.
-func IsStartedByLaunchAgent() bool {
-	return os.Getenv(launchAgentSettingName) == "true"
+// BridgeLogFilePath returns ~/Library/Logs/coding-agent-bridge.log, where the app writes its logs.
+func BridgeLogFilePath() (string, error) {
+	homeFolderPath, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("find the home folder: %w", err)
+	}
+
+	return filepath.Join(homeFolderPath, "Library", "Logs", bridgeDataFolderName+".log"), nil
+}
+
+// AppBundlePath returns the path of the .app folder that holds the running program.
+// It returns false when the bridge does not run from an app, as with "go run".
+func AppBundlePath() (string, bool) {
+	executablePath, err := os.Executable()
+	if err != nil {
+		return "", false
+	}
+
+	appBundlePath, _, found := strings.Cut(executablePath, appBundleExecutableFolder)
+	if !found {
+		return "", false
+	}
+
+	return appBundlePath + ".app", true
+}
+
+// LoadLoginShellPath sets PATH to the PATH of the login shell of the person.
+// macOS starts an app with a short PATH, which does not hold claude, codex, git and gh.
+func LoadLoginShellPath(ctx context.Context) error {
+	loginShellPath := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
+
+	shellCtx, cancelShell := context.WithTimeout(ctx, loginShellTimeout)
+	defer cancelShell()
+
+	// The interactive shell also reads .zshrc, where tools such as nvm add to PATH. The markers keep out the text that the shell files print.
+	shellCommand := exec.CommandContext(shellCtx, loginShellPath, "-ilc", `printf '`+loginShellPathMarker+`%s`+loginShellPathMarker+`' "$PATH"`)
+
+	shellOutput, err := shellCommand.Output()
+	if err != nil {
+		return fmt.Errorf("read the PATH of %s: %w", loginShellPath, err)
+	}
+
+	_, pathAndRest, found := strings.Cut(string(shellOutput), loginShellPathMarker)
+	if !found {
+		return fmt.Errorf("%s printed no PATH", loginShellPath)
+	}
+
+	shellPathValue, _, found := strings.Cut(pathAndRest, loginShellPathMarker)
+	if !found || shellPathValue == "" {
+		return fmt.Errorf("%s printed no PATH", loginShellPath)
+	}
+
+	return os.Setenv("PATH", shellPathValue)
 }
 
 // LocalServerAddress returns the host and port that the server listens on.

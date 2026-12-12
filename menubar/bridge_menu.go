@@ -2,6 +2,7 @@ package menubar
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"fyne.io/systray"
@@ -30,10 +31,13 @@ type BridgeMenu struct {
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 	webhookRelayClient    *infra.WebhookRelayClient
 	macDialogClient       infra.MacDialogClientInterface
+	macLoginItemClient    infra.MacLoginItemClientInterface
 	appLogger             *logger.Logger
 	quitBridge            func()
 	restartBridge         func()
 	projectMenu           *projectMenu
+	// setupDialogMutex is held while the dialogs of the relay setup are open. A click while it is held does nothing.
+	setupDialogMutex sync.Mutex
 }
 
 // NewBridgeMenu takes a nil webhookRelayClient when no relay is set up.
@@ -45,6 +49,7 @@ func NewBridgeMenu(
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
 	macDialogClient infra.MacDialogClientInterface,
+	macLoginItemClient infra.MacLoginItemClientInterface,
 	appLogger *logger.Logger,
 	quitBridge func(),
 	restartBridge func(),
@@ -56,6 +61,7 @@ func NewBridgeMenu(
 		githubAppSetupService: githubAppSetupService,
 		webhookRelayClient:    webhookRelayClient,
 		macDialogClient:       macDialogClient,
+		macLoginItemClient:    macLoginItemClient,
 		appLogger:             appLogger,
 		quitBridge:            quitBridge,
 		restartBridge:         restartBridge,
@@ -103,6 +109,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 
 	systray.AddSeparator()
 
+	showOpenAtLoginState := bridgeMenu.addOpenAtLoginItem(menuCtx)
 	quitItem := systray.AddMenuItem("Quit bridge", "Stop the bridge. Unfinished runs continue at the next start.")
 
 	go func() {
@@ -136,6 +143,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 			}
 
 			bridgeMenu.refreshProjectMenu(menuCtx)
+			showOpenAtLoginState()
 
 			select {
 			case <-menuCtx.Done():

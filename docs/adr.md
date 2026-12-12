@@ -388,7 +388,7 @@
 ## ADR-041: The bridge sets up the relay Worker on Cloudflare by itself
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-048 replaces the wrangler login.
 - Scope: `services/webhook_relay/`, `commands/webhook_relay/`, `commands/project/`, `infra/cloudflare_client.go`, `infra/wrangler_client.go`, `infra/github_app_client.go`, `relay/relay_worker_script.go`, the table `webhook_relays`, `main.go`.
 - Decision: The command `coding-agent-bridge relay setup` deploys the relay Worker of ADR-039. It needs no clicks in the Cloudflare dashboard.
 - Decision: The bridge logs in to Cloudflare through the Cloudflare CLI (wrangler 4), which it runs with npx. The login asks only for these scopes: `account:read`, `user:read`, `workers:write`, `workers_scripts:write`.
@@ -473,7 +473,7 @@
 ## ADR-045: The bridge installs as a menu bar app that starts at login
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-049 replaces the LaunchAgent.
 - Scope: `scripts/install_app.sh`, `scripts/uninstall_app.sh`, `Makefile`, `main.go`.
 - Decision: `make install-app` builds `~/Applications/Coding Agent Bridge.app` and signs it ad hoc. The app has no Dock icon.
 - Decision: The install writes a LaunchAgent. It starts the app at login with `MENU_BAR=true`, and writes the logs to `~/Library/Logs/coding-agent-bridge.log`.
@@ -507,7 +507,7 @@
 ## ADR-047: The menu creates the GitHub Apps with the manifest flow
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-049 replaces the restart through the LaunchAgent.
 - Scope: `services/github_app_setup/`, `controllers/github_app_setup/`, `infra/github_app_manifest_client.go`, `menubar/setup_menu.go`, `bridge_data/`, `main.go`.
 - Decision: The Setup submenu has "Set up GitHub app for Claude…" and "…for Codex…". An agent that has an app ID already shows "set up" instead.
 - Decision: The item opens a local page in the browser. The page sends the manifest of the app to GitHub. The person creates the app on GitHub.
@@ -528,3 +528,44 @@
 - Why: The relay accepts only the webhook paths, so the setup pages are open only on this Mac.
 - Effect: `services.NewRandomHex` replaces the copy in the webhook relay service.
 - Effect: The GitHub clients share `githubAPIClient` for their requests.
+
+## ADR-048: The relay setup uses a Cloudflare API token, and the bridge starts with no settings
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/webhook_relay/`, `commands/webhook_relay/`, `menubar/setup_menu.go`, `infra/mac_dialog_client.go`, `infra/linear_client.go`, `infra/central_infra.go`, `infra/agent_cli_client.go`, `middlewares/webhook_signature_middleware.go`.
+- Decision: The relay setup takes a Cloudflare API token. The bridge does not run wrangler and does not need Node.js.
+- Decision: The menu item "Set up webhook relay…" opens the Cloudflare token page. The page has the permissions "Workers Scripts: Edit" and "Account Settings: Read" filled in. The person creates the token and pastes it into a dialog that hides the text.
+- Decision: The command `relay setup` reads the token from `CLOUDFLARE_API_TOKEN`. Without the token, it shows the address of the token page.
+- Decision: After a successful deploy, the bridge stores the token as `CLOUDFLARE_API_TOKEN` in `settings.env`. At start, the bridge uses this token to deploy new Worker code. Without a token, it logs a warning and uses the old Worker.
+- Decision: The agents do not see the settings that start with `CLOUDFLARE_`.
+- Decision: The relay setup shows the Linear webhook URL of each agent, also of an agent with no Linear app yet.
+- Decision: The menu item "Show setup details…" shows the stored relay addresses, and which GitHub and Linear apps are set up. It changes nothing.
+- Decision: The bridge starts when no Linear app is set. Each Linear read then fails with "no Linear app is set up".
+- Decision: The bridge starts when no webhook secret is set. A Linear webhook of an agent with no secret gets "not found". A GitHub webhook gets "unauthorized" when `GITHUB_WEBHOOK_SECRET` is empty.
+- Why: The bridge must work on each Mac. Many Macs have no Node.js, and the person must not install it.
+- Why: A token that the person creates has only the permissions that the relay needs.
+- Why: The person enters the Linear webhook URL when they create the Linear app, so the URL must exist before the app.
+- Why: The relay addresses do not change. The person must find them again without a new setup.
+- Why: The bridge must deploy new Worker code without a new login, so it keeps the token.
+- Why: A new person sets up the apps and the relay from the menu. The menu exists only when the bridge runs, so the bridge must start before the setup is done.
+- Effect: The wrangler login of ADR-041 is removed. A relay that was set up with wrangler gets new Worker code only after the person sets up the relay again.
+
+## ADR-049: The app opens like other Mac apps, and the person chooses "Open at Login"
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `main.go`, `bridge_data/bridge_data.go`, `infra/mac_login_item_client.go`, `menubar/login_item_menu.go`, `menubar/setup_menu.go`, `scripts/install_app.sh`, `scripts/uninstall_app.sh`.
+- Decision: The install does not write a LaunchAgent. It removes the LaunchAgent of earlier versions, and opens the app.
+- Decision: The person opens the app from Finder, Spotlight or Launchpad. When the bridge runs from an app, it always shows the menu, and writes its logs to `~/Library/Logs/coding-agent-bridge.log`.
+- Decision: When the bridge runs from an app, it takes `PATH` from the login shell of the person. It runs the shell interactively, so the shell also reads `.zshrc`.
+- Decision: A second copy of the app finds the lock of ADR-045, and stops without an error.
+- Decision: The menu item "Open at Login" has a check mark. It registers the app with SMAppService of macOS. The app then also shows in System Settings > General > Login Items. When macOS asks for approval, the menu opens these settings.
+- Decision: After a setup, the app opens a new copy of itself with `open -n`, and stops. The new copy waits up to 2 minutes for the lock, because the old copy stops its runs first.
+- Decision: The app needs macOS 13 or later.
+- Why: The person expects to start and stop the app like other Mac apps.
+- Why: SMAppService is the macOS service for login items. The person sees the item in System Settings and can switch it off there too.
+- Why: A program that macOS starts gets a short `PATH`. The agents need `claude`, `codex`, `git` and `gh`, which are often in folders that only the shell files add. A release app has no install shell that can give its `PATH`.
+- Why: The old bridge holds the lock until it ends. Its runs can take up to 40 seconds to stop.
+- Effect: macOS does not start the bridge again after a crash.
+- Effect: A bridge that runs with `go run` has no "Open at Login", and stops at a restart. The person starts it again.
