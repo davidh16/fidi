@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const testWebhookRelaySecret = "relay-test-secret"
@@ -238,7 +239,11 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
 	}()
 
+	assert.False(t, webhookRelayClient.IsConnected())
+
 	<-webhookRelay.connectionCount
+	require.Eventually(t, webhookRelayClient.IsConnected, 5*time.Second, 10*time.Millisecond)
+
 	stopWebhookRelay()
 
 	select {
@@ -246,4 +251,6 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay client did not stop")
 	}
+
+	assert.False(t, webhookRelayClient.IsConnected())
 }

@@ -93,7 +93,7 @@
 ## ADR-011: Each component reads its own settings from the environment
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-043 replaces the part about when `.env` is loaded.
 - Scope: `main.go`, `logger/`, `middlewares/`, `.env.example`.
 - Decision: The component that uses a setting reads it from the environment. `main.go` loads `.env` only when `ENVIRONMENT=local` is already set. `make run` exports `.env` before it starts the bridge.
 - Why: The guide keeps a setting next to its user and has no global configuration object.
@@ -418,3 +418,35 @@
 - Effect: The Durable Object class is created once, with the migration tag `v1`. A Worker that has this tag gets no migration on the next upload.
 - Effect: wrangler does not see the secrets of the bridge, as the agents do not.
 - Effect: Without a stored relay, the bridge uses only its server.
+
+## ADR-042: The bridge shows its state in the macOS menu bar
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `menubar/`, `services/agent_run/`, `infra/webhook_relay_client.go`, `main.go`.
+- Decision: The menu bar app is the bridge itself, written in Go. It uses the library `fyne.io/systray`.
+- Decision: When `MENU_BAR` is `true`, the bridge gives the main thread to the menu, and runs the server and the relay beside it. When `MENU_BAR` is empty, the bridge runs without the menu.
+- Decision: The menu shows the state of the relay, each run that works or waits, and the last usage of each agent. It reads this state every 5 seconds, and shows at most 10 runs.
+- Decision: The menu bar shows the symbol "⇄", and the number of runs that work or wait for a usage limit.
+- Decision: The menu item "Quit bridge" starts the same shutdown as a stop signal. Unfinished runs continue at the next start.
+- Decision: The agent run service keeps the last usage of each agent in memory. A run at the usage limit counts as 100%, with the reset time.
+- Why: The menu reads the services directly, so the bridge needs no status server and no second process.
+- Why: macOS runs the menu bar only on the main thread of a program.
+- Why: The menu of macOS does not scroll well, so a long list of runs is cut.
+- Why: The bridge must run without a menu too, for example in a terminal or in the tests.
+- Effect: The menu can show only text items and a quit item. It has no windows.
+- Effect: The usage is not known after a start until a run of the agent ends.
+- Effect: The build needs cgo on macOS, because `fyne.io/systray` uses the menu bar API of macOS.
+
+## ADR-043: The bridge always loads .env when the file exists
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `main.go`, `.env.example`.
+- Decision: At the start, `main.go` loads `.env` from the working directory when the file exists. A missing file is not an error.
+- Decision: A setting that the shell sets wins over the same setting in `.env`.
+- Decision: `ENVIRONMENT` now selects only the log format.
+- Why: The bridge runs only on the Mac of its user, and its settings are in `.env`.
+- Why: A program that macOS starts at login gets no `ENVIRONMENT` value from a shell.
+- Why: The shell value wins, so a user can change one setting for one start, for example `MENU_BAR=true`.
+- Effect: `go run .` works with no other setting.

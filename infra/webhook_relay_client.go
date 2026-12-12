@@ -56,6 +56,7 @@ type WebhookRelayClient struct {
 	relayConnectURL string
 	relaySecret     string
 	appLogger       *logger.Logger
+	relayConnected  atomic.Bool
 }
 
 // NewWebhookRelayClient takes the https address of the relay Worker.
@@ -82,6 +83,11 @@ func WebhookRelayReceivedAt(requestCtx context.Context) (time.Time, bool) {
 	relayReceivedAt, cameThroughRelay := requestCtx.Value(webhookRelayContextKey{}).(time.Time)
 
 	return relayReceivedAt, cameThroughRelay
+}
+
+// IsConnected returns true while the bridge has an open connection to the relay.
+func (webhookRelayClient *WebhookRelayClient) IsConnected() bool {
+	return webhookRelayClient.relayConnected.Load()
 }
 
 // RunWebhookRelay stays connected to the relay until ctx ends, and connects again after each failure.
@@ -130,6 +136,9 @@ func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context
 	defer relayConnection.CloseNow()
 
 	relayConnection.SetReadLimit(maxWebhookRelayMessageBytes)
+
+	webhookRelayClient.relayConnected.Store(true)
+	defer webhookRelayClient.relayConnected.Store(false)
 
 	webhookRelayClient.appLogger.Info().Msg("webhook relay connected")
 

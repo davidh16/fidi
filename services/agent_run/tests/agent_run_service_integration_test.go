@@ -857,3 +857,82 @@ func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+func TestListAgentRunStatuses_Success_WhenRunWorksAndFollowUpWaits(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		releaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	startTestFollowUpRun(t, testSetup)
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ThoughtLinearAgentActivityTypeEnum)
+
+	agentRunStatuses, err := testSetup.agentRunService.ListAgentRunStatuses(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []agentRunServicePackage.AgentRunStatus{
+		{AgentKind: agentSessionModel.ClaudeAgentKindEnum, IssueIdentifier: "PER-28", State: agentRunServicePackage.WorkingAgentRunStateEnum},
+		{AgentKind: agentSessionModel.ClaudeAgentKindEnum, IssueIdentifier: "PER-28", State: agentRunServicePackage.QueuedAgentRunStateEnum},
+	}, agentRunStatuses)
+
+	close(testSetup.fakeAgentCLI.releaseRun)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+
+	require.Eventually(t, func() bool {
+		agentRunStatuses, err := testSetup.agentRunService.ListAgentRunStatuses(context.Background())
+		return err == nil && len(agentRunStatuses) == 0
+	}, 10*time.Second, 20*time.Millisecond)
+}
+
+func TestListAgentRunStatuses_Success_WhenRunWaitsForUsageLimit(t *testing.T) {
+	usageLimitResetsAt := time.Now().Add(time.Hour).Truncate(time.Second)
+
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		firstRunErr: &infra.AgentUsageLimitError{
+			AgentKind: agentSessionModel.ClaudeAgentKindEnum,
+			ResetsAt:  usageLimitResetsAt,
+		},
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+
+	var agentRunStatuses []agentRunServicePackage.AgentRunStatus
+	require.Eventually(t, func() bool {
+		var err error
+		agentRunStatuses, err = testSetup.agentRunService.ListAgentRunStatuses(context.Background())
+		return err == nil && len(agentRunStatuses) == 1 && agentRunStatuses[0].State == agentRunServicePackage.WaitingForUsageLimitAgentRunStateEnum
+	}, 10*time.Second, 20*time.Millisecond)
+
+	assert.Equal(t, usageLimitResetsAt.Add(time.Minute), agentRunStatuses[0].ContinuesAt)
+	assert.Equal(t, map[agentSessionModel.AgentKindEnum]infra.AgentUsage{
+		agentSessionModel.ClaudeAgentKindEnum: {UsedPercent: 100, ResetsAt: usageLimitResetsAt},
+	}, testSetup.agentRunService.GetLatestAgentUsages())
+
+	stopTestAgentRuns(t, testSetup)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+}
+
+func TestGetLatestAgentUsages_Success_WhenRunReportsUsage(t *testing.T) {
+	usageResetsAt := time.Now().Add(3 * time.Hour).Truncate(time.Second)
+
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		usage:            &infra.AgentUsage{UsedPercent: 42, ResetsAt: usageResetsAt},
+	})
+
+	assert.Empty(t, testSetup.agentRunService.GetLatestAgentUsages())
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+
+	require.Eventually(t, func() bool {
+		return len(testSetup.agentRunService.GetLatestAgentUsages()) == 1
+	}, 10*time.Second, 20*time.Millisecond)
+
+	assert.Equal(t, infra.AgentUsage{UsedPercent: 42, ResetsAt: usageResetsAt}, testSetup.agentRunService.GetLatestAgentUsages()[agentSessionModel.ClaudeAgentKindEnum])
+}

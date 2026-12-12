@@ -12,6 +12,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/databases"
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	"github.com/davidh16/coding-agent-bridge/repos"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	"github.com/davidh16/coding-agent-bridge/validator"
@@ -104,6 +105,14 @@ func (fakeAgentRunService *FakeAgentRunService) ContinuePendingAgentRuns(ctx con
 }
 
 func (fakeAgentRunService *FakeAgentRunService) WaitForAgentRuns(ctx context.Context) error {
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) ListAgentRunStatuses(ctx context.Context) ([]agentRunServicePackage.AgentRunStatus, error) {
+	return nil, nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage {
 	return nil
 }
 

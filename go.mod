@@ -3,6 +3,8 @@ module github.com/davidh16/coding-agent-bridge
 go 1.26.0
 
 require (
+	fyne.io/systray v1.12.2
+	github.com/coder/websocket v1.8.16
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/golang-migrate/migrate/v4 v4.20.1
 	github.com/google/uuid v1.6.0
@@ -15,10 +17,10 @@ require (
 )
 
 require (
-	github.com/coder/websocket v1.8.16 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.16 // indirect
 	github.com/go-playground/locales v0.14.2 // indirect
 	github.com/go-playground/universal-translator v0.18.2 // indirect
+	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/labstack/gommon v0.5.0 // indirect

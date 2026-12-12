@@ -17,6 +17,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/databases"
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/coding-agent-bridge/menubar"
 	"github.com/davidh16/coding-agent-bridge/middlewares"
 	"github.com/davidh16/coding-agent-bridge/repos"
 	"github.com/davidh16/coding-agent-bridge/router"
@@ -24,6 +25,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/services/central_service"
 	"github.com/davidh16/coding-agent-bridge/validator"
 
+	"fyne.io/systray"
 	"github.com/joho/godotenv"
 )
 
@@ -33,17 +35,20 @@ const serverShutdownTimeout = 10 * time.Second
 const agentRunsStopTimeout = 30 * time.Second
 
 func main() {
-	appCtx, stopSignalNotification := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signalCtx, stopSignalNotification := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignalNotification()
+
+	// quitBridge starts the same shutdown as a signal. The menu bar uses it.
+	appCtx, quitBridge := context.WithCancel(signalCtx)
+	defer quitBridge()
 
 	var serverWaitGroup sync.WaitGroup
 	serverErrors := make(chan error, 1)
 
-	if os.Getenv("ENVIRONMENT") == "local" {
-		if err := godotenv.Load(); err != nil {
-			fmt.Fprintln(os.Stderr, "failed to load .env:", err)
-			os.Exit(1)
-		}
+	// A value that the shell sets wins over the same value in .env.
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, "failed to load .env:", err)
+		os.Exit(1)
 	}
 
 	appLogger := logger.NewLogger()
@@ -124,60 +129,87 @@ func main() {
 		appLogger.Fatal().Err(err).Msg("failed to continue the stored agent runs")
 	}
 
-	serverWaitGroup.Add(1)
-	go func() {
-		defer serverWaitGroup.Done()
+	// serveBridge runs the server and the relay until the shutdown, and returns true when the shutdown failed.
+	serveBridge := func() bool {
 
-		serverErrors <- echoRouter.Start(serverAddress)
-	}()
-
-	relayCtx, stopWebhookRelay := context.WithCancel(appCtx)
-	defer stopWebhookRelay()
-
-	if webhookRelayClient != nil {
 		serverWaitGroup.Add(1)
 		go func() {
 			defer serverWaitGroup.Done()
 
-			webhookRelayClient.RunWebhookRelay(relayCtx, echoRouter)
+			serverErrors <- echoRouter.Start(serverAddress)
 		}()
-	}
 
-	appLogger.Info().Str("address", serverAddress).Bool("webhook_relay", webhookRelayClient != nil).Msg("bridge started")
+		relayCtx, stopWebhookRelay := context.WithCancel(appCtx)
+		defer stopWebhookRelay()
+
+		if webhookRelayClient != nil {
+			serverWaitGroup.Add(1)
+			go func() {
+				defer serverWaitGroup.Done()
+
+				webhookRelayClient.RunWebhookRelay(relayCtx, echoRouter)
+			}()
+		}
+
+		appLogger.Info().Str("address", serverAddress).Bool("webhook_relay", webhookRelayClient != nil).Msg("bridge started")
+
+		serverFailed := false
+
+		select {
+		case <-appCtx.Done():
+			appLogger.Info().Msg("shutdown signal received")
+		case serverErr := <-serverErrors:
+			if !errors.Is(serverErr, http.ErrServerClosed) {
+				appLogger.Error().Err(serverErr).Msg("server stopped")
+				serverFailed = true
+			}
+		}
+
+		stopWebhookRelay()
+
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serverShutdownTimeout)
+		defer cancelShutdown()
+
+		if err := echoRouter.Shutdown(shutdownCtx); err != nil {
+			appLogger.Error().Err(err).Msg("server shutdown failed")
+			serverFailed = true
+		}
+
+		serverWaitGroup.Wait()
+
+		// The server and the relay take no new webhooks now, so no new comment can arrive after the hand-over.
+		centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
+
+		agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)
+		defer cancelAgentRunsStop()
+
+		if err := centralService.AgentRunService.WaitForAgentRuns(agentRunsStopCtx); err != nil {
+			appLogger.Error().Err(err).Msg("agent runs did not stop")
+			serverFailed = true
+		}
+
+		return serverFailed
+	}
 
 	serverFailed := false
 
-	select {
-	case <-appCtx.Done():
-		appLogger.Info().Msg("shutdown signal received")
-	case serverErr := <-serverErrors:
-		if !errors.Is(serverErr, http.ErrServerClosed) {
-			appLogger.Error().Err(serverErr).Msg("server stopped")
-			serverFailed = true
-		}
-	}
+	if os.Getenv("MENU_BAR") == "true" {
+		bridgeMenu := menubar.NewBridgeMenu(centralService.AgentRunService, webhookRelayClient, appLogger, quitBridge)
+		serverFailedResult := make(chan bool, 1)
 
-	stopWebhookRelay()
+		// macOS runs the menu bar only on the main thread, so systray.Run takes it, and the bridge runs beside it.
+		systray.Run(func() {
+			bridgeMenu.ShowBridgeMenu(appCtx)
 
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serverShutdownTimeout)
-	defer cancelShutdown()
+			go func() {
+				serverFailedResult <- serveBridge()
+				systray.Quit()
+			}()
+		}, nil)
 
-	if err := echoRouter.Shutdown(shutdownCtx); err != nil {
-		appLogger.Error().Err(err).Msg("server shutdown failed")
-		serverFailed = true
-	}
-
-	serverWaitGroup.Wait()
-
-	// The server and the relay take no new webhooks now, so no new comment can arrive after the hand-over.
-	centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
-
-	agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)
-	defer cancelAgentRunsStop()
-
-	if err := centralService.AgentRunService.WaitForAgentRuns(agentRunsStopCtx); err != nil {
-		appLogger.Error().Err(err).Msg("agent runs did not stop")
-		serverFailed = true
+		serverFailed = <-serverFailedResult
+	} else {
+		serverFailed = serveBridge()
 	}
 
 	appLogger.Info().Msg("bridge stopped")

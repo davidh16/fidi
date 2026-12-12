@@ -1,6 +1,10 @@
 package agent_run
 
-import agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+import (
+	"time"
+
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+)
 
 type StartAgentRunInput struct {
 	AgentSessionUuid       string                          `validate:"required"`
@@ -17,4 +21,20 @@ type StopAgentRunsInput struct {
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	LinearAgentSessionUuid string                          `validate:"required"`
 	IssueUuid              string                          `validate:"required"`
+}
+
+type AgentRunStateEnum string
+
+const (
+	WorkingAgentRunStateEnum              AgentRunStateEnum = "working"
+	WaitingForUsageLimitAgentRunStateEnum AgentRunStateEnum = "waiting_for_usage_limit"
+	QueuedAgentRunStateEnum               AgentRunStateEnum = "queued"
+)
+
+// AgentRunStatus is one run that works or waits. ContinuesAt is set only for a run that waits for the usage limit.
+type AgentRunStatus struct {
+	AgentKind       agentSessionModel.AgentKindEnum
+	IssueIdentifier string
+	State           AgentRunStateEnum
+	ContinuesAt     time.Time
 }

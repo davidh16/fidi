@@ -1,11 +1,14 @@
 package agent_run
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
 	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
 	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
@@ -118,6 +122,10 @@ type AgentRunServiceInterface interface {
 	StopAgentRuns(input *StopAgentRunsInput) error
 	ContinuePendingAgentRuns(ctx context.Context) error
 	WaitForAgentRuns(ctx context.Context) error
+	// ListAgentRunStatuses returns the runs that work or wait now, sorted by issue.
+	ListAgentRunStatuses(ctx context.Context) ([]AgentRunStatus, error)
+	// GetLatestAgentUsages returns the last usage that the CLI of each agent reported since the bridge started.
+	GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage
 }
 
 type AgentRunService struct {
@@ -140,9 +148,11 @@ type AgentRunService struct {
 	contextHandoffTokens     int
 	agentRunQueueMutex       sync.Mutex
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
-	queuedAgentRunsByIssueUuid map[string][]*queuedAgentRun
-	activeAgentRunsByIssueUuid map[string]*queuedAgentRun
-	activeIssueQueues          sync.WaitGroup
+	queuedAgentRunsByIssueUuid   map[string][]*queuedAgentRun
+	activeAgentRunsByIssueUuid   map[string]*queuedAgentRun
+	activeIssueQueues            sync.WaitGroup
+	latestAgentUsageMutex        sync.Mutex
+	latestAgentUsagesByAgentKind map[agentSessionModel.AgentKindEnum]infra.AgentUsage
 }
 
 // queuedAgentRun is a run in memory, with the database row that keeps it over a restart.
@@ -152,8 +162,8 @@ type queuedAgentRun struct {
 	// continuesInterruptedRun is set when the bridge stopped during this run before.
 	continuesInterruptedRun bool
 	// notBefore is the time at which the usage limit of the agent resets. Zero means at once.
-	notBefore time.Time
-	// cancelAgentRun and stoppedByPerson are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
+	// notBefore, cancelAgentRun and stoppedByPerson are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
+	notBefore       time.Time
 	cancelAgentRun  context.CancelFunc
 	stoppedByPerson bool
 }
@@ -203,25 +213,26 @@ func NewAgentRunService(
 	}
 
 	return &AgentRunService{
-		runContext:                 runContext,
-		inputValidator:             inputValidator,
-		appLogger:                  appLogger,
-		projectReadRepo:            projectReadRepo,
-		issueReadRepo:              issueReadRepo,
-		issueWriteRepo:             issueWriteRepo,
-		agentSessionReadRepo:       agentSessionReadRepo,
-		agentSessionWriteRepo:      agentSessionWriteRepo,
-		pendingAgentRunReadRepo:    pendingAgentRunReadRepo,
-		pendingAgentRunWriteRepo:   pendingAgentRunWriteRepo,
-		gitClient:                  gitClient,
-		agentCLIClient:             agentCLIClient,
-		linearClientRegistry:       linearClientRegistry,
-		githubAppClientRegistry:    githubAppClientRegistry,
-		worktreesPath:              worktreesPath,
-		agentRunTimeout:            agentRunTimeout,
-		contextHandoffTokens:       contextHandoffTokens,
-		queuedAgentRunsByIssueUuid: map[string][]*queuedAgentRun{},
-		activeAgentRunsByIssueUuid: map[string]*queuedAgentRun{},
+		runContext:                   runContext,
+		inputValidator:               inputValidator,
+		appLogger:                    appLogger,
+		projectReadRepo:              projectReadRepo,
+		issueReadRepo:                issueReadRepo,
+		issueWriteRepo:               issueWriteRepo,
+		agentSessionReadRepo:         agentSessionReadRepo,
+		agentSessionWriteRepo:        agentSessionWriteRepo,
+		pendingAgentRunReadRepo:      pendingAgentRunReadRepo,
+		pendingAgentRunWriteRepo:     pendingAgentRunWriteRepo,
+		gitClient:                    gitClient,
+		agentCLIClient:               agentCLIClient,
+		linearClientRegistry:         linearClientRegistry,
+		githubAppClientRegistry:      githubAppClientRegistry,
+		worktreesPath:                worktreesPath,
+		agentRunTimeout:              agentRunTimeout,
+		contextHandoffTokens:         contextHandoffTokens,
+		queuedAgentRunsByIssueUuid:   map[string][]*queuedAgentRun{},
+		activeAgentRunsByIssueUuid:   map[string]*queuedAgentRun{},
+		latestAgentUsagesByAgentKind: map[agentSessionModel.AgentKindEnum]infra.AgentUsage{},
 	}, nil
 }
 
@@ -486,10 +497,11 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	agentRunService.agentRunQueueMutex.Lock()
 	agentRun.cancelAgentRun = cancelAgentRun
 	agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid] = agentRun
+	agentRunNotBefore := agentRun.notBefore
 	agentRunService.agentRunQueueMutex.Unlock()
 
-	if time.Now().Before(agentRun.notBefore) {
-		usageLimitResetTimer := time.NewTimer(time.Until(agentRun.notBefore))
+	if time.Now().Before(agentRunNotBefore) {
+		usageLimitResetTimer := time.NewTimer(time.Until(agentRunNotBefore))
 
 		select {
 		case <-usageLimitResetTimer.C:
@@ -613,6 +625,10 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 
 	agentRunService.postAgentActivityOrLogFailure(input, finalActivityContent)
 
+	if agentRunResult.Usage != nil {
+		agentRunService.storeLatestAgentUsage(input.AgentKind, *agentRunResult.Usage)
+	}
+
 	if agentRunResult.Usage != nil && agentRunResult.Usage.UsedPercent >= usageHandoffPercent {
 		agentRunService.writeUsageHandoff(input, agentRunResult.Usage)
 	}
@@ -622,6 +638,81 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	}
 
 	return false
+}
+
+func (agentRunService *AgentRunService) ListAgentRunStatuses(ctx context.Context) ([]AgentRunStatus, error) {
+	type agentRunSnapshot struct {
+		agentRunStatus AgentRunStatus
+		issueUuid      string
+	}
+
+	agentRunSnapshots := []agentRunSnapshot{}
+
+	agentRunService.agentRunQueueMutex.Lock()
+
+	for issueUuid, activeAgentRun := range agentRunService.activeAgentRunsByIssueUuid {
+		activeAgentRunStatus := AgentRunStatus{
+			AgentKind: activeAgentRun.input.AgentKind,
+			State:     WorkingAgentRunStateEnum,
+		}
+
+		if time.Now().Before(activeAgentRun.notBefore) {
+			activeAgentRunStatus.State = WaitingForUsageLimitAgentRunStateEnum
+			activeAgentRunStatus.ContinuesAt = activeAgentRun.notBefore
+		}
+
+		agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{agentRunStatus: activeAgentRunStatus, issueUuid: issueUuid})
+	}
+
+	for issueUuid, queuedAgentRuns := range agentRunService.queuedAgentRunsByIssueUuid {
+		for _, queuedAgentRun := range queuedAgentRuns {
+			agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{
+				agentRunStatus: AgentRunStatus{
+					AgentKind: queuedAgentRun.input.AgentKind,
+					State:     QueuedAgentRunStateEnum,
+				},
+				issueUuid: issueUuid,
+			})
+		}
+	}
+
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	agentRunStatuses := make([]AgentRunStatus, 0, len(agentRunSnapshots))
+
+	for _, agentRunSnapshot := range agentRunSnapshots {
+		issue, err := agentRunService.issueReadRepo.GetIssueByUuid(ctx, agentRunSnapshot.issueUuid)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, err)
+		}
+
+		agentRunSnapshot.agentRunStatus.IssueIdentifier = issue.Identifier
+		agentRunStatuses = append(agentRunStatuses, agentRunSnapshot.agentRunStatus)
+	}
+
+	// The working run of an issue comes before its queued runs.
+	slices.SortStableFunc(agentRunStatuses, func(firstAgentRunStatus AgentRunStatus, secondAgentRunStatus AgentRunStatus) int {
+		return cmp.Or(
+			cmp.Compare(firstAgentRunStatus.IssueIdentifier, secondAgentRunStatus.IssueIdentifier),
+			cmp.Compare(agentRunStateOrder(firstAgentRunStatus.State), agentRunStateOrder(secondAgentRunStatus.State)),
+		)
+	})
+
+	return agentRunStatuses, nil
+}
+
+func (agentRunService *AgentRunService) GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage {
+	agentRunService.latestAgentUsageMutex.Lock()
+	defer agentRunService.latestAgentUsageMutex.Unlock()
+
+	return maps.Clone(agentRunService.latestAgentUsagesByAgentKind)
+}
+
+func (agentRunService *AgentRunService) storeLatestAgentUsage(agentKind agentSessionModel.AgentKindEnum, agentUsage infra.AgentUsage) {
+	agentRunService.latestAgentUsageMutex.Lock()
+	defer agentRunService.latestAgentUsageMutex.Unlock()
+
+	agentRunService.latestAgentUsagesByAgentKind[agentKind] = agentUsage
 }
 
 // endActiveAgentRun removes the run from the active runs. It returns true when the person stopped the run.
@@ -654,7 +745,15 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 		usageLimitResetsAt = time.Now().Add(usageLimitRetryWait)
 	}
 
+	agentRunService.agentRunQueueMutex.Lock()
 	agentRun.notBefore = usageLimitResetsAt.Add(usageLimitResetMargin)
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	agentRunService.storeLatestAgentUsage(agentRun.input.AgentKind, infra.AgentUsage{
+		UsedPercent: 100,
+		ResetsAt:    usageLimitResetsAt,
+	})
+
 	agentRun.continuesInterruptedRun = false
 
 	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
@@ -1008,4 +1107,12 @@ func (agentRunService *AgentRunService) postAgentActivityOrLogFailure(input *Sta
 			Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
 			Msg("failed to post the agent activity to Linear")
 	}
+}
+
+func agentRunStateOrder(agentRunState AgentRunStateEnum) int {
+	if agentRunState == QueuedAgentRunStateEnum {
+		return 1
+	}
+
+	return 0
 }
