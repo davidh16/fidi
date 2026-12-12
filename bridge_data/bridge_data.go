@@ -18,7 +18,7 @@ import (
 )
 
 // The folder in ~/Library/Application Support that holds the data and the settings of the bridge.
-const bridgeDataFolderName = "coding-agent-bridge"
+const bridgeDataFolderName = "fidi"
 
 const bridgeSettingsFileName = "settings.env"
 
@@ -29,14 +29,14 @@ const appBundleExecutableFolder = ".app/Contents/MacOS/"
 const loginShellTimeout = 10 * time.Second
 
 // The text around the PATH in the output of the login shell.
-const loginShellPathMarker = "<<coding-agent-bridge-path>>"
+const loginShellPathMarker = "<<fidi-path>>"
 
 const (
 	defaultServerBindAddress = "127.0.0.1"
 	defaultServerBindPort    = "8080"
 )
 
-// BridgeDataFolderPath returns ~/Library/Application Support/coding-agent-bridge. It does not create the folder.
+// BridgeDataFolderPath returns ~/Library/Application Support/fidi. It does not create the folder.
 func BridgeDataFolderPath() (string, error) {
 	userConfigPath, err := os.UserConfigDir()
 	if err != nil {
@@ -111,7 +111,7 @@ func SaveBridgeSettings(settingValuesByName map[string]string) error {
 	return nil
 }
 
-// BridgeLogFilePath returns ~/Library/Logs/coding-agent-bridge.log, where the app writes its logs.
+// BridgeLogFilePath returns ~/Library/Logs/fidi.log, where the app writes its logs.
 func BridgeLogFilePath() (string, error) {
 	homeFolderPath, err := os.UserHomeDir()
 	if err != nil {

@@ -2,20 +2,20 @@ package central_service
 
 import (
 	"context"
-	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
-	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	"os"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	"github.com/davidh16/coding-agent-bridge/repos"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
-	githubWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/github_webhook"
-	linearWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_webhook"
-	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
-	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	"github.com/davidh16/fidi/repos"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
+	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
+	projectServicePackage "github.com/davidh16/fidi/services/project"
+	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
+	"github.com/davidh16/fidi/validator"
 )
 
 // The bridge waits this long after the last comment on a pull request, so all comments of a review reach the agent together.

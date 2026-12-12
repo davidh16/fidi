@@ -8,17 +8,17 @@ import (
 	"os"
 	"slices"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	webhookRelayModel "github.com/davidh16/coding-agent-bridge/models/webhook_relay"
-	"github.com/davidh16/coding-agent-bridge/relay"
-	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
-	webhookRelayRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_relay"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
+	"github.com/davidh16/fidi/relay"
+	projectRepo "github.com/davidh16/fidi/repos/project"
+	webhookRelayRepo "github.com/davidh16/fidi/repos/webhook_relay"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/google/uuid"
 )
@@ -31,7 +31,7 @@ const cloudflareAPITokenSettingName = "CLOUDFLARE_API_TOKEN"
 // CloudflareAPITokenPageURL opens the Cloudflare page that creates an API token, with the permissions of the relay filled in.
 const CloudflareAPITokenPageURL = "https://dash.cloudflare.com/profile/api-tokens" +
 	"?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%5D" +
-	"&accountId=*&zoneId=all&name=coding-agent-bridge"
+	"&accountId=*&zoneId=all&name=fidi"
 
 // The settings that relay/wrangler.toml holds for local development.
 const (

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/fidi/logger"
 )
 
 const webhookRelayConnectPath = "/relay/connect"

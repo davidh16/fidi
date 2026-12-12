@@ -1,12 +1,12 @@
 package central_controller
 
 import (
-	githubAppSetupControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/github_app_setup"
-	githubWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/github_webhook"
-	linearWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/linear_webhook"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	"github.com/davidh16/coding-agent-bridge/services/central_service"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	githubAppSetupControllerPackage "github.com/davidh16/fidi/controllers/github_app_setup"
+	githubWebhookControllerPackage "github.com/davidh16/fidi/controllers/github_webhook"
+	linearWebhookControllerPackage "github.com/davidh16/fidi/controllers/linear_webhook"
+	"github.com/davidh16/fidi/logger"
+	"github.com/davidh16/fidi/services/central_service"
+	"github.com/davidh16/fidi/validator"
 )
 
 type CentralController struct {

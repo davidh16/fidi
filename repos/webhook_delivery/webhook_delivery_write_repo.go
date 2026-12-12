@@ -3,7 +3,7 @@ package webhook_delivery
 import (
 	"context"
 
-	webhookDeliveryModel "github.com/davidh16/coding-agent-bridge/models/webhook_delivery"
+	webhookDeliveryModel "github.com/davidh16/fidi/models/webhook_delivery"
 
 	"gorm.io/gorm"
 )

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 
 	"github.com/labstack/echo/v4"
 )

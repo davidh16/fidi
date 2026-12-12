@@ -1,4 +1,4 @@
-module github.com/davidh16/coding-agent-bridge
+module github.com/davidh16/fidi
 
 go 1.26.0
 

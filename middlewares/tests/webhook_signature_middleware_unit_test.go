@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/middlewares"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
+	"github.com/davidh16/fidi/controllers/controller_errors"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/middlewares"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/assert"

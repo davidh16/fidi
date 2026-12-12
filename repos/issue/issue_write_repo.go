@@ -3,8 +3,8 @@ package issue
 import (
 	"context"
 
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	issueModel "github.com/davidh16/fidi/models/issue"
 
 	"gorm.io/gorm"
 )

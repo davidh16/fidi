@@ -3,10 +3,10 @@ package github_webhook
 import (
 	"net/http"
 
-	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	githubWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/github_webhook"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/controllers/controller_errors"
+	"github.com/davidh16/fidi/logger"
+	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/labstack/echo/v4"
 )

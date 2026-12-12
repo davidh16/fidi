@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"maps"
 
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
 // GithubAppClientRegistry holds the GitHub App client of each agent.

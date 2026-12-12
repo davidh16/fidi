@@ -3,7 +3,7 @@ package pull_request
 import (
 	"context"
 
-	pullRequestModel "github.com/davidh16/coding-agent-bridge/models/pull_request"
+	pullRequestModel "github.com/davidh16/fidi/models/pull_request"
 
 	"gorm.io/gorm"
 )

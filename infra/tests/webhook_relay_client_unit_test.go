@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"

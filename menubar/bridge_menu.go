@@ -7,13 +7,13 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
-	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
-	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
-	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
-	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
+	projectServicePackage "github.com/davidh16/fidi/services/project"
+	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
 const bridgeMenuRefreshInterval = 5 * time.Second
@@ -75,9 +75,9 @@ func NewBridgeMenu(
 // ShowBridgeMenu builds the menu, and updates it until menuCtx ends. Call it from the onReady function of systray.Run.
 func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 	systray.SetTitle(bridgeMenuBarSymbol)
-	systray.SetTooltip("Coding agent bridge")
+	systray.SetTooltip("Fidi")
 
-	bridgeStatusItem := systray.AddMenuItem("Bridge: running", "")
+	bridgeStatusItem := systray.AddMenuItem("Fidi: running", "")
 	bridgeStatusItem.Disable()
 
 	webhookRelayItem := systray.AddMenuItem("", "")
@@ -114,7 +114,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 	systray.AddSeparator()
 
 	showOpenAtLoginState := bridgeMenu.addOpenAtLoginItem(menuCtx)
-	quitItem := systray.AddMenuItem("Quit bridge", "Stop the bridge. Unfinished runs continue at the next start.")
+	quitItem := systray.AddMenuItem("Quit Fidi", "Stop Fidi. Unfinished runs continue at the next start.")
 
 	go func() {
 		refreshTicker := time.NewTicker(bridgeMenuRefreshInterval)
@@ -151,10 +151,10 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 
 			select {
 			case <-menuCtx.Done():
-				bridgeStatusItem.SetTitle("Bridge: stopping…")
+				bridgeStatusItem.SetTitle("Fidi: stopping…")
 				return
 			case <-quitItem.ClickedCh:
-				bridgeStatusItem.SetTitle("Bridge: stopping…")
+				bridgeStatusItem.SetTitle("Fidi: stopping…")
 				quitItem.Disable()
 				bridgeMenu.quitBridge()
 				return

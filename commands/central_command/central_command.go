@@ -5,15 +5,15 @@ import (
 	"errors"
 	"io"
 
-	projectCommandPackage "github.com/davidh16/coding-agent-bridge/commands/project"
-	webhookRelayCommandPackage "github.com/davidh16/coding-agent-bridge/commands/webhook_relay"
-	"github.com/davidh16/coding-agent-bridge/services/central_service"
+	projectCommandPackage "github.com/davidh16/fidi/commands/project"
+	webhookRelayCommandPackage "github.com/davidh16/fidi/commands/webhook_relay"
+	"github.com/davidh16/fidi/services/central_service"
 )
 
 const centralCommandUsage = `usage:
-  coding-agent-bridge                  start the server
-  coding-agent-bridge project <...>    add, list or remove projects
-  coding-agent-bridge relay setup      put the webhook relay on Cloudflare`
+  fidi                  start the server
+  fidi project <...>    add, list or remove projects
+  fidi relay setup      put the webhook relay on Cloudflare`
 
 type CentralCommand struct {
 	ProjectCommand      *projectCommandPackage.ProjectCommand

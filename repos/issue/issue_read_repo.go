@@ -3,7 +3,7 @@ package issue
 import (
 	"context"
 
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
+	issueModel "github.com/davidh16/fidi/models/issue"
 
 	"gorm.io/gorm"
 )

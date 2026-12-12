@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
-	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	issueModel "github.com/davidh16/fidi/models/issue"
+	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
+	projectModel "github.com/davidh16/fidi/models/project"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -550,7 +550,7 @@ func TestStartAgentRun_Success_WhenShutdownKeepsInterruptedAndQueuedRuns(t *test
 	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
 
 	postedActivities := testSetup.fakeLinearClient.PostedActivities()
-	assert.Equal(t, "The bridge stopped. I will continue the work when it starts again.", postedActivities[len(postedActivities)-1].ActivityContent.Body)
+	assert.Equal(t, "Fidi stopped. I will continue the work when it starts again.", postedActivities[len(postedActivities)-1].ActivityContent.Body)
 }
 
 func TestStartAgentRun_Success_WhenRunArrivesAfterShutdown(t *testing.T) {
@@ -583,7 +583,7 @@ func TestContinuePendingAgentRuns_Success_WhenBridgeStartsAgain(t *testing.T) {
 
 	continuedRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
 	assert.Equal(t, "cli-session-1", continuedRunRequest.ResumeCliSessionId)
-	assert.Contains(t, continuedRunRequest.Prompt, "The bridge stopped while you worked")
+	assert.Contains(t, continuedRunRequest.Prompt, "Fidi stopped while you worked")
 
 	queuedRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
 	assert.Equal(t, "Also add a test.", queuedRunRequest.Prompt)

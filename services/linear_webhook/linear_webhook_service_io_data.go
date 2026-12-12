@@ -1,6 +1,6 @@
 package linear_webhook
 
-import agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+import agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 
 type RegisterAgentSessionInput struct {
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`

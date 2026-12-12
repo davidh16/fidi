@@ -1,6 +1,6 @@
 package linear_webhook
 
-import agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+import agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 
 // LinearWebhookRequest keeps Linear's own camelCase JSON keys.
 type LinearWebhookRequest struct {

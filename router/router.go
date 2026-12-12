@@ -1,9 +1,9 @@
 package router
 
 import (
-	"github.com/davidh16/coding-agent-bridge/controllers/central_controller"
-	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
-	"github.com/davidh16/coding-agent-bridge/middlewares"
+	"github.com/davidh16/fidi/controllers/central_controller"
+	"github.com/davidh16/fidi/controllers/controller_errors"
+	"github.com/davidh16/fidi/middlewares"
 
 	"github.com/labstack/echo/v4"
 )

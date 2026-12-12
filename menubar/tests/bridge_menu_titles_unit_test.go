@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/menubar"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/menubar"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 
 	"github.com/stretchr/testify/assert"
 )

@@ -11,13 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 )
 
 // GitHub accepts the one-time code of the manifest flow for one hour.
@@ -28,7 +28,7 @@ const githubAppSetupPagePath = "/setup/github-app/"
 // GithubAppSetupCallbackPath is where GitHub sends the browser back after the person creates the app.
 const GithubAppSetupCallbackPath = "/setup/github-app/callback"
 
-const bridgeHomepageURL = "https://github.com/davidh16/coding-agent-bridge"
+const bridgeHomepageURL = "https://github.com/davidh16/fidi"
 
 // The permissions that the installation tokens of the bridge ask for. Metadata read is part of every app.
 var githubAppPermissions = map[string]string{
@@ -177,7 +177,7 @@ func (githubAppSetupService *GithubAppSetupService) GetGithubAppManifestForm(ctx
 	manifestJSON, err := json.Marshal(&infra.GithubAppManifest{
 		Name:               fmt.Sprintf("%s agent %s", pendingSetup.agentKind, appNameSuffix),
 		URL:                bridgeHomepageURL,
-		Description:        fmt.Sprintf("Pushes branches and opens pull requests for the %s agent of a coding agent bridge.", pendingSetup.agentKind),
+		Description:        fmt.Sprintf("Pushes branches and opens pull requests for the %s agent of Fidi.", pendingSetup.agentKind),
 		RedirectURL:        "http://127.0.0.1:" + bridge_data.LocalServerPort() + GithubAppSetupCallbackPath,
 		Public:             false,
 		DefaultPermissions: githubAppPermissions,

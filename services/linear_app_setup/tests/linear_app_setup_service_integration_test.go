@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	"github.com/davidh16/coding-agent-bridge/services"
-	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	"github.com/davidh16/fidi/services"
+	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
@@ -53,7 +53,7 @@ func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCreden
 		fakeChecker,
 	)
 
-	return linearAppSetupService, filepath.Join(testHomePath, "Library/Application Support/coding-agent-bridge/settings.env")
+	return linearAppSetupService, filepath.Join(testHomePath, "Library/Application Support/fidi/settings.env")
 }
 
 func newClaudeLinearAppInput() *linearAppSetupServicePackage.SaveLinearAppInput {

@@ -10,12 +10,12 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
-	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/infra"
+	projectModel "github.com/davidh16/fidi/models/project"
+	projectRepo "github.com/davidh16/fidi/repos/project"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"

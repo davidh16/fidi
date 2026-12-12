@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

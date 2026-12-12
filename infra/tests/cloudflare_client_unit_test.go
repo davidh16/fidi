@@ -11,7 +11,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
+	"github.com/davidh16/fidi/infra"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

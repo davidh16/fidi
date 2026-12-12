@@ -201,7 +201,7 @@
 ## ADR-023: A command line manages the projects
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-051 renames the command to `fidi`.
 - Scope: `commands/`, `main.go`.
 - Decision: `coding-agent-bridge project add|list|remove` manages the projects. The commands are a second transport layer beside the controllers, and they call the same services. With no arguments, the binary starts the server.
 - Why: The user must set up projects before the menu bar UI exists. The webhook server is reachable from the internet, so it has no admin routes.
@@ -388,7 +388,7 @@
 ## ADR-041: The bridge sets up the relay Worker on Cloudflare by itself
 
 - Date: 2026-12-12
-- Status: accepted. ADR-048 replaces the wrangler login.
+- Status: accepted. ADR-048 replaces the wrangler login. ADR-051 renames the command to `fidi`.
 - Scope: `services/webhook_relay/`, `commands/webhook_relay/`, `commands/project/`, `infra/cloudflare_client.go`, `infra/wrangler_client.go`, `infra/github_app_client.go`, `relay/relay_worker_script.go`, the table `webhook_relays`, `main.go`.
 - Decision: The command `coding-agent-bridge relay setup` deploys the relay Worker of ADR-039. It needs no clicks in the Cloudflare dashboard.
 - Decision: The bridge logs in to Cloudflare through the Cloudflare CLI (wrangler 4), which it runs with npx. The login asks only for these scopes: `account:read`, `user:read`, `workers:write`, `workers_scripts:write`.
@@ -473,7 +473,7 @@
 ## ADR-045: The bridge installs as a menu bar app that starts at login
 
 - Date: 2026-12-12
-- Status: accepted. ADR-049 replaces the LaunchAgent.
+- Status: accepted. ADR-049 replaces the LaunchAgent. ADR-051 replaces the names of the app, the log and the data folder.
 - Scope: `scripts/install_app.sh`, `scripts/uninstall_app.sh`, `Makefile`, `main.go`.
 - Decision: `make install-app` builds `~/Applications/Coding Agent Bridge.app` and signs it ad hoc. The app has no Dock icon.
 - Decision: The install writes a LaunchAgent. It starts the app at login with `MENU_BAR=true`, and writes the logs to `~/Library/Logs/coding-agent-bridge.log`.
@@ -492,7 +492,7 @@
 ## ADR-046: The paths and the server address have defaults
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-051 replaces the name of the data folder.
 - Scope: `bridge_data/`, `databases/`, `infra/central_infra.go`, `services/agent_run/`, `main.go`, `.env.example`.
 - Decision: The data folder of the bridge is `~/Library/Application Support/coding-agent-bridge`. The package `bridge_data` gives its path.
 - Decision: An empty path setting means a default in the data folder. `DATABASE_PATH` means `bridge.db`, and `WORKTREES_PATH` means `worktrees`.
@@ -554,7 +554,7 @@
 ## ADR-049: The app opens like other Mac apps, and the person chooses "Open at Login"
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-051 replaces the name of the log.
 - Scope: `main.go`, `bridge_data/bridge_data.go`, `infra/mac_login_item_client.go`, `menubar/login_item_menu.go`, `menubar/setup_menu.go`, `scripts/install_app.sh`, `scripts/uninstall_app.sh`.
 - Decision: The install does not write a LaunchAgent. It removes the LaunchAgent of earlier versions, and opens the app.
 - Decision: The person opens the app from Finder, Spotlight or Launchpad. When the bridge runs from an app, it always shows the menu, and writes its logs to `~/Library/Logs/coding-agent-bridge.log`.
@@ -588,3 +588,21 @@
 - Why: A value in `.env` wins over `settings.env`, so the bridge would not use a second app. A placeholder in `.env` would block the setup in the same way.
 - Effect: Only a workspace admin can install the app with the token request.
 - Effect: The bridge cannot check the webhook signing secret. A wrong secret shows as refused webhooks in the log.
+
+## ADR-051: The app has the name Fidi
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: the whole repo.
+- Decision: The app has the name Fidi. Fidi is short for Fidipid, the Croatian name of Pheidippides. He ran from Marathon to Athens with a message.
+- Decision: The Go module is `github.com/davidh16/fidi`. The command is `fidi`. The app is `~/Applications/Fidi.app`, with the bundle ID `com.github.davidh16.fidi`.
+- Decision: The data folder is `~/Library/Application Support/fidi`. The log is `~/Library/Logs/fidi.log`.
+- Decision: The menu, the dialogs, the messages in Linear and the description of new GitHub Apps say "Fidi".
+- Decision: The install removes `Coding Agent Bridge.app`. It moves the old data folder and the old log to the new paths. A symbolic link at the old data path points to the new folder.
+- Decision: The relay Worker keeps the name `coding-agent-bridge-relay`.
+- Decision: The code keeps the word "bridge" in its names, for example `bridge_data` and `bridgeMenu`. The word tells what the program does.
+- Why: A short name is easy to remember and to type.
+- Why: The database and git store full paths into the data folder, for example the paths of the worktrees. The link keeps these paths working.
+- Why: The Linear webhook URL of an app made on the Linear page cannot change. A new Worker name gives a new URL.
+- Effect: macOS ties "Open at Login" to the bundle ID. After the rename, the person chooses "Open at Login" again.
+- Effect: The GitHub repository must have the name `davidh16/fidi`, so that `go install` finds the module.

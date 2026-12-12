@@ -7,7 +7,7 @@ run:
 	go run .
 
 build:
-	go build -o bin/coding-agent-bridge .
+	go build -o bin/fidi .
 
 install-app:
 	./scripts/install_app.sh

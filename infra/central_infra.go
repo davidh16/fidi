@@ -3,8 +3,8 @@ package infra
 import (
 	"os"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	"github.com/davidh16/fidi/bridge_data"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
 type CentralInfra struct {

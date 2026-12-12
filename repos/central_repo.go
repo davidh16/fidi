@@ -1,13 +1,13 @@
 package repos
 
 import (
-	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
-	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
-	pendingAgentRunRepo "github.com/davidh16/coding-agent-bridge/repos/pending_agent_run"
-	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
-	pullRequestRepo "github.com/davidh16/coding-agent-bridge/repos/pull_request"
-	webhookDeliveryRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_delivery"
-	webhookRelayRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_relay"
+	agentSessionRepo "github.com/davidh16/fidi/repos/agent_session"
+	issueRepo "github.com/davidh16/fidi/repos/issue"
+	pendingAgentRunRepo "github.com/davidh16/fidi/repos/pending_agent_run"
+	projectRepo "github.com/davidh16/fidi/repos/project"
+	pullRequestRepo "github.com/davidh16/fidi/repos/pull_request"
+	webhookDeliveryRepo "github.com/davidh16/fidi/repos/webhook_delivery"
+	webhookRelayRepo "github.com/davidh16/fidi/repos/webhook_relay"
 
 	"gorm.io/gorm"
 )

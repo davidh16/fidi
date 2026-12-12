@@ -6,13 +6,13 @@ import (
 	"os"
 	"strings"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 )
 
 // LinearNewAppPageURL is the Linear page that creates an OAuth app. Linear has no API that creates an app.

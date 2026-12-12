@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	"github.com/davidh16/coding-agent-bridge/migrations"
+	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/migrations"
 
 	"github.com/golang-migrate/migrate/v4"
 	migrateSqlite "github.com/golang-migrate/migrate/v4/database/sqlite3"

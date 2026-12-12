@@ -3,7 +3,7 @@ package webhook_relay
 import (
 	"context"
 
-	webhookRelayModel "github.com/davidh16/coding-agent-bridge/models/webhook_relay"
+	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
 
 	"gorm.io/gorm"
 )

@@ -5,10 +5,10 @@ import (
 	"html/template"
 	"net/http"
 
-	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/controllers/controller_errors"
+	"github.com/davidh16/fidi/logger"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/labstack/echo/v4"
 )

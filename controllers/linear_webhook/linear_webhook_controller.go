@@ -3,10 +3,10 @@ package linear_webhook
 import (
 	"net/http"
 
-	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	linearWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_webhook"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/controllers/controller_errors"
+	"github.com/davidh16/fidi/logger"
+	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/labstack/echo/v4"
 )

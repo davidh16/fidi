@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
+	"github.com/davidh16/fidi/bridge_data"
 
 	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
@@ -20,7 +20,7 @@ func TestPathSetting_Success_WhenSettingIsEmpty(t *testing.T) {
 	databasePath, err := bridge_data.PathSetting("DATABASE_PATH", "bridge.db")
 	require.NoError(t, err)
 
-	assert.Equal(t, filepath.Join("/Users/tester/Library/Application Support/coding-agent-bridge", "bridge.db"), databasePath)
+	assert.Equal(t, filepath.Join("/Users/tester/Library/Application Support/fidi", "bridge.db"), databasePath)
 }
 
 func TestPathSetting_Success_WhenSettingIsSet(t *testing.T) {

@@ -3,7 +3,7 @@ package agent_session
 import (
 	"context"
 
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 
 	"gorm.io/gorm"
 )

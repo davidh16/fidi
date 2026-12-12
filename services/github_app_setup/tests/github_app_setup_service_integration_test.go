@@ -13,11 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	"github.com/davidh16/coding-agent-bridge/services"
-	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	"github.com/davidh16/fidi/services"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
@@ -55,7 +55,7 @@ func newGithubAppSetupTestService(t *testing.T, fakeClient *fakeGithubAppManifes
 		fakeClient,
 	)
 
-	return githubAppSetupService, filepath.Join(testHomePath, "Library/Application Support/coding-agent-bridge")
+	return githubAppSetupService, filepath.Join(testHomePath, "Library/Application Support/fidi")
 }
 
 func setupStateOfPageURL(t *testing.T, setupPageURL string) string {

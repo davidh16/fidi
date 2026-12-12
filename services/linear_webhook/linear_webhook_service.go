@@ -7,20 +7,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
-	webhookDeliveryModel "github.com/davidh16/coding-agent-bridge/models/webhook_delivery"
-	"github.com/davidh16/coding-agent-bridge/repos"
-	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
-	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
-	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
-	webhookDeliveryRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_delivery"
-	"github.com/davidh16/coding-agent-bridge/services"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	issueModel "github.com/davidh16/fidi/models/issue"
+	webhookDeliveryModel "github.com/davidh16/fidi/models/webhook_delivery"
+	"github.com/davidh16/fidi/repos"
+	agentSessionRepo "github.com/davidh16/fidi/repos/agent_session"
+	issueRepo "github.com/davidh16/fidi/repos/issue"
+	projectRepo "github.com/davidh16/fidi/repos/project"
+	webhookDeliveryRepo "github.com/davidh16/fidi/repos/webhook_delivery"
+	"github.com/davidh16/fidi/services"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -28,9 +28,9 @@ import (
 
 const (
 	agentSessionStartedMessage      = "I received the issue, and I will start to work on it."
-	issueWithoutProjectMessage      = "This issue is in no Linear project, so the bridge cannot work on it. Add the issue to a project that is set up in the bridge."
-	projectNotSetUpMessage          = "The project of this issue is not set up in the bridge. Add it with `coding-agent-bridge project add`."
-	agentSessionWithoutIssueMessage = "This agent session has no issue, so the bridge cannot work on it. Delegate an issue to the agent."
+	issueWithoutProjectMessage      = "This issue is in no Linear project, so Fidi cannot work on it. Add the issue to a project that is set up in the bridge."
+	projectNotSetUpMessage          = "The project of this issue is not set up in Fidi. Add it with `fidi project add`."
+	agentSessionWithoutIssueMessage = "This agent session has no issue, so Fidi cannot work on it. Delegate an issue to the agent."
 )
 
 // The verb takes the message that the person wrote in the Linear agent session.

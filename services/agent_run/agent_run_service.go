@@ -14,18 +14,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
-	agentSessionRepo "github.com/davidh16/coding-agent-bridge/repos/agent_session"
-	issueRepo "github.com/davidh16/coding-agent-bridge/repos/issue"
-	pendingAgentRunRepo "github.com/davidh16/coding-agent-bridge/repos/pending_agent_run"
-	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
-	"github.com/davidh16/coding-agent-bridge/services"
-	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
-	"github.com/davidh16/coding-agent-bridge/validator"
+	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
+	agentSessionRepo "github.com/davidh16/fidi/repos/agent_session"
+	issueRepo "github.com/davidh16/fidi/repos/issue"
+	pendingAgentRunRepo "github.com/davidh16/fidi/repos/pending_agent_run"
+	projectRepo "github.com/davidh16/fidi/repos/project"
+	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
+	"github.com/davidh16/fidi/validator"
 
 	"github.com/google/uuid"
 )
@@ -57,9 +57,9 @@ const pendingAgentRunStoreTimeout = 5 * time.Second
 
 const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
 
-const agentRunInterruptedMessage = "The bridge stopped. I will continue the work when it starts again."
+const agentRunInterruptedMessage = "Fidi stopped. I will continue the work when it starts again."
 
-const agentRunContinuedMessage = "The bridge started again. I continue the work."
+const agentRunContinuedMessage = "Fidi started again. I continue the work."
 
 const agentRunStoppedMessage = "I stopped the work, as you asked. Write a new message to continue."
 
@@ -107,7 +107,7 @@ Do not change any file. Your final message is the handoff document, and nothing 
 const usageLimitContinuePrompt = "Your last run stopped at the usage limit of your subscription, and the limit has reset now. Check the state of the worktree, and then continue the work from the last message of the person."
 
 // The agent receives this prompt in its CLI session when the bridge stopped during the run.
-const interruptedAgentRunPrompt = "The bridge stopped while you worked, and it stopped your last command. Check the state of the worktree, and then continue the work."
+const interruptedAgentRunPrompt = "Fidi stopped while you worked, and it stopped your last command. Check the state of the worktree, and then continue the work."
 
 // The verbs take the issue identifier, the branch name and the login of the GitHub App bot.
 const bridgeInstructionsFormat = `You work on Linear issue %[1]s, and no person watches you while you work.

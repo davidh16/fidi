@@ -6,12 +6,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
-	linearWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_webhook"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	issueModel "github.com/davidh16/fidi/models/issue"
+	projectModel "github.com/davidh16/fidi/models/project"
+	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

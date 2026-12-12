@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/logger"
 )
 
 // The bridge renews the token of a run this long before the token expires.
@@ -55,7 +55,7 @@ func newAgentGithubLogin(ctx context.Context, githubAppClient infra.GithubAppCli
 		return nil, err
 	}
 
-	configFolderPath, err := os.MkdirTemp("", "coding-agent-bridge-github-")
+	configFolderPath, err := os.MkdirTemp("", "fidi-github-")
 	if err != nil {
 		return nil, fmt.Errorf("create the GitHub login folder: %w", err)
 	}

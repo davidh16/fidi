@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	issueModel "github.com/davidh16/coding-agent-bridge/models/issue"
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
-	githubWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/github_webhook"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	issueModel "github.com/davidh16/fidi/models/issue"
+	projectModel "github.com/davidh16/fidi/models/project"
+	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -155,7 +155,7 @@ func commentInput(deliveryUuid string, senderLogin string, commentBody string) *
 		PullRequestNumber:  7,
 		SenderLogin:        senderLogin,
 		CommentBody:        commentBody,
-		CommentUrl:         "https://github.com/davidh16/coding-agent-bridge/pull/7#issuecomment-1",
+		CommentUrl:         "https://github.com/davidh16/fidi/pull/7#issuecomment-1",
 	}
 }
 

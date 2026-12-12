@@ -8,10 +8,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	"github.com/davidh16/coding-agent-bridge/services"
-	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
-	"github.com/davidh16/coding-agent-bridge/tests/infrastructure"
+	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/services"
+	projectServicePackage "github.com/davidh16/fidi/services/project"
+	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

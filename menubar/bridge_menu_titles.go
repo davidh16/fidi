@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
+	"github.com/davidh16/fidi/infra"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 )
 
 // The menu bar shows this symbol, and the number of active runs after it.

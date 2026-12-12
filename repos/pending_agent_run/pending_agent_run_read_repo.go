@@ -3,7 +3,7 @@ package pending_agent_run
 import (
 	"context"
 
-	pendingAgentRunModel "github.com/davidh16/coding-agent-bridge/models/pending_agent_run"
+	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
 
 	"gorm.io/gorm"
 )

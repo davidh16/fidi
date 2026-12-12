@@ -8,10 +8,10 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/davidh16/coding-agent-bridge/infra"
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
-	"github.com/davidh16/coding-agent-bridge/services"
-	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
+	"github.com/davidh16/fidi/infra"
+	projectModel "github.com/davidh16/fidi/models/project"
+	"github.com/davidh16/fidi/services"
+	projectServicePackage "github.com/davidh16/fidi/services/project"
 )
 
 // The Projects submenu shows at most this many projects.
@@ -149,7 +149,7 @@ func (bridgeMenu *BridgeMenu) refreshProjectMenu(menuCtx context.Context) {
 
 // addProjectFromDialogs asks for the repository folder and the Linear project, and adds the project like "project add".
 func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
-	localRepositoryPath, err := bridgeMenu.macDialogClient.ChooseFolder(menuCtx, "Choose the folder of the repository clone. The bridge reads the GitHub repository from its origin remote.")
+	localRepositoryPath, err := bridgeMenu.macDialogClient.ChooseFolder(menuCtx, "Choose the folder of the repository clone. Fidi reads the GitHub repository from its origin remote.")
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The project was not added.", err)
 		return
@@ -177,7 +177,7 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 	// The project stays when the webhook fails. "relay setup" connects every project again.
 	connectedToRelay, err := bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, createdProject.GithubRepository)
 	if err != nil {
-		bridgeMenu.showDialogError(menuCtx, addedProjectMessage+"\n\nThe GitHub webhook was not set. Run \"coding-agent-bridge relay setup\" after you fix it.", err)
+		bridgeMenu.showDialogError(menuCtx, addedProjectMessage+"\n\nThe GitHub webhook was not set. Run \"fidi relay setup\" after you fix it.", err)
 		return
 	}
 
@@ -194,7 +194,7 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Context, project *projectModel.Project) {
 	err := bridgeMenu.macDialogClient.AskForConfirmation(
 		menuCtx,
-		fmt.Sprintf("Remove the project %q for %s?\n\nThe bridge stops taking its issues and forgets their sessions. The repository clone stays.", project.Name, project.GithubRepository),
+		fmt.Sprintf("Remove the project %q for %s?\n\nFidi stops taking its issues and forgets their sessions. The repository clone stays.", project.Name, project.GithubRepository),
 		"Remove",
 	)
 	if err != nil {

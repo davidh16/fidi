@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/davidh16/coding-agent-bridge/services"
+	"github.com/davidh16/fidi/services"
 
 	"github.com/labstack/echo/v4"
 )

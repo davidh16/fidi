@@ -9,11 +9,11 @@ import (
 	"os"
 	"slices"
 
-	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
+	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
 const webhookRelayCommandUsage = `usage:
-  CLOUDFLARE_API_TOKEN=<token> coding-agent-bridge relay setup`
+  CLOUDFLARE_API_TOKEN=<token> fidi relay setup`
 
 type WebhookRelayCommand struct {
 	WebhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
@@ -65,7 +65,7 @@ func (webhookRelayCommand *WebhookRelayCommand) RunWebhookRelayCommand(ctx conte
 		fmt.Fprintf(output, "  %s: %s\n", linearAgentKind, setUpResult.LinearWebhookURLsByAgentKind[linearAgentKind])
 	}
 
-	fmt.Fprintln(output, "\nStart the bridge again, so it connects to the relay.")
+	fmt.Fprintln(output, "\nStart Fidi again, so it connects to the relay.")
 
 	return nil
 }

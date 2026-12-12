@@ -3,7 +3,7 @@ package project
 import (
 	"context"
 
-	projectModel "github.com/davidh16/coding-agent-bridge/models/project"
+	projectModel "github.com/davidh16/fidi/models/project"
 
 	"gorm.io/gorm"
 )

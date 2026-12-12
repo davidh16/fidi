@@ -1,7 +1,7 @@
 package webhook_relay
 
 import (
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
 type SetUpWebhookRelayInput struct {

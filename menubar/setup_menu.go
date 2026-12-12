@@ -10,11 +10,11 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/davidh16/coding-agent-bridge/bridge_data"
-	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
-	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
-	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
-	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
+	"github.com/davidh16/fidi/bridge_data"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
+	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
 // addSetupMenu adds the Setup submenu at the current end of the menu, and answers its clicks until menuCtx ends.
@@ -216,10 +216,10 @@ func (bridgeMenu *BridgeMenu) setUpWebhookRelay(menuCtx context.Context) {
 // bridgeRestartMessage tells the user what happens after a setup, which depends on how the bridge was started.
 func bridgeRestartMessage() string {
 	if _, runsFromAppBundle := bridge_data.AppBundlePath(); runsFromAppBundle {
-		return "The bridge restarts now to use the new settings."
+		return "Fidi restarts now to use the new settings."
 	}
 
-	return "The bridge stops now. Start it again to use the new settings."
+	return "Fidi stops now. Start it again to use the new settings."
 }
 
 // showSetupDetails shows the stored relay addresses and the state of each app, so the person can enter them again without a new setup.
@@ -297,7 +297,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	linearAppInstructions := fmt.Sprintf(
 		"Linear opens now. Create the app with these settings:\n\n"+
 			"1. Name: %s. People assign and mention the agent with this name.\n"+
-			"2. Callback URL, if Linear asks for one: http://localhost. The bridge does not use it.\n"+
+			"2. Callback URL, if Linear asks for one: http://localhost. Fidi does not use it.\n"+
 			"3. Turn on client credentials.\n"+
 			"4. Turn on webhooks, and paste the webhook URL. It is on the clipboard now:\n%s\n"+
 			"5. Select \"Agent session events\".\n\n"+

@@ -10,7 +10,7 @@ import (
 )
 
 // The title of every dialog of the bridge.
-const macDialogTitle = "Coding agent bridge"
+const macDialogTitle = "Fidi"
 
 // ErrMacDialogCanceled is the error of a dialog that the user closed with "Cancel".
 var ErrMacDialogCanceled = errors.New("the dialog was canceled")
