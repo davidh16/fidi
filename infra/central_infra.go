@@ -4,8 +4,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 
+	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 )
 
@@ -49,9 +49,12 @@ func NewCentralInfra() (*CentralInfra, error) {
 	githubAppClientsByAgentKind := map[agentSessionModel.AgentKindEnum]GithubAppClientInterface{}
 
 	claudeGithubAppId := os.Getenv("GITHUB_CLAUDE_APP_ID")
-	claudeGithubAppPrivateKeyPath := os.Getenv("GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH")
+	claudeGithubAppPrivateKeyPath, err := bridge_data.PathSetting("GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH", "github-apps/claude.pem")
+	if err != nil {
+		return nil, err
+	}
 
-	if claudeGithubAppId != "" && claudeGithubAppPrivateKeyPath != "" {
+	if claudeGithubAppId != "" {
 		claudeGithubAppClient, err := NewGithubAppClient(GithubAPIBaseURL, claudeGithubAppId, claudeGithubAppPrivateKeyPath)
 		if err != nil {
 			return nil, err
@@ -61,9 +64,12 @@ func NewCentralInfra() (*CentralInfra, error) {
 	}
 
 	codexGithubAppId := os.Getenv("GITHUB_CODEX_APP_ID")
-	codexGithubAppPrivateKeyPath := os.Getenv("GITHUB_CODEX_APP_PRIVATE_KEY_PATH")
+	codexGithubAppPrivateKeyPath, err := bridge_data.PathSetting("GITHUB_CODEX_APP_PRIVATE_KEY_PATH", "github-apps/codex.pem")
+	if err != nil {
+		return nil, err
+	}
 
-	if codexGithubAppId != "" && codexGithubAppPrivateKeyPath != "" {
+	if codexGithubAppId != "" {
 		codexGithubAppClient, err := NewGithubAppClient(GithubAPIBaseURL, codexGithubAppId, codexGithubAppPrivateKeyPath)
 		if err != nil {
 			return nil, err
@@ -75,6 +81,11 @@ func NewCentralInfra() (*CentralInfra, error) {
 	// Without Node.js, npx is missing, and only the Cloudflare setup fails.
 	npxPath, _ := exec.LookPath("npx")
 
+	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
+	if err != nil {
+		return nil, err
+	}
+
 	return &CentralInfra{
 		LinearReadClient:        linearReadClient,
 		LinearClientRegistry:    NewLinearClientRegistry(linearClientsByAgentKind),
@@ -82,6 +93,6 @@ func NewCentralInfra() (*CentralInfra, error) {
 		GitClient:               NewGitClient(),
 		AgentCLIClient:          NewAgentCLIClient("claude", "codex"),
 		CloudflareClient:        NewCloudflareClient(CloudflareAPIBaseURL),
-		WranglerClient:          NewWranglerClient(npxPath, filepath.Dir(os.Getenv("DATABASE_PATH"))),
+		WranglerClient:          NewWranglerClient(npxPath, bridgeDataFolderPath),
 	}, nil
 }

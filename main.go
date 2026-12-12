@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	"github.com/davidh16/coding-agent-bridge/commands/central_command"
 	"github.com/davidh16/coding-agent-bridge/controllers/central_controller"
 	"github.com/davidh16/coding-agent-bridge/databases"
@@ -32,8 +34,10 @@ import (
 
 const serverShutdownTimeout = 10 * time.Second
 
-// The folder in ~/Library/Application Support that holds the data of the bridge.
-const bridgeDataFolderName = "coding-agent-bridge"
+const (
+	defaultServerBindAddress = "127.0.0.1"
+	defaultServerBindPort    = "8080"
+)
 
 // The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
 const agentRunsStopTimeout = 30 * time.Second
@@ -52,9 +56,9 @@ func main() {
 	// The first .env that exists is loaded. A value that the shell sets wins over the same value in .env.
 	envFilePaths := []string{".env"}
 
-	userConfigPath, err := os.UserConfigDir()
+	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
 	if err == nil {
-		envFilePaths = append(envFilePaths, filepath.Join(userConfigPath, bridgeDataFolderName, ".env"))
+		envFilePaths = append(envFilePaths, filepath.Join(bridgeDataFolderPath, ".env"))
 	}
 
 	for _, envFilePath := range envFilePaths {
@@ -117,8 +121,13 @@ func main() {
 		return
 	}
 
+	databasePath, err := databases.SQLiteDatabasePath()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to find the database")
+	}
+
 	// The lock is released when the process ends, also after a crash.
-	bridgeLockFile, err := os.OpenFile(os.Getenv("DATABASE_PATH")+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	bridgeLockFile, err := os.OpenFile(databasePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to open the bridge lock file")
 	}
@@ -128,12 +137,9 @@ func main() {
 		appLogger.Fatal().Err(err).Msg("another bridge runs already")
 	}
 
-	serverBindPort := os.Getenv("SERVER_BIND_PORT")
-	if serverBindPort == "" {
-		appLogger.Fatal().Msg("set SERVER_BIND_PORT")
-	}
-
-	serverAddress := net.JoinHostPort(os.Getenv("SERVER_BIND_ADDRESS"), serverBindPort)
+	serverBindAddress := cmp.Or(os.Getenv("SERVER_BIND_ADDRESS"), defaultServerBindAddress)
+	serverBindPort := cmp.Or(os.Getenv("SERVER_BIND_PORT"), defaultServerBindPort)
+	serverAddress := net.JoinHostPort(serverBindAddress, serverBindPort)
 
 	centralController := central_controller.NewCentralController(inputValidator, appLogger, centralService)
 

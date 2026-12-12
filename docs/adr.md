@@ -488,3 +488,18 @@
 - Why: Two bridges on one database start the same agent runs twice.
 - Effect: The app uses its own copy of the settings. A change to `.env` in the repository does not reach the app.
 - Effect: The bridge must be installed again after a code change.
+
+## ADR-046: The paths and the server address have defaults
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `bridge_data/`, `databases/`, `infra/central_infra.go`, `services/agent_run/`, `main.go`, `.env.example`.
+- Decision: The data folder of the bridge is `~/Library/Application Support/coding-agent-bridge`. The package `bridge_data` gives its path.
+- Decision: An empty path setting means a default in the data folder. `DATABASE_PATH` means `bridge.db`, and `WORKTREES_PATH` means `worktrees`.
+- Decision: An empty key path of a GitHub App means `github-apps/claude.pem` or `github-apps/codex.pem`.
+- Decision: An empty `SERVER_BIND_ADDRESS` means `127.0.0.1`. An empty `SERVER_BIND_PORT` means `8080`.
+- Decision: Wrangler keeps its login and cache in the data folder, also when `DATABASE_PATH` points to another folder.
+- Why: A new user must not write paths. A path in `.env` must be a full path, so it contains the name of the user.
+- Why: The relay brings the webhooks to the bridge on this Mac, so the server needs no other interface.
+- Effect: A path in `.env` still wins over its default.
+- Effect: Before, an empty `SERVER_BIND_ADDRESS` meant all interfaces.

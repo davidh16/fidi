@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
@@ -168,7 +169,7 @@ type queuedAgentRun struct {
 	stoppedByPerson bool
 }
 
-// NewAgentRunService reads WORKTREES_PATH, AGENT_RUN_TIMEOUT and CONTEXT_HANDOFF_TOKENS. Agent runs stop when runContext ends.
+// NewAgentRunService reads WORKTREES_PATH (empty means the worktrees folder in the data folder), AGENT_RUN_TIMEOUT and CONTEXT_HANDOFF_TOKENS. Agent runs stop when runContext ends.
 func NewAgentRunService(
 	runContext context.Context,
 	inputValidator *validator.Validator,
@@ -185,7 +186,11 @@ func NewAgentRunService(
 	linearClientRegistry *infra.LinearClientRegistry,
 	githubAppClientRegistry *infra.GithubAppClientRegistry,
 ) (*AgentRunService, error) {
-	worktreesPath := os.Getenv("WORKTREES_PATH")
+	worktreesPath, err := bridge_data.PathSetting("WORKTREES_PATH", "worktrees")
+	if err != nil {
+		return nil, err
+	}
+
 	if !filepath.IsAbs(worktreesPath) {
 		return nil, errors.New("set WORKTREES_PATH to a full path")
 	}

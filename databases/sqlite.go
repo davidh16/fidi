@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	"github.com/davidh16/coding-agent-bridge/migrations"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -16,11 +17,16 @@ import (
 	gormLogger "gorm.io/gorm/logger"
 )
 
-// NewSQLiteDatabase opens the database file at DATABASE_PATH and applies all migrations.
+// SQLiteDatabasePath returns DATABASE_PATH, or bridge.db in the data folder of the bridge when it is empty.
+func SQLiteDatabasePath() (string, error) {
+	return bridge_data.PathSetting("DATABASE_PATH", "bridge.db")
+}
+
+// NewSQLiteDatabase opens the database file at SQLiteDatabasePath and applies all migrations.
 func NewSQLiteDatabase() (*gorm.DB, error) {
-	databasePath := os.Getenv("DATABASE_PATH")
-	if databasePath == "" {
-		return nil, errors.New("set DATABASE_PATH")
+	databasePath, err := SQLiteDatabasePath()
+	if err != nil {
+		return nil, err
 	}
 
 	if err := os.MkdirAll(filepath.Dir(databasePath), 0o700); err != nil {
