@@ -279,6 +279,7 @@ func main() {
 			centralService.ProjectService,
 			centralService.WebhookRelayService,
 			centralService.GithubAppSetupService,
+			centralService.LinearAppSetupService,
 			webhookRelayClient,
 			infra.NewMacDialogClient(),
 			infra.NewMacLoginItemClient(),

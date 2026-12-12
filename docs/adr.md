@@ -569,3 +569,22 @@
 - Why: The old bridge holds the lock until it ends. Its runs can take up to 40 seconds to stop.
 - Effect: macOS does not start the bridge again after a crash.
 - Effect: A bridge that runs with `go run` has no "Open at Login", and stops at a restart. The person starts it again.
+
+## ADR-050: The menu guides the person through the Linear app setup
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `services/linear_app_setup/`, `infra/linear_client.go`, `infra/mac_dialog_client.go`, `menubar/setup_menu.go`, `.env.example`.
+- Decision: The Setup menu has "Set up Linear app for Claude…" and "Set up Linear app for Codex…". An agent with a Linear app shows "Linear app for <agent>: set up" instead.
+- Decision: The setup needs the webhook relay. Without a relay, it tells the person to set up the relay first.
+- Decision: The setup copies the Linear webhook URL of the agent to the clipboard. A dialog lists the settings of the app: the agent name, client credentials on, webhooks on with the URL, and "Agent session events". Then the menu opens the Linear page that creates an app.
+- Decision: Dialogs then ask for the client ID, the client secret and the webhook signing secret. The secret dialogs hide the text.
+- Decision: The bridge requests a Linear access token with the client ID and secret before it saves them. When Linear refuses, the bridge saves nothing, and tells the person to check the values and the client credentials switch.
+- Decision: The bridge saves the three values in `settings.env`, and restarts.
+- Decision: The setup refuses an agent whose client ID is set already.
+- Decision: `.env.example` leaves the app settings and the webhook secrets empty.
+- Why: Linear has no API that creates an app, so the person must create it on the Linear page.
+- Why: A wrong value would show only when the first webhook arrives. The token request finds a wrong client ID or secret at once. It also installs the app in the workspace, as ADR-018 describes.
+- Why: A value in `.env` wins over `settings.env`, so the bridge would not use a second app. A placeholder in `.env` would block the setup in the same way.
+- Effect: Only a workspace admin can install the app with the token request.
+- Effect: The bridge cannot check the webhook signing secret. A wrong secret shows as refused webhooks in the log.

@@ -185,58 +185,7 @@ func (linearClient *LinearClient) CreateAgentActivity(ctx context.Context, linea
 
 // queryGraphQL sends one GraphQL query with a valid access token and decodes its data into responseData.
 func (linearClient *LinearClient) queryGraphQL(ctx context.Context, query string, variables map[string]any, responseData any) error {
-	accessToken, err := func() (string, error) {
-		linearClient.accessTokenMutex.Lock()
-		defer linearClient.accessTokenMutex.Unlock()
-
-		if time.Now().Before(linearClient.accessTokenExpiresAt.Add(-linearAccessTokenRenewalMargin)) {
-			return linearClient.accessToken, nil
-		}
-
-		tokenForm := url.Values{
-			"grant_type":    {"client_credentials"},
-			"scope":         {linearClientCredentialsScope},
-			"client_id":     {linearClient.clientID},
-			"client_secret": {linearClient.clientSecret},
-		}
-
-		tokenRequest, err := http.NewRequestWithContext(
-			ctx,
-			http.MethodPost,
-			linearClient.apiBaseURL+"/oauth/token",
-			strings.NewReader(tokenForm.Encode()),
-		)
-		if err != nil {
-			return "", fmt.Errorf("create the Linear token request: %w", err)
-		}
-
-		tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		tokenResponse, err := linearClient.httpClient.Do(tokenRequest)
-		if err != nil {
-			return "", fmt.Errorf("send the Linear token request: %w", err)
-		}
-		defer tokenResponse.Body.Close()
-
-		tokenResponseBody, err := io.ReadAll(tokenResponse.Body)
-		if err != nil {
-			return "", fmt.Errorf("read the Linear token response: %w", err)
-		}
-
-		if tokenResponse.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("Linear refused the token request with status %d: %s", tokenResponse.StatusCode, tokenResponseBody)
-		}
-
-		var accessTokenResponse linearAccessTokenResponse
-		if err := json.Unmarshal(tokenResponseBody, &accessTokenResponse); err != nil {
-			return "", fmt.Errorf("decode the Linear token response: %w", err)
-		}
-
-		linearClient.accessToken = accessTokenResponse.AccessToken
-		linearClient.accessTokenExpiresAt = time.Now().Add(time.Duration(accessTokenResponse.ExpiresInSeconds) * time.Second)
-
-		return linearClient.accessToken, nil
-	}()
+	accessToken, err := linearClient.getAccessToken(ctx)
 	if err != nil {
 		return err
 	}
@@ -295,6 +244,60 @@ func (linearClient *LinearClient) queryGraphQL(ctx context.Context, query string
 	return json.Unmarshal(graphQLResponse.Data, responseData)
 }
 
+// getAccessToken returns the stored token, or requests a new one with the client_credentials grant when it expires soon.
+func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, error) {
+	linearClient.accessTokenMutex.Lock()
+	defer linearClient.accessTokenMutex.Unlock()
+
+	if time.Now().Before(linearClient.accessTokenExpiresAt.Add(-linearAccessTokenRenewalMargin)) {
+		return linearClient.accessToken, nil
+	}
+
+	tokenForm := url.Values{
+		"grant_type":    {"client_credentials"},
+		"scope":         {linearClientCredentialsScope},
+		"client_id":     {linearClient.clientID},
+		"client_secret": {linearClient.clientSecret},
+	}
+
+	tokenRequest, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		linearClient.apiBaseURL+"/oauth/token",
+		strings.NewReader(tokenForm.Encode()),
+	)
+	if err != nil {
+		return "", fmt.Errorf("create the Linear token request: %w", err)
+	}
+
+	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	tokenResponse, err := linearClient.httpClient.Do(tokenRequest)
+	if err != nil {
+		return "", fmt.Errorf("send the Linear token request: %w", err)
+	}
+	defer tokenResponse.Body.Close()
+
+	tokenResponseBody, err := io.ReadAll(tokenResponse.Body)
+	if err != nil {
+		return "", fmt.Errorf("read the Linear token response: %w", err)
+	}
+
+	if tokenResponse.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Linear refused the token request with status %d: %s", tokenResponse.StatusCode, tokenResponseBody)
+	}
+
+	var accessTokenResponse linearAccessTokenResponse
+	if err := json.Unmarshal(tokenResponseBody, &accessTokenResponse); err != nil {
+		return "", fmt.Errorf("decode the Linear token response: %w", err)
+	}
+
+	linearClient.accessToken = accessTokenResponse.AccessToken
+	linearClient.accessTokenExpiresAt = time.Now().Add(time.Duration(accessTokenResponse.ExpiresInSeconds) * time.Second)
+
+	return linearClient.accessToken, nil
+}
+
 // ErrLinearAppNotSetUp is the error of every Linear call while no Linear app is set up.
 var ErrLinearAppNotSetUp = errors.New("no Linear app is set up: set up the Linear app of Claude or Codex first")
 
@@ -311,4 +314,26 @@ func (missingClient missingLinearClient) GetProject(ctx context.Context, linearP
 
 func (missingClient missingLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
 	return ErrLinearAppNotSetUp
+}
+
+// LinearAppCredentialsCheckerInterface checks the client ID and secret of a Linear app before the bridge saves them.
+type LinearAppCredentialsCheckerInterface interface {
+	CheckLinearAppCredentials(ctx context.Context, clientID string, clientSecret string) error
+}
+
+type LinearAppCredentialsChecker struct {
+	apiBaseURL string
+}
+
+func NewLinearAppCredentialsChecker(apiBaseURL string) *LinearAppCredentialsChecker {
+	return &LinearAppCredentialsChecker{
+		apiBaseURL: apiBaseURL,
+	}
+}
+
+// CheckLinearAppCredentials requests an access token. The request also installs the app in the workspace.
+func (linearAppCredentialsChecker *LinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientID string, clientSecret string) error {
+	_, err := NewLinearClient(linearAppCredentialsChecker.apiBaseURL, clientID, clientSecret).getAccessToken(ctx)
+
+	return err
 }

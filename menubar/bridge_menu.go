@@ -11,6 +11,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/logger"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
 	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
@@ -29,6 +30,7 @@ type BridgeMenu struct {
 	projectService        projectServicePackage.ProjectServiceInterface
 	webhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
+	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
 	webhookRelayClient    *infra.WebhookRelayClient
 	macDialogClient       infra.MacDialogClientInterface
 	macLoginItemClient    infra.MacLoginItemClientInterface
@@ -47,6 +49,7 @@ func NewBridgeMenu(
 	projectService projectServicePackage.ProjectServiceInterface,
 	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
+	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
 	macDialogClient infra.MacDialogClientInterface,
 	macLoginItemClient infra.MacLoginItemClientInterface,
@@ -59,6 +62,7 @@ func NewBridgeMenu(
 		projectService:        projectService,
 		webhookRelayService:   webhookRelayService,
 		githubAppSetupService: githubAppSetupService,
+		linearAppSetupService: linearAppSetupService,
 		webhookRelayClient:    webhookRelayClient,
 		macDialogClient:       macDialogClient,
 		macLoginItemClient:    macLoginItemClient,

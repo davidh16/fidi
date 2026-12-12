@@ -22,6 +22,7 @@ type MacDialogClientInterface interface {
 	AskForConfirmation(ctx context.Context, dialogPrompt string, confirmButtonTitle string) error
 	ShowMessage(ctx context.Context, dialogMessage string) error
 	OpenURL(ctx context.Context, pageURL string) error
+	CopyToClipboard(ctx context.Context, clipboardText string) error
 }
 
 // MacDialogClient shows macOS dialogs through osascript, so the bridge needs no window library.
@@ -115,6 +116,17 @@ func (macDialogClient *MacDialogClient) OpenURL(ctx context.Context, pageURL str
 	openCommandOutput, err := exec.CommandContext(ctx, "open", pageURL).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("open %s: %w: %s", pageURL, err, strings.TrimSpace(string(openCommandOutput)))
+	}
+
+	return nil
+}
+
+func (macDialogClient *MacDialogClient) CopyToClipboard(ctx context.Context, clipboardText string) error {
+	copyCommand := exec.CommandContext(ctx, "pbcopy")
+	copyCommand.Stdin = strings.NewReader(clipboardText)
+
+	if err := copyCommand.Run(); err != nil {
+		return fmt.Errorf("pbcopy: %w", err)
 	}
 
 	return nil

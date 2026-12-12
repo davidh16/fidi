@@ -3,6 +3,7 @@ package central_service
 import (
 	"context"
 	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
 	"os"
 	"time"
 
@@ -27,6 +28,7 @@ type CentralService struct {
 	ProjectService        projectServicePackage.ProjectServiceInterface
 	WebhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
 	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
+	LinearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -113,8 +115,15 @@ func NewCentralService(
 		centralInfra.GithubAppManifestClient,
 	)
 
+	linearAppSetupService := linearAppSetupServicePackage.NewLinearAppSetupService(
+		inputValidator,
+		appLogger,
+		centralInfra.LinearAppCredentialsChecker,
+	)
+
 	return &CentralService{
 		GithubAppSetupService: githubAppSetupService,
+		LinearAppSetupService: linearAppSetupService,
 		AgentRunService:       agentRunService,
 		LinearWebhookService:  linearWebhookService,
 		GithubWebhookService:  githubWebhookService,

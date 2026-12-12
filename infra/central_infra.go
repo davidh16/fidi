@@ -13,9 +13,11 @@ type CentralInfra struct {
 	LinearClientRegistry    *LinearClientRegistry
 	GithubAppClientRegistry *GithubAppClientRegistry
 	GithubAppManifestClient GithubAppManifestClientInterface
-	GitClient               GitClientInterface
-	AgentCLIClient          AgentCLIClientInterface
-	CloudflareClient        CloudflareClientInterface
+	// LinearAppCredentialsChecker checks a new Linear app before the bridge saves it.
+	LinearAppCredentialsChecker LinearAppCredentialsCheckerInterface
+	GitClient                   GitClientInterface
+	AgentCLIClient              AgentCLIClientInterface
+	CloudflareClient            CloudflareClientInterface
 }
 
 func NewCentralInfra() (*CentralInfra, error) {
@@ -77,12 +79,13 @@ func NewCentralInfra() (*CentralInfra, error) {
 	}
 
 	return &CentralInfra{
-		LinearReadClient:        linearReadClient,
-		LinearClientRegistry:    NewLinearClientRegistry(linearClientsByAgentKind),
-		GithubAppClientRegistry: NewGithubAppClientRegistry(githubAppClientsByAgentKind),
-		GithubAppManifestClient: NewGithubAppManifestClient(GithubAPIBaseURL),
-		GitClient:               NewGitClient(),
-		AgentCLIClient:          NewAgentCLIClient("claude", "codex"),
-		CloudflareClient:        NewCloudflareClient(CloudflareAPIBaseURL),
+		LinearReadClient:            linearReadClient,
+		LinearClientRegistry:        NewLinearClientRegistry(linearClientsByAgentKind),
+		GithubAppClientRegistry:     NewGithubAppClientRegistry(githubAppClientsByAgentKind),
+		GithubAppManifestClient:     NewGithubAppManifestClient(GithubAPIBaseURL),
+		LinearAppCredentialsChecker: NewLinearAppCredentialsChecker(LinearAPIBaseURL),
+		GitClient:                   NewGitClient(),
+		AgentCLIClient:              NewAgentCLIClient("claude", "codex"),
+		CloudflareClient:            NewCloudflareClient(CloudflareAPIBaseURL),
 	}, nil
 }

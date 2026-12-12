@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/davidh16/coding-agent-bridge/bridge_data"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	githubAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/github_app_setup"
+	linearAppSetupServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_app_setup"
 	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
 
@@ -62,6 +62,28 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 	}()
 
 	for _, agentKind := range usageAgentKinds {
+		if bridgeMenu.linearAppSetupService.IsLinearAppSetUp(agentKind) {
+			linearAppSetUpItem := setupItem.AddSubMenuItem(fmt.Sprintf("Linear app for %s: set up", agentKind), "")
+			linearAppSetUpItem.Disable()
+		} else {
+			linearAppSetupItem := setupItem.AddSubMenuItem(
+				fmt.Sprintf("Set up Linear app for %s…", agentKind),
+				"Create the Linear app that people assign issues to and mention for this agent.",
+			)
+
+			go func() {
+				for {
+					select {
+					case <-menuCtx.Done():
+						return
+					case <-linearAppSetupItem.ClickedCh:
+					}
+
+					go bridgeMenu.setUpLinearApp(menuCtx, agentKind)
+				}
+			}()
+		}
+
 		if bridgeMenu.githubAppSetupService.IsGithubAppSetUp(agentKind) {
 			githubAppSetUpItem := setupItem.AddSubMenuItem(fmt.Sprintf("GitHub app for %s: set up", agentKind), "")
 			githubAppSetUpItem.Disable()
@@ -230,7 +252,7 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 		}
 
 		linearAppState := "not set up"
-		if isLinearAppSetUp(agentKind) {
+		if bridgeMenu.linearAppSetupService.IsLinearAppSetUp(agentKind) {
 			linearAppState = "set up"
 		}
 
@@ -242,11 +264,96 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 	}
 }
 
-// isLinearAppSetUp is true when the bridge has the client ID, the client secret and the webhook secret of the Linear app of agentKind.
-func isLinearAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
-	linearSettingPrefix := "LINEAR_" + strings.ToUpper(string(agentKind)) + "_"
+// setUpLinearApp guides the person through the Linear page that creates an app, saves the app, and restarts the bridge after a success.
+// Linear has no API that creates an app, so the person creates it, and the dialogs ask for its values.
+func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind agentSessionModel.AgentKindEnum) {
+	if !bridgeMenu.setupDialogMutex.TryLock() {
+		return
+	}
+	defer bridgeMenu.setupDialogMutex.Unlock()
 
-	return os.Getenv(linearSettingPrefix+"CLIENT_ID") != "" &&
-		os.Getenv(linearSettingPrefix+"CLIENT_SECRET") != "" &&
-		os.Getenv(linearSettingPrefix+"WEBHOOK_SECRET") != ""
+	webhookRelayAddresses, err := bridgeMenu.webhookRelayService.GetWebhookRelayAddresses(menuCtx)
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	// The Linear app needs its webhook URL when the person creates it.
+	if webhookRelayAddresses == nil {
+		if err := bridgeMenu.macDialogClient.ShowMessage(menuCtx, "Set up the webhook relay first. The Linear app needs its webhook URL."); err != nil {
+			bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
+		}
+
+		return
+	}
+
+	linearWebhookURL := webhookRelayAddresses.LinearWebhookURLsByAgentKind[agentKind]
+
+	if err := bridgeMenu.macDialogClient.CopyToClipboard(menuCtx, linearWebhookURL); err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	linearAppInstructions := fmt.Sprintf(
+		"Linear opens now. Create the app with these settings:\n\n"+
+			"1. Name: %s. People assign and mention the agent with this name.\n"+
+			"2. Callback URL, if Linear asks for one: http://localhost. The bridge does not use it.\n"+
+			"3. Turn on client credentials.\n"+
+			"4. Turn on webhooks, and paste the webhook URL. It is on the clipboard now:\n%s\n"+
+			"5. Select \"Agent session events\".\n\n"+
+			"Then create the app, and keep the page open. The next dialogs ask for the client ID, the client secret and the webhook signing secret.\n\n"+
+			"Only a workspace admin can install the app.",
+		agentKind,
+		linearWebhookURL,
+	)
+
+	if err := bridgeMenu.macDialogClient.AskForConfirmation(menuCtx, linearAppInstructions, "Open Linear"); err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	if err := bridgeMenu.macDialogClient.OpenURL(menuCtx, linearAppSetupServicePackage.LinearNewAppPageURL); err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	linearClientID, err := bridgeMenu.macDialogClient.AskForText(menuCtx, fmt.Sprintf("Paste the client ID of the Linear app for %s:", agentKind))
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	linearClientSecret, err := bridgeMenu.macDialogClient.AskForSecretText(menuCtx, "Paste the client secret:")
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	linearWebhookSecret, err := bridgeMenu.macDialogClient.AskForSecretText(menuCtx, "Paste the webhook signing secret:")
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	if err := bridgeMenu.linearAppSetupService.SaveLinearApp(menuCtx, &linearAppSetupServicePackage.SaveLinearAppInput{
+		AgentKind:     agentKind,
+		ClientID:      linearClientID,
+		ClientSecret:  linearClientSecret,
+		WebhookSecret: linearWebhookSecret,
+	}); err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
+		return
+	}
+
+	setupDoneMessage := fmt.Sprintf(
+		"The Linear app for %s is set up. In Linear, you can now assign issues to it and mention it.\n\n%s",
+		agentKind,
+		bridgeRestartMessage(),
+	)
+
+	if err := bridgeMenu.macDialogClient.ShowMessage(menuCtx, setupDoneMessage); err != nil {
+		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
+	}
+
+	bridgeMenu.restartBridge()
 }
