@@ -16,7 +16,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 const testWebhookRelaySecret = "relay-test-secret"
@@ -246,33 +245,5 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	case <-relayStopped:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the relay client did not stop")
-	}
-}
-
-func TestNewWebhookRelayClientFromEnvironment_Success_WhenRelayIsNotSet(t *testing.T) {
-	t.Setenv("WEBHOOK_RELAY_URL", "")
-	t.Setenv("WEBHOOK_RELAY_SECRET", "")
-
-	webhookRelayClient, err := infra.NewWebhookRelayClientFromEnvironment(logger.NewLogger())
-
-	require.NoError(t, err)
-	assert.Nil(t, webhookRelayClient)
-}
-
-func TestNewWebhookRelayClientFromEnvironment_Failure_WhenSettingIsMissing(t *testing.T) {
-	for _, relaySettings := range []struct {
-		relayURL    string
-		relaySecret string
-	}{
-		{relayURL: "https://relay.example.workers.dev", relaySecret: ""},
-		{relayURL: "", relaySecret: testWebhookRelaySecret},
-		{relayURL: "relay.example.workers.dev", relaySecret: testWebhookRelaySecret},
-	} {
-		t.Setenv("WEBHOOK_RELAY_URL", relaySettings.relayURL)
-		t.Setenv("WEBHOOK_RELAY_SECRET", relaySettings.relaySecret)
-
-		_, err := infra.NewWebhookRelayClientFromEnvironment(logger.NewLogger())
-
-		assert.Error(t, err, relaySettings)
 	}
 }

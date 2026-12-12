@@ -2,15 +2,18 @@ package central_service
 
 import (
 	"context"
+	"os"
 	"time"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/logger"
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	"github.com/davidh16/coding-agent-bridge/repos"
 	agentRunServicePackage "github.com/davidh16/coding-agent-bridge/services/agent_run"
 	githubWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/github_webhook"
 	linearWebhookServicePackage "github.com/davidh16/coding-agent-bridge/services/linear_webhook"
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
+	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 	"github.com/davidh16/coding-agent-bridge/validator"
 )
 
@@ -22,6 +25,7 @@ type CentralService struct {
 	LinearWebhookService linearWebhookServicePackage.LinearWebhookServiceInterface
 	GithubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface
 	ProjectService       projectServicePackage.ProjectServiceInterface
+	WebhookRelayService  webhookRelayServicePackage.WebhookRelayServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -90,10 +94,34 @@ func NewCentralService(
 		centralInfra.LinearReadClient,
 	)
 
+	// The Linear webhook address of an agent works only when the bridge has the webhook secret of its Linear app.
+	linearAgentKinds := []agentSessionModel.AgentKindEnum{}
+	if os.Getenv("LINEAR_CLAUDE_WEBHOOK_SECRET") != "" {
+		linearAgentKinds = append(linearAgentKinds, agentSessionModel.ClaudeAgentKindEnum)
+	}
+
+	if os.Getenv("LINEAR_CODEX_WEBHOOK_SECRET") != "" {
+		linearAgentKinds = append(linearAgentKinds, agentSessionModel.CodexAgentKindEnum)
+	}
+
+	webhookRelayService := webhookRelayServicePackage.NewWebhookRelayService(
+		inputValidator,
+		appLogger,
+		centralRepo.WebhookRelayReadRepo,
+		centralRepo.WebhookRelayWriteRepo,
+		centralInfra.CloudflareClient,
+		centralInfra.WranglerClient,
+		centralInfra.GithubAppClientRegistry,
+		centralRepo.ProjectReadRepo,
+		os.Getenv("GITHUB_WEBHOOK_SECRET"),
+		linearAgentKinds,
+	)
+
 	return &CentralService{
 		AgentRunService:      agentRunService,
 		LinearWebhookService: linearWebhookService,
 		GithubWebhookService: githubWebhookService,
 		ProjectService:       projectService,
+		WebhookRelayService:  webhookRelayService,
 	}, nil
 }

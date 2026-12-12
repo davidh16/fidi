@@ -110,9 +110,14 @@ func main() {
 
 	echoRouter := router.NewRouter(centralController, centralMiddleware)
 
-	webhookRelayClient, err := infra.NewWebhookRelayClientFromEnvironment(appLogger)
+	webhookRelay, err := centralService.WebhookRelayService.PrepareWebhookRelay(appCtx)
 	if err != nil {
-		appLogger.Fatal().Err(err).Msg("failed to create the webhook relay client")
+		appLogger.Fatal().Err(err).Msg("failed to read the webhook relay")
+	}
+
+	var webhookRelayClient *infra.WebhookRelayClient
+	if webhookRelay != nil {
+		webhookRelayClient = infra.NewWebhookRelayClient(webhookRelay.WorkerURL, webhookRelay.RelaySecret, appLogger)
 	}
 
 	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {

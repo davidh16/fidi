@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -58,26 +56,6 @@ type WebhookRelayClient struct {
 	relayConnectURL string
 	relaySecret     string
 	appLogger       *logger.Logger
-}
-
-// NewWebhookRelayClientFromEnvironment returns nil when WEBHOOK_RELAY_URL is empty, so the bridge takes webhooks only on its server.
-func NewWebhookRelayClientFromEnvironment(appLogger *logger.Logger) (*WebhookRelayClient, error) {
-	relayURL := os.Getenv("WEBHOOK_RELAY_URL")
-	relaySecret := os.Getenv("WEBHOOK_RELAY_SECRET")
-
-	if relayURL == "" && relaySecret == "" {
-		return nil, nil
-	}
-
-	if relayURL == "" || relaySecret == "" {
-		return nil, errors.New("set both WEBHOOK_RELAY_URL and WEBHOOK_RELAY_SECRET, or neither")
-	}
-
-	if !strings.HasPrefix(relayURL, "https://") && !strings.HasPrefix(relayURL, "http://") {
-		return nil, errors.New("WEBHOOK_RELAY_URL must start with https://")
-	}
-
-	return NewWebhookRelayClient(relayURL, relaySecret, appLogger), nil
 }
 
 // NewWebhookRelayClient takes the https address of the relay Worker.

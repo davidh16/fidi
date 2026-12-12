@@ -3,6 +3,8 @@ package infra
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"path/filepath"
 
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 )
@@ -14,6 +16,8 @@ type CentralInfra struct {
 	GithubAppClientRegistry *GithubAppClientRegistry
 	GitClient               GitClientInterface
 	AgentCLIClient          AgentCLIClientInterface
+	CloudflareClient        CloudflareClientInterface
+	WranglerClient          WranglerClientInterface
 }
 
 func NewCentralInfra() (*CentralInfra, error) {
@@ -68,11 +72,16 @@ func NewCentralInfra() (*CentralInfra, error) {
 		githubAppClientsByAgentKind[agentSessionModel.CodexAgentKindEnum] = codexGithubAppClient
 	}
 
+	// Without Node.js, npx is missing, and only the Cloudflare setup fails.
+	npxPath, _ := exec.LookPath("npx")
+
 	return &CentralInfra{
 		LinearReadClient:        linearReadClient,
 		LinearClientRegistry:    NewLinearClientRegistry(linearClientsByAgentKind),
 		GithubAppClientRegistry: NewGithubAppClientRegistry(githubAppClientsByAgentKind),
 		GitClient:               NewGitClient(),
 		AgentCLIClient:          NewAgentCLIClient("claude", "codex"),
+		CloudflareClient:        NewCloudflareClient(CloudflareAPIBaseURL),
+		WranglerClient:          NewWranglerClient(npxPath, filepath.Dir(os.Getenv("DATABASE_PATH"))),
 	}, nil
 }

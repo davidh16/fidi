@@ -57,7 +57,6 @@ var agentHiddenEnvironmentPrefixes = []string{
 	"WORKTREES_PATH",
 	"AGENT_RUN_TIMEOUT",
 	"CONTEXT_HANDOFF_TOKENS",
-	"WEBHOOK_RELAY_",
 }
 
 type AgentCLIClientInterface interface {
@@ -256,22 +255,7 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 		return nil, fmt.Errorf("unknown agent kind %q", agentRunRequest.AgentKind)
 	}
 
-	agentEnvironment := []string{}
-
-	for _, environmentEntry := range os.Environ() {
-		isHiddenFromAgent := false
-
-		for _, agentHiddenEnvironmentPrefix := range agentHiddenEnvironmentPrefixes {
-			if strings.HasPrefix(environmentEntry, agentHiddenEnvironmentPrefix) {
-				isHiddenFromAgent = true
-			}
-		}
-
-		if !isHiddenFromAgent {
-			agentEnvironment = append(agentEnvironment, environmentEntry)
-		}
-	}
-
+	agentEnvironment := environmentWithoutPrefixes(os.Environ(), agentHiddenEnvironmentPrefixes)
 	agentEnvironment = append(agentEnvironment, agentRunRequest.AgentEnvironment...)
 
 	agentCommand.Dir = agentRunRequest.WorkingDirectory
@@ -596,4 +580,25 @@ func shortenStepParameter(stepParameter string) string {
 	}
 
 	return firstLine
+}
+
+// environmentWithoutPrefixes returns the entries of processEnvironment whose names start with none of hiddenPrefixes.
+func environmentWithoutPrefixes(processEnvironment []string, hiddenPrefixes []string) []string {
+	keptEnvironment := []string{}
+
+	for _, environmentEntry := range processEnvironment {
+		isHidden := false
+
+		for _, hiddenPrefix := range hiddenPrefixes {
+			if strings.HasPrefix(environmentEntry, hiddenPrefix) {
+				isHidden = true
+			}
+		}
+
+		if !isHidden {
+			keptEnvironment = append(keptEnvironment, environmentEntry)
+		}
+	}
+
+	return keptEnvironment
 }

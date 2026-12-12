@@ -2,6 +2,7 @@ package infra
 
 import (
 	"fmt"
+	"maps"
 
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 )
@@ -24,4 +25,9 @@ func (githubAppClientRegistry *GithubAppClientRegistry) GetGithubAppClient(agent
 	}
 
 	return agentGithubAppClient, nil
+}
+
+// GithubAppClientsByAgentKind returns the GitHub App client of each agent that has an app.
+func (githubAppClientRegistry *GithubAppClientRegistry) GithubAppClientsByAgentKind() map[agentSessionModel.AgentKindEnum]GithubAppClientInterface {
+	return maps.Clone(githubAppClientRegistry.githubAppClientsByAgentKind)
 }

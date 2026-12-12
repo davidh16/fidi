@@ -371,7 +371,7 @@
 ## ADR-040: The bridge collects the relayed webhooks over an outgoing WebSocket
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-041 replaces the settings part: the first decision and the last effect.
 - Scope: `infra/webhook_relay_client.go`, `middlewares/webhook_signature_middleware.go`, `main.go`.
 - Decision: When `WEBHOOK_RELAY_URL` and `WEBHOOK_RELAY_SECRET` are set, the bridge connects to the relay Worker of ADR-039. It uses the library `github.com/coder/websocket`. When both are empty, the bridge uses only its server.
 - Decision: The bridge passes each relayed webhook to its router as a normal request, so all checks stay the same. It confirms the webhook unless the router answers with a server error (5xx). The relay keeps an unconfirmed webhook, and sends it again at the next connection.
@@ -384,3 +384,37 @@
 - Effect: The server and the relay can both deliver webhooks. The bridge already drops a webhook with a delivery ID that it has seen.
 - Effect: At shutdown, the bridge stops the relay first. The webhook in progress finishes, and its confirmation is sent.
 - Effect: The agents do not see the `WEBHOOK_RELAY_` settings.
+
+## ADR-041: The bridge sets up the relay Worker on Cloudflare by itself
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/webhook_relay/`, `commands/webhook_relay/`, `commands/project/`, `infra/cloudflare_client.go`, `infra/wrangler_client.go`, `infra/github_app_client.go`, `relay/relay_worker_script.go`, the table `webhook_relays`, `main.go`.
+- Decision: The command `coding-agent-bridge relay setup` deploys the relay Worker of ADR-039. It needs no clicks in the Cloudflare dashboard.
+- Decision: The bridge logs in to Cloudflare through the Cloudflare CLI (wrangler 4), which it runs with npx. The login asks only for these scopes: `account:read`, `user:read`, `workers:write`, `workers_scripts:write`.
+- Decision: The login uses the device flow of wrangler (`--device`). The bridge shows a link and a code. The person opens the link on any device and allows the access.
+- Decision: The wrangler login of the bridge is in the bridge data folder, apart from the wrangler login of the person. The npm cache is in the data folder too. wrangler sends no metrics.
+- Decision: The setup uses the first Cloudflare account of the login. When the account has no `workers.dev` subdomain, the setup makes one: `agent-bridge-` and 8 random hex characters.
+- Decision: The Worker has the name `coding-agent-bridge-relay`. Its address is `https://coding-agent-bridge-relay.<subdomain>.workers.dev`.
+- Decision: The setup makes a random relay secret of 32 bytes. A second setup keeps the stored secret.
+- Decision: The bridge stores the account, the Worker address, the relay secret and the hash of the Worker code in the table `webhook_relays`. The settings `WEBHOOK_RELAY_URL` and `WEBHOOK_RELAY_SECRET` are removed.
+- Decision: GitHub sends the webhooks through a repository webhook in each project repository, not through the webhook of a GitHub App.
+- Decision: The setup sets the repository webhook of each project to the relay. It finds the webhook with the path `/api/v1/webhooks/github`, and changes its URL and secret. Its events stay the same. A repository with no such webhook gets a new one, with the events `pull_request`, `issue_comment`, `pull_request_review` and `pull_request_review_comment`.
+- Decision: `project add` sets the repository webhook of the new project too, when a relay is set up. A failed webhook does not stop `project add`. The command tells the person to run `relay setup` again.
+- Decision: The bridge changes a repository webhook with an installation token of a GitHub App. The token has only the permission `repository_hooks: write`. The bridge tries the GitHub App of Claude first, and then the GitHub App of Codex. One of the apps must have the repository permission "Webhooks: Read and write".
+- Decision: A failed repository does not stop the setup. The command shows the cause, and tells the person to add the permission.
+- Decision: The command shows the Linear webhook URL for each agent that has a Linear webhook secret. The person sets these URLs in Linear one time.
+- Decision: At start, the bridge compares the stored hash with the hash of the Worker code in the binary. When they differ, it deploys the new code. When this deploy fails, the bridge logs a warning and uses the old Worker.
+- Why: Both agents act on the same repository. With two GitHub App webhooks, GitHub would send each event two times, with different delivery IDs. The bridge would then handle the event two times. One repository webhook sends each event one time.
+- Why: The GitHub App is a login that the bridge has already. The `gh` login of the person would need one more login step for a new person.
+- Why: The person must not do the Cloudflare steps by hand. wrangler gives an OAuth login, so the person only clicks "Allow".
+- Why: The normal login sends the browser back to a server on the Mac. That fails when the person uses a phone or a remote session. The device flow does not need that.
+- Why: The login of the person can lack `workers_scripts:write`, and Cloudflare then refuses the subdomain request. A separate login has the correct scopes, and does not change the login of the person.
+- Why: The subdomain name must be free in all of Cloudflare, so it has a random part.
+- Why: The Linear API cannot change the webhook URL of an app that was made in the Linear UI. The Worker address does not change, so the person sets it one time.
+- Why: The Worker code is part of the binary. A new bridge version must not run with an old Worker, and the person must not run the setup again for it.
+- Why: The old Worker still keeps and relays the webhooks, so a failed update only delays the new code.
+- Effect: The setup needs Node.js for npx. Without npx, the setup fails with a message to install Node.js.
+- Effect: The Durable Object class is created once, with the migration tag `v1`. A Worker that has this tag gets no migration on the next upload.
+- Effect: wrangler does not see the secrets of the bridge, as the agents do not.
+- Effect: Without a stored relay, the bridge uses only its server.

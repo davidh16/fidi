@@ -11,6 +11,7 @@ import (
 	"text/tabwriter"
 
 	projectServicePackage "github.com/davidh16/coding-agent-bridge/services/project"
+	webhookRelayServicePackage "github.com/davidh16/coding-agent-bridge/services/webhook_relay"
 )
 
 const projectCommandUsage = `usage:
@@ -19,12 +20,14 @@ const projectCommandUsage = `usage:
   coding-agent-bridge project remove --github-repository <owner/name>`
 
 type ProjectCommand struct {
-	ProjectService projectServicePackage.ProjectServiceInterface
+	ProjectService      projectServicePackage.ProjectServiceInterface
+	WebhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
 }
 
-func NewProjectCommand(projectService projectServicePackage.ProjectServiceInterface) *ProjectCommand {
+func NewProjectCommand(projectService projectServicePackage.ProjectServiceInterface, webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface) *ProjectCommand {
 	return &ProjectCommand{
-		ProjectService: projectService,
+		ProjectService:      projectService,
+		WebhookRelayService: webhookRelayService,
 	}
 }
 
@@ -71,6 +74,17 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 		}
 
 		fmt.Fprintf(output, "added project %q: %s -> %s\n", createdProject.Name, createdProject.GithubRepository, createdProject.LocalRepositoryPath)
+
+		// The project stays when the webhook fails. "relay setup" connects every project again.
+		connectedToRelay, err := projectCommand.WebhookRelayService.ConnectGithubRepositoryToRelay(ctx, createdProject.GithubRepository)
+		if err != nil {
+			fmt.Fprintf(output, "the GitHub webhook of %s was not set: %v\nrun \"coding-agent-bridge relay setup\" after you fix it\n", createdProject.GithubRepository, errors.Unwrap(err))
+			return nil
+		}
+
+		if connectedToRelay {
+			fmt.Fprintf(output, "the GitHub webhook of %s sends to the relay\n", createdProject.GithubRepository)
+		}
 
 		return nil
 	case "list":

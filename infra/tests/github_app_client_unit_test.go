@@ -30,6 +30,9 @@ type fakeGithubAPI struct {
 	appRequestCount      atomic.Int32
 	installationNotFound bool
 	lastAccessTokenBody  map[string]any
+	repositoryHooksJSON  string
+	lastHookConfigBody   map[string]any
+	lastHookCreateBody   map[string]any
 }
 
 func newGithubAppTestKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -94,6 +97,23 @@ func newFakeGithubServer(t *testing.T, fakeAPI *fakeGithubAPI) *httptest.Server 
 			fakeAPI.appRequestCount.Add(1)
 
 			_, _ = responseWriter.Write([]byte(`{"slug":"claude-agent"}`))
+		case "/repos/davidh16/political-spotlight/hooks":
+			assert.Equal(t, "Bearer ghs_test", request.Header.Get("Authorization"))
+
+			if request.Method == http.MethodPost {
+				require.NoError(t, json.NewDecoder(request.Body).Decode(&fakeAPI.lastHookCreateBody))
+				responseWriter.WriteHeader(http.StatusCreated)
+				_, _ = responseWriter.Write([]byte(`{"id":6}`))
+				return
+			}
+
+			_, _ = responseWriter.Write([]byte(fakeAPI.repositoryHooksJSON))
+		case "/repos/davidh16/political-spotlight/hooks/5/config":
+			assert.Equal(t, "Bearer ghs_test", request.Header.Get("Authorization"))
+			assert.Equal(t, http.MethodPatch, request.Method)
+			require.NoError(t, json.NewDecoder(request.Body).Decode(&fakeAPI.lastHookConfigBody))
+
+			_, _ = responseWriter.Write([]byte(`{"url":"https://relay.example.workers.dev/api/v1/webhooks/github","content_type":"json"}`))
 		case "/users/claude-agent[bot]":
 			assert.Empty(t, request.Header.Get("Authorization"))
 
@@ -164,4 +184,67 @@ func TestNewGithubAppClient_Failure_WhenKeyFileIsNotPEM(t *testing.T) {
 	_, err := infra.NewGithubAppClient(infra.GithubAPIBaseURL, "42", privateKeyPath)
 
 	require.Error(t, err)
+}
+
+func TestGithubAppClient_Success_WhenRepositoryWebhookIsUpdated(t *testing.T) {
+	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+		repositoryHooksJSON: `[
+			{"id":4,"config":{"url":"https://ci.example.com/hook"}},
+			{"id":5,"config":{"url":"https://old-tunnel.trycloudflare.com/api/v1/webhooks/github"}}
+		]`,
+	}
+	githubServer := newFakeGithubServer(t, fakeAPI)
+
+	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
+	require.NoError(t, err)
+
+	err = githubAppClient.SetRepositoryWebhook(context.Background(), "davidh16/political-spotlight", &infra.GithubRepositoryWebhook{
+		URL:    "https://relay.example.workers.dev/api/v1/webhooks/github",
+		Secret: "github-webhook-secret",
+		Events: []string{"pull_request"},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]any{"repository_hooks": "write"}, fakeAPI.lastAccessTokenBody["permissions"])
+	assert.Equal(t, map[string]any{
+		"url":          "https://relay.example.workers.dev/api/v1/webhooks/github",
+		"content_type": "json",
+		"insecure_ssl": "0",
+		"secret":       "github-webhook-secret",
+	}, fakeAPI.lastHookConfigBody)
+	assert.Nil(t, fakeAPI.lastHookCreateBody)
+}
+
+func TestGithubAppClient_Success_WhenRepositoryWebhookIsCreated(t *testing.T) {
+	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey:        &appPrivateKey.PublicKey,
+		repositoryHooksJSON: `[{"id":4,"config":{"url":"https://ci.example.com/hook"}}]`,
+	}
+	githubServer := newFakeGithubServer(t, fakeAPI)
+
+	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
+	require.NoError(t, err)
+
+	err = githubAppClient.SetRepositoryWebhook(context.Background(), "davidh16/political-spotlight", &infra.GithubRepositoryWebhook{
+		URL:    "https://relay.example.workers.dev/api/v1/webhooks/github",
+		Secret: "github-webhook-secret",
+		Events: []string{"pull_request", "issue_comment"},
+	})
+	require.NoError(t, err)
+
+	assert.Nil(t, fakeAPI.lastHookConfigBody)
+	assert.Equal(t, map[string]any{
+		"name":   "web",
+		"active": true,
+		"events": []any{"pull_request", "issue_comment"},
+		"config": map[string]any{
+			"url":          "https://relay.example.workers.dev/api/v1/webhooks/github",
+			"content_type": "json",
+			"insecure_ssl": "0",
+			"secret":       "github-webhook-secret",
+		},
+	}, fakeAPI.lastHookCreateBody)
 }

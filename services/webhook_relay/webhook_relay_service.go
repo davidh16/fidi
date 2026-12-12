@@ -1,0 +1,342 @@
+package webhook_relay
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	"github.com/davidh16/coding-agent-bridge/infra"
+	"github.com/davidh16/coding-agent-bridge/logger"
+	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+	webhookRelayModel "github.com/davidh16/coding-agent-bridge/models/webhook_relay"
+	"github.com/davidh16/coding-agent-bridge/relay"
+	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
+	webhookRelayRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_relay"
+	"github.com/davidh16/coding-agent-bridge/services"
+	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
+	"github.com/davidh16/coding-agent-bridge/validator"
+
+	"github.com/google/uuid"
+)
+
+const webhookRelayWorkerName = "coding-agent-bridge-relay"
+
+// The settings that relay/wrangler.toml holds for local development.
+const (
+	webhookRelayCompatibilityDate  = "2026-12-01"
+	webhookRelayObjectBindingName  = "WEBHOOK_RELAY"
+	webhookRelayObjectClassName    = "WebhookRelay"
+	webhookRelaySecretBindingName  = "RELAY_SECRET"
+	webhookRelayWorkerMigrationTag = "v1"
+)
+
+// A new workers.dev subdomain gets this prefix and a random part, because the name must be free in all of Cloudflare.
+const workersSubdomainPrefix = "agent-bridge-"
+
+const (
+	linearWebhookPathFormat = "/api/v1/webhooks/linear/%s"
+	githubWebhookPath       = "/api/v1/webhooks/github"
+)
+
+// A new repository webhook sends the events that the GitHub webhook controller handles.
+var githubRepositoryWebhookEvents = []string{"pull_request", "issue_comment", "pull_request_review", "pull_request_review_comment"}
+
+type WebhookRelayServiceInterface interface {
+	// SetUpWebhookRelay deploys the relay Worker, stores it, and points the GitHub Apps at it.
+	SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error)
+	// PrepareWebhookRelay returns the stored relay, or nil. It deploys the Worker again when its code changed.
+	PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error)
+	// ConnectGithubRepositoryToRelay points the webhook of githubRepository at the relay. It returns false when no relay is set up.
+	ConnectGithubRepositoryToRelay(ctx context.Context, githubRepository string) (bool, error)
+}
+
+type WebhookRelayService struct {
+	inputValidator          *validator.Validator
+	appLogger               *logger.Logger
+	webhookRelayReadRepo    webhookRelayRepo.WebhookRelayReadRepoInterface
+	webhookRelayWriteRepo   webhookRelayRepo.WebhookRelayWriteRepoInterface
+	cloudflareClient        infra.CloudflareClientInterface
+	wranglerClient          infra.WranglerClientInterface
+	githubAppClientRegistry *infra.GithubAppClientRegistry
+	projectReadRepo         projectRepo.ProjectReadRepoInterface
+	githubWebhookSecret     string
+	linearAgentKinds        []agentSessionModel.AgentKindEnum
+}
+
+// NewWebhookRelayService takes the agents that have a Linear app, for the Linear webhook addresses.
+func NewWebhookRelayService(
+	inputValidator *validator.Validator,
+	appLogger *logger.Logger,
+	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
+	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
+	cloudflareClient infra.CloudflareClientInterface,
+	wranglerClient infra.WranglerClientInterface,
+	githubAppClientRegistry *infra.GithubAppClientRegistry,
+	projectReadRepo projectRepo.ProjectReadRepoInterface,
+	githubWebhookSecret string,
+	linearAgentKinds []agentSessionModel.AgentKindEnum,
+) *WebhookRelayService {
+	return &WebhookRelayService{
+		inputValidator:          inputValidator,
+		appLogger:               appLogger,
+		webhookRelayReadRepo:    webhookRelayReadRepo,
+		webhookRelayWriteRepo:   webhookRelayWriteRepo,
+		cloudflareClient:        cloudflareClient,
+		wranglerClient:          wranglerClient,
+		githubAppClientRegistry: githubAppClientRegistry,
+		projectReadRepo:         projectReadRepo,
+		githubWebhookSecret:     githubWebhookSecret,
+		linearAgentKinds:        linearAgentKinds,
+	}
+}
+
+func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error) {
+	if err := webhookRelayService.inputValidator.Struct(input); err != nil {
+		return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
+	}
+
+	cloudflareToken, err := webhookRelayService.wranglerClient.GetAuthToken(ctx)
+	if err != nil {
+		if err := webhookRelayService.wranglerClient.LogIn(ctx, input.LoginOutput); err != nil {
+			return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
+		}
+
+		cloudflareToken, err = webhookRelayService.wranglerClient.GetAuthToken(ctx)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.CloudflareLoginFailedErrCategory, err)
+		}
+	}
+
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	// A second setup keeps the relay secret, so a running bridge stays connected.
+	if webhookRelay == nil {
+		relaySecret, err := newRandomHex(32)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+		}
+
+		webhookRelay = &webhookRelayModel.WebhookRelay{
+			Uuid:        uuid.NewString(),
+			RelaySecret: relaySecret,
+		}
+	}
+
+	if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareToken, webhookRelay); err != nil {
+		return nil, err
+	}
+
+	setUpResult := &SetUpWebhookRelayResult{
+		WorkerURL:                       webhookRelay.WorkerURL,
+		LinearWebhookURLsByAgentKind:    map[agentSessionModel.AgentKindEnum]string{},
+		GithubWebhookURL:                webhookRelay.WorkerURL + githubWebhookPath,
+		GithubWebhookErrorsByRepository: map[string]error{},
+	}
+
+	for _, linearAgentKind := range webhookRelayService.linearAgentKinds {
+		setUpResult.LinearWebhookURLsByAgentKind[linearAgentKind] = webhookRelay.WorkerURL + fmt.Sprintf(linearWebhookPathFormat, string(linearAgentKind))
+	}
+
+	projects, err := webhookRelayService.projectReadRepo.ListProjects(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	// A failed repository keeps its old webhook. The person sees it in the result, and the other repositories still work.
+	for _, project := range projects {
+		if err := webhookRelayService.setGithubRepositoryWebhook(ctx, project.GithubRepository, setUpResult.GithubWebhookURL); err != nil {
+			setUpResult.GithubWebhookErrorsByRepository[project.GithubRepository] = err
+			continue
+		}
+
+		setUpResult.ConnectedGithubRepositories = append(setUpResult.ConnectedGithubRepositories, project.GithubRepository)
+	}
+
+	webhookRelayService.appLogger.Info().
+		Str("worker_url", webhookRelay.WorkerURL).
+		Msg("webhook relay set up")
+
+	return setUpResult, nil
+}
+
+func (webhookRelayService *WebhookRelayService) PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error) {
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil || webhookRelay.WorkerScriptHash == relay.WebhookRelayWorkerScriptHash() {
+		return webhookRelay, nil
+	}
+
+	// The old Worker still relays the webhooks, so a failed update only delays the new code.
+	cloudflareToken, err := webhookRelayService.wranglerClient.GetAuthToken(ctx)
+	if err == nil {
+		err = webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareToken, webhookRelay)
+	}
+
+	if err != nil {
+		webhookRelayService.appLogger.Warn().
+			Err(err).
+			Msg("failed to deploy the new code of the webhook relay, the old code stays")
+
+		return webhookRelay, nil
+	}
+
+	webhookRelayService.appLogger.Info().Msg("new code of the webhook relay deployed")
+
+	return webhookRelay, nil
+}
+
+func (webhookRelayService *WebhookRelayService) ConnectGithubRepositoryToRelay(ctx context.Context, githubRepository string) (bool, error) {
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return false, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil {
+		return false, nil
+	}
+
+	if err := webhookRelayService.setGithubRepositoryWebhook(ctx, githubRepository, webhookRelay.WorkerURL+githubWebhookPath); err != nil {
+		return false, services.Internal(sentinel_errors.GithubRepositoryWebhookFailedErrCategory, err)
+	}
+
+	return true, nil
+}
+
+// setGithubRepositoryWebhook tries the GitHub App of each agent in a fixed order, because only one app needs the webhook permission.
+func (webhookRelayService *WebhookRelayService) setGithubRepositoryWebhook(ctx context.Context, githubRepository string, githubWebhookURL string) error {
+	githubAppClientsByAgentKind := webhookRelayService.githubAppClientRegistry.GithubAppClientsByAgentKind()
+	githubAppErrors := []error{}
+
+	for _, githubAppAgentKind := range slices.Sorted(maps.Keys(githubAppClientsByAgentKind)) {
+		err := githubAppClientsByAgentKind[githubAppAgentKind].SetRepositoryWebhook(ctx, githubRepository, &infra.GithubRepositoryWebhook{
+			URL:    githubWebhookURL,
+			Secret: webhookRelayService.githubWebhookSecret,
+			Events: githubRepositoryWebhookEvents,
+		})
+		if err == nil {
+			return nil
+		}
+
+		githubAppErrors = append(githubAppErrors, fmt.Errorf("GitHub App of %s: %w", githubAppAgentKind, err))
+	}
+
+	if len(githubAppErrors) == 0 {
+		return errors.New("the bridge has no GitHub App")
+	}
+
+	return errors.Join(githubAppErrors...)
+}
+
+// deployWebhookRelayWorker uploads the Worker to the workers.dev subdomain of the account, and stores the relay.
+func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx context.Context, cloudflareToken string, webhookRelay *webhookRelayModel.WebhookRelay) error {
+	accountIds, err := webhookRelayService.cloudflareClient.ListAccountIds(ctx, cloudflareToken)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+	}
+
+	if webhookRelay.CloudflareAccountId == "" {
+		if len(accountIds) == 0 {
+			return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, errors.New("the Cloudflare login has no account"))
+		}
+
+		webhookRelay.CloudflareAccountId = accountIds[0]
+	}
+
+	if !slices.Contains(accountIds, webhookRelay.CloudflareAccountId) {
+		return services.Internal(
+			sentinel_errors.WebhookRelayDeployFailedErrCategory,
+			errors.New("the Cloudflare login has no access to the account of the relay"),
+		)
+	}
+
+	accountId := webhookRelay.CloudflareAccountId
+
+	workersSubdomain, err := webhookRelayService.cloudflareClient.GetWorkersSubdomain(ctx, cloudflareToken, accountId)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+	}
+
+	if workersSubdomain == "" {
+		randomSubdomainPart, err := newRandomHex(4)
+		if err != nil {
+			return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+		}
+
+		workersSubdomain = workersSubdomainPrefix + randomSubdomainPart
+
+		if err := webhookRelayService.cloudflareClient.CreateWorkersSubdomain(ctx, cloudflareToken, accountId, workersSubdomain); err != nil {
+			return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+		}
+	}
+
+	deployedMigrationTag, err := webhookRelayService.cloudflareClient.GetWorkerMigrationTag(ctx, cloudflareToken, accountId, webhookRelayWorkerName)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+	}
+
+	workerMetadata := infra.CloudflareWorkerMetadata{
+		MainModule:        relay.WebhookRelayWorkerModuleName,
+		CompatibilityDate: webhookRelayCompatibilityDate,
+		Bindings: []infra.CloudflareWorkerBinding{
+			{
+				Type:      "durable_object_namespace",
+				Name:      webhookRelayObjectBindingName,
+				ClassName: webhookRelayObjectClassName,
+			},
+			{
+				Type: "secret_text",
+				Name: webhookRelaySecretBindingName,
+				Text: webhookRelay.RelaySecret,
+			},
+		},
+	}
+
+	// The migration creates the Durable Object class once. A Worker with the tag has the class already.
+	if deployedMigrationTag != webhookRelayWorkerMigrationTag {
+		workerMetadata.Migrations = &infra.CloudflareWorkerMigration{
+			OldTag:           deployedMigrationTag,
+			NewTag:           webhookRelayWorkerMigrationTag,
+			NewSqliteClasses: []string{webhookRelayObjectClassName},
+		}
+	}
+
+	if err := webhookRelayService.cloudflareClient.UploadWorker(ctx, cloudflareToken, accountId, webhookRelayWorkerName, &infra.CloudflareWorkerUpload{
+		ModuleName:    relay.WebhookRelayWorkerModuleName,
+		ModuleContent: relay.WebhookRelayWorkerScript,
+		Metadata:      workerMetadata,
+	}); err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+	}
+
+	if err := webhookRelayService.cloudflareClient.EnableWorkerOnWorkersSubdomain(ctx, cloudflareToken, accountId, webhookRelayWorkerName); err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
+	}
+
+	webhookRelay.WorkerURL = fmt.Sprintf("https://%s.%s.workers.dev", webhookRelayWorkerName, workersSubdomain)
+	webhookRelay.WorkerScriptHash = relay.WebhookRelayWorkerScriptHash()
+
+	if err := webhookRelayService.webhookRelayWriteRepo.SaveWebhookRelay(ctx, webhookRelay); err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	return nil
+}
+
+func newRandomHex(randomByteCount int) (string, error) {
+	randomBytes := make([]byte, randomByteCount)
+	if _, err := rand.Read(randomBytes); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(randomBytes), nil
+}

@@ -7,6 +7,7 @@ import (
 	projectRepo "github.com/davidh16/coding-agent-bridge/repos/project"
 	pullRequestRepo "github.com/davidh16/coding-agent-bridge/repos/pull_request"
 	webhookDeliveryRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_delivery"
+	webhookRelayRepo "github.com/davidh16/coding-agent-bridge/repos/webhook_relay"
 
 	"gorm.io/gorm"
 )
@@ -25,6 +26,8 @@ type CentralRepo struct {
 	WebhookDeliveryWriteRepo webhookDeliveryRepo.WebhookDeliveryWriteRepoInterface
 	PendingAgentRunReadRepo  pendingAgentRunRepo.PendingAgentRunReadRepoInterface
 	PendingAgentRunWriteRepo pendingAgentRunRepo.PendingAgentRunWriteRepoInterface
+	WebhookRelayReadRepo     webhookRelayRepo.WebhookRelayReadRepoInterface
+	WebhookRelayWriteRepo    webhookRelayRepo.WebhookRelayWriteRepoInterface
 }
 
 func NewCentralRepo(database *gorm.DB) *CentralRepo {
@@ -42,5 +45,7 @@ func NewCentralRepo(database *gorm.DB) *CentralRepo {
 		WebhookDeliveryWriteRepo: webhookDeliveryRepo.NewWebhookDeliveryWriteRepo(database),
 		PendingAgentRunReadRepo:  pendingAgentRunRepo.NewPendingAgentRunReadRepo(database),
 		PendingAgentRunWriteRepo: pendingAgentRunRepo.NewPendingAgentRunWriteRepo(database),
+		WebhookRelayReadRepo:     webhookRelayRepo.NewWebhookRelayReadRepo(database),
+		WebhookRelayWriteRepo:    webhookRelayRepo.NewWebhookRelayWriteRepo(database),
 	}
 }
