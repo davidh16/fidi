@@ -1,0 +1,18 @@
+package linear_webhook
+
+import agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
+
+type RegisterAgentSessionInput struct {
+	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+	DeliveryUuid           string                          `validate:"required"`
+	LinearAgentSessionUuid string                          `validate:"required"`
+	LinearIssueUuid        string
+	IssueIdentifier        string `validate:"required_with=LinearIssueUuid"`
+	IssueTitle             string
+}
+
+type RouteAgentSessionPromptInput struct {
+	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+	DeliveryUuid           string                          `validate:"required"`
+	LinearAgentSessionUuid string                          `validate:"required"`
+}

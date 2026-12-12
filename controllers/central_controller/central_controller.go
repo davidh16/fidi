@@ -1,0 +1,37 @@
+package central_controller
+
+import (
+	githubWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/github_webhook"
+	linearWebhookControllerPackage "github.com/davidh16/coding-agent-bridge/controllers/linear_webhook"
+	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/coding-agent-bridge/services/central_service"
+	"github.com/davidh16/coding-agent-bridge/validator"
+)
+
+type CentralController struct {
+	LinearWebhookController *linearWebhookControllerPackage.LinearWebhookController
+	GithubWebhookController *githubWebhookControllerPackage.GithubWebhookController
+}
+
+func NewCentralController(
+	inputValidator *validator.Validator,
+	appLogger *logger.Logger,
+	centralService *central_service.CentralService,
+) *CentralController {
+	linearWebhookController := linearWebhookControllerPackage.NewLinearWebhookController(
+		inputValidator,
+		appLogger,
+		centralService.LinearWebhookService,
+	)
+
+	githubWebhookController := githubWebhookControllerPackage.NewGithubWebhookController(
+		inputValidator,
+		appLogger,
+		centralService.GithubWebhookService,
+	)
+
+	return &CentralController{
+		LinearWebhookController: linearWebhookController,
+		GithubWebhookController: githubWebhookController,
+	}
+}

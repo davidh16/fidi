@@ -1,0 +1,24 @@
+-include .env
+export
+
+.PHONY: run build test test-unit test-integration test-e2e test-all
+
+run:
+	go run .
+
+build:
+	go build -o bin/coding-agent-bridge .
+
+test: test-unit
+
+test-unit:
+	go test ./... -v -count=1
+
+test-integration:
+	go test -tags=integration ./... -v -count=1
+
+test-e2e:
+	go test -tags=e2e ./... -v -count=1
+
+test-all:
+	go test -race -tags=integration,e2e ./... -v -count=1

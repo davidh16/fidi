@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/davidh16/coding-agent-bridge/commands/central_command"
+	"github.com/davidh16/coding-agent-bridge/controllers/central_controller"
+	"github.com/davidh16/coding-agent-bridge/databases"
+	"github.com/davidh16/coding-agent-bridge/infra"
+	"github.com/davidh16/coding-agent-bridge/logger"
+	"github.com/davidh16/coding-agent-bridge/middlewares"
+	"github.com/davidh16/coding-agent-bridge/repos"
+	"github.com/davidh16/coding-agent-bridge/router"
+	"github.com/davidh16/coding-agent-bridge/services"
+	"github.com/davidh16/coding-agent-bridge/services/central_service"
+	"github.com/davidh16/coding-agent-bridge/validator"
+
+	"github.com/joho/godotenv"
+)
+
+const serverShutdownTimeout = 10 * time.Second
+
+func main() {
+	appCtx, stopSignalNotification := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignalNotification()
+
+	var serverWaitGroup sync.WaitGroup
+	serverErrors := make(chan error, 1)
+
+	if os.Getenv("ENVIRONMENT") == "local" {
+		if err := godotenv.Load(); err != nil {
+			fmt.Fprintln(os.Stderr, "failed to load .env:", err)
+			os.Exit(1)
+		}
+	}
+
+	appLogger := logger.NewLogger()
+
+	inputValidator, err := validator.NewValidator()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to create the validator")
+	}
+
+	database, err := databases.NewSQLiteDatabase()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to open the database")
+	}
+
+	sqlDatabase, err := database.DB()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to get the database connection pool")
+	}
+	defer sqlDatabase.Close()
+
+	centralInfra, err := infra.NewCentralInfra()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to create the infra clients")
+	}
+
+	centralRepo := repos.NewCentralRepo(database)
+
+	centralService := central_service.NewCentralService(inputValidator, appLogger, centralRepo, centralInfra)
+
+	if len(os.Args) > 1 {
+		centralCommand := central_command.NewCentralCommand(centralService)
+
+		if err := centralCommand.RunCommand(appCtx, os.Args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+
+			var commandBusinessError *services.BusinessError
+			if errors.As(err, &commandBusinessError) && commandBusinessError.OriginalError != nil {
+				fmt.Fprintln(os.Stderr, "cause:", commandBusinessError.OriginalError)
+			}
+
+			sqlDatabase.Close()
+			os.Exit(1)
+		}
+
+		return
+	}
+
+	serverBindPort := os.Getenv("SERVER_BIND_PORT")
+	if serverBindPort == "" {
+		appLogger.Fatal().Msg("set SERVER_BIND_PORT")
+	}
+
+	serverAddress := net.JoinHostPort(os.Getenv("SERVER_BIND_ADDRESS"), serverBindPort)
+
+	centralController := central_controller.NewCentralController(inputValidator, appLogger, centralService)
+
+	centralMiddleware, err := middlewares.NewCentralMiddleware(appLogger)
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to create the middleware")
+	}
+
+	echoRouter := router.NewRouter(centralController, centralMiddleware)
+
+	serverWaitGroup.Add(1)
+	go func() {
+		defer serverWaitGroup.Done()
+
+		serverErrors <- echoRouter.Start(serverAddress)
+	}()
+
+	appLogger.Info().Str("address", serverAddress).Msg("bridge started")
+
+	serverFailed := false
+
+	select {
+	case <-appCtx.Done():
+		appLogger.Info().Msg("shutdown signal received")
+	case serverErr := <-serverErrors:
+		if !errors.Is(serverErr, http.ErrServerClosed) {
+			appLogger.Error().Err(serverErr).Msg("server stopped")
+			serverFailed = true
+		}
+	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancelShutdown()
+
+	if err := echoRouter.Shutdown(shutdownCtx); err != nil {
+		appLogger.Error().Err(err).Msg("server shutdown failed")
+		serverFailed = true
+	}
+
+	serverWaitGroup.Wait()
+	appLogger.Info().Msg("bridge stopped")
+
+	if serverFailed {
+		sqlDatabase.Close()
+		os.Exit(1)
+	}
+}
