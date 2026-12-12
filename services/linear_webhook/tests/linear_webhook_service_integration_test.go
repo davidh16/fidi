@@ -201,7 +201,7 @@ func TestRouteAgentSessionPrompt_Success_WhenMessageResumesSession(t *testing.T)
 	assert.Contains(t, followUpRun.Prompt, "Also add a test.")
 }
 
-func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testing.T) {
+func TestRouteAgentSessionPrompt_Success_WhenStopSignalStopsSession(t *testing.T) {
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
@@ -213,6 +213,20 @@ func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testi
 		PromptBody:             "Stop.",
 		Signal:                 "stop",
 	}))
+
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+
+	stoppedRuns := fakeAgentRunService.StoppedRuns()
+	require.Len(t, stoppedRuns, 1)
+	assert.Equal(t, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid, stoppedRuns[0].AgentSessionUuid)
+	assert.Equal(t, "linear-session-1", stoppedRuns[0].LinearAgentSessionUuid)
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testing.T) {
+	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
 		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
 		DeliveryUuid:           "delivery-3",
@@ -220,6 +234,7 @@ func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testi
 	}))
 
 	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+	assert.Empty(t, fakeAgentRunService.StoppedRuns())
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenSessionIsUnknown(t *testing.T) {

@@ -571,6 +571,70 @@ func TestContinuePendingAgentRuns_Success_WhenBridgeStartsAgain(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
+func stopTestAgentRuns(t *testing.T, testSetup *agentRunTestSetup) {
+	t.Helper()
+
+	require.NoError(t, testSetup.agentRunService.StopAgentRuns(&agentRunServicePackage.StopAgentRunsInput{
+		AgentSessionUuid:       "agent-session-1",
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		LinearAgentSessionUuid: "linear-session-1",
+		IssueUuid:              "issue-1",
+	}))
+}
+
+func TestStopAgentRuns_Success_WhenActiveAndWaitingRunsStop(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		releaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	startTestFollowUpRun(t, testSetup)
+
+	stopTestAgentRuns(t, testSetup)
+
+	stopReply := waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	assert.Equal(t, "I stopped the work, as you asked. Write a new message to continue.", stopReply.ActivityContent.Body)
+
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum))
+}
+
+func TestStopAgentRuns_Success_WhenNothingRuns(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	stopTestAgentRuns(t, testSetup)
+
+	stopReply := waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	assert.Equal(t, "No work was running or waiting in this session, so there was nothing to stop.", stopReply.ActivityContent.Body)
+}
+
+func TestStopAgentRuns_Success_WhenRunAfterStopWorks(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
+		releaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	stopTestAgentRuns(t, testSetup)
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	close(testSetup.fakeAgentCLI.releaseRun)
+	startTestFollowUpRun(t, testSetup)
+
+	followUpRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "cli-session-1", followUpRequest.ResumeCliSessionId)
+
+	require.Eventually(t, func() bool {
+		return countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 	t.Setenv("WORKTREES_PATH", "worktrees")
 

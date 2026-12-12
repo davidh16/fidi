@@ -67,10 +67,11 @@ func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActiv
 	return append([]PostedLinearActivity{}, fakeLinearClient.postedActivities...)
 }
 
-// FakeAgentRunService records each started run and runs nothing.
+// FakeAgentRunService records each started and stopped run and runs nothing.
 type FakeAgentRunService struct {
 	startedRunsMutex sync.Mutex
 	startedRuns      []agentRunServicePackage.StartAgentRunInput
+	stoppedRuns      []agentRunServicePackage.StopAgentRunsInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunServicePackage.StartAgentRunInput) error {
@@ -80,6 +81,22 @@ func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunSer
 	fakeAgentRunService.startedRuns = append(fakeAgentRunService.startedRuns, *input)
 
 	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StopAgentRuns(input *agentRunServicePackage.StopAgentRunsInput) error {
+	fakeAgentRunService.startedRunsMutex.Lock()
+	defer fakeAgentRunService.startedRunsMutex.Unlock()
+
+	fakeAgentRunService.stoppedRuns = append(fakeAgentRunService.stoppedRuns, *input)
+
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StoppedRuns() []agentRunServicePackage.StopAgentRunsInput {
+	fakeAgentRunService.startedRunsMutex.Lock()
+	defer fakeAgentRunService.startedRunsMutex.Unlock()
+
+	return append([]agentRunServicePackage.StopAgentRunsInput{}, fakeAgentRunService.stoppedRuns...)
 }
 
 func (fakeAgentRunService *FakeAgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {

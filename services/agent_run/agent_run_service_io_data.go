@@ -11,3 +11,10 @@ type StartAgentRunInput struct {
 	// ResumeCliSession continues the CLI session of the agent session, when it has one.
 	ResumeCliSession bool
 }
+
+type StopAgentRunsInput struct {
+	AgentSessionUuid       string                          `validate:"required"`
+	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+	LinearAgentSessionUuid string                          `validate:"required"`
+	IssueUuid              string                          `validate:"required"`
+}

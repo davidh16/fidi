@@ -317,7 +317,27 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 	}
 
-	if input.Signal == linearStopSignal || strings.TrimSpace(input.PromptBody) == "" {
+	linearWebhookService.appLogger.Debug().
+		Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
+		Str("signal", input.Signal).
+		Int("prompt_body_length", len(input.PromptBody)).
+		Msg("linear prompt received")
+
+	if input.Signal == linearStopSignal {
+		linearWebhookService.appLogger.Info().
+			Str("issue_identifier", issue.Identifier).
+			Str("agent_session_uuid", agentSession.Uuid).
+			Msg("linear stop signal routed")
+
+		return linearWebhookService.agentRunService.StopAgentRuns(&agentRunServicePackage.StopAgentRunsInput{
+			AgentSessionUuid:       agentSession.Uuid,
+			AgentKind:              agentSession.AgentKind,
+			LinearAgentSessionUuid: input.LinearAgentSessionUuid,
+			IssueUuid:              issue.Uuid,
+		})
+	}
+
+	if strings.TrimSpace(input.PromptBody) == "" {
 		linearWebhookService.appLogger.Info().
 			Str("issue_identifier", issue.Identifier).
 			Str("signal", input.Signal).

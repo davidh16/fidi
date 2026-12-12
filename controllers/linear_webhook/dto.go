@@ -15,7 +15,11 @@ type LinearWebhookRequest struct {
 	AgentActivity *LinearAgentActivity `json:"agentActivity"`
 }
 
+// LinearAgentActivity holds the message in Content.Body. Body is a fallback for an older payload shape.
 type LinearAgentActivity struct {
+	Content struct {
+		Body string `json:"body"`
+	} `json:"content"`
 	Body string `json:"body"`
 	// Signal is "stop" when the person asks the agent to stop.
 	Signal string `json:"signal"`

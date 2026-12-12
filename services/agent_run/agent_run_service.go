@@ -44,6 +44,10 @@ const agentRunInterruptedMessage = "The bridge stopped. I will continue the work
 
 const agentRunContinuedMessage = "The bridge started again. I continue the work."
 
+const agentRunStoppedMessage = "I stopped the work, as you asked. Write a new message to continue."
+
+const noAgentRunToStopMessage = "No work was running or waiting in this session, so there was nothing to stop."
+
 // The agent receives this prompt in its CLI session when the bridge stopped during the run.
 const interruptedAgentRunPrompt = "The bridge stopped while you worked, and it stopped your last command. Check the state of the worktree, and then continue the work."
 
@@ -58,6 +62,7 @@ Your final message is posted to the Linear issue. Summarize what you did, and gi
 
 type AgentRunServiceInterface interface {
 	StartAgentRun(input *StartAgentRunInput) error
+	StopAgentRuns(input *StopAgentRunsInput) error
 	ContinuePendingAgentRuns(ctx context.Context) error
 	WaitForAgentRuns(ctx context.Context) error
 }
@@ -82,6 +87,7 @@ type AgentRunService struct {
 	agentRunQueueMutex       sync.Mutex
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
 	queuedAgentRunsByIssueUuid map[string][]*queuedAgentRun
+	activeAgentRunsByIssueUuid map[string]*queuedAgentRun
 	activeIssueQueues          sync.WaitGroup
 }
 
@@ -91,6 +97,9 @@ type queuedAgentRun struct {
 	pendingAgentRunUuid string
 	// continuesInterruptedRun is set when the bridge stopped during this run before.
 	continuesInterruptedRun bool
+	// cancelAgentRun and stoppedByPerson are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
+	cancelAgentRun  context.CancelFunc
+	stoppedByPerson bool
 }
 
 // NewAgentRunService reads WORKTREES_PATH and AGENT_RUN_TIMEOUT. Agent runs stop when runContext ends.
@@ -144,6 +153,7 @@ func NewAgentRunService(
 		worktreesPath:              worktreesPath,
 		agentRunTimeout:            agentRunTimeout,
 		queuedAgentRunsByIssueUuid: map[string][]*queuedAgentRun{},
+		activeAgentRunsByIssueUuid: map[string]*queuedAgentRun{},
 	}, nil
 }
 
@@ -196,6 +206,78 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 			Body: agentRunQueuedMessage,
 		})
 	}
+
+	return nil
+}
+
+// StopAgentRuns stops the active run of the agent session and removes its waiting runs. Runs of other sessions continue.
+func (agentRunService *AgentRunService) StopAgentRuns(input *StopAgentRunsInput) error {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	agentRunService.agentRunQueueMutex.Lock()
+
+	activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid]
+	activeRunIsStopped := activeAgentRun != nil && activeAgentRun.input.AgentSessionUuid == input.AgentSessionUuid && activeAgentRun.cancelAgentRun != nil
+
+	if activeRunIsStopped {
+		activeAgentRun.stoppedByPerson = true
+		activeAgentRun.cancelAgentRun()
+	}
+
+	keptAgentRuns := []*queuedAgentRun{}
+	removedAgentRuns := []*queuedAgentRun{}
+
+	for _, queuedRun := range agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] {
+		if queuedRun.input.AgentSessionUuid == input.AgentSessionUuid {
+			removedAgentRuns = append(removedAgentRuns, queuedRun)
+		} else {
+			keptAgentRuns = append(keptAgentRuns, queuedRun)
+		}
+	}
+
+	if _, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]; issueHasActiveRun {
+		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = keptAgentRuns
+	}
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	defer cancelStore()
+
+	for _, removedAgentRun := range removedAgentRuns {
+		if err := agentRunService.pendingAgentRunWriteRepo.DeletePendingAgentRun(storeCtx, removedAgentRun.pendingAgentRunUuid); err != nil {
+			return fmt.Errorf("delete a stopped agent run: %w", err)
+		}
+	}
+
+	agentRunService.appLogger.Info().
+		Str("agent_session_uuid", input.AgentSessionUuid).
+		Bool("active_run_stopped", activeRunIsStopped).
+		Int("waiting_runs_removed", len(removedAgentRuns)).
+		Msg("agent runs stopped by the person")
+
+	// runAgent posts the reply of a stopped active run, after the agent has stopped.
+	if activeRunIsStopped {
+		return nil
+	}
+
+	stopReply := agentRunStoppedMessage
+	if len(removedAgentRuns) == 0 {
+		stopReply = noAgentRunToStopMessage
+	}
+
+	agentRunService.postAgentActivityOrLogFailure(&StartAgentRunInput{
+		AgentKind:              input.AgentKind,
+		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
+	}, &infra.LinearAgentActivityContent{
+		Type: infra.ResponseLinearAgentActivityTypeEnum,
+		Body: stopReply,
+	})
 
 	return nil
 }
@@ -336,8 +418,19 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
 	agentRunCtx, cancelAgentRun := context.WithTimeout(agentRunService.runContext, agentRunService.agentRunTimeout)
 	defer cancelAgentRun()
 
+	agentRunService.agentRunQueueMutex.Lock()
+	agentRun.cancelAgentRun = cancelAgentRun
+	agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid] = agentRun
+	agentRunService.agentRunQueueMutex.Unlock()
+
 	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input)
-	if err != nil && agentRunService.runContext.Err() != nil {
+
+	agentRunService.agentRunQueueMutex.Lock()
+	delete(agentRunService.activeAgentRunsByIssueUuid, input.IssueUuid)
+	runIsStoppedByPerson := agentRun.stoppedByPerson
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	if err != nil && agentRunService.runContext.Err() != nil && !runIsStoppedByPerson {
 		agentRunService.appLogger.Info().
 			Str("agent_session_uuid", input.AgentSessionUuid).
 			Msg("agent run stopped by the shutdown of the bridge")
@@ -358,6 +451,15 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
 			Err(err).
 			Str("agent_session_uuid", input.AgentSessionUuid).
 			Msg("failed to delete the stored agent run")
+	}
+
+	if err != nil && runIsStoppedByPerson {
+		agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+			Type: infra.ResponseLinearAgentActivityTypeEnum,
+			Body: agentRunStoppedMessage,
+		})
+
+		return
 	}
 
 	if err != nil {

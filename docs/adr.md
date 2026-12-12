@@ -273,7 +273,7 @@
 ## ADR-031: A message to the same agent on an issue continues its CLI session
 
 - Date: 2026-12-12
-- Status: accepted. The in-memory queue in Effect is replaced by ADR-035.
+- Status: accepted. The in-memory queue in Effect is replaced by ADR-035. The stop in Effect is replaced by ADR-036.
 - Scope: `services/linear_webhook/`, `services/agent_run/`, `infra/agent_cli_client.go`.
 - Decision: When a person writes in a Linear agent session, the bridge continues the CLI session of that agent session. It uses `claude -p --resume <id>` or `codex exec resume <id> -`, in the same worktree. When the agent session has no CLI session yet, the bridge starts a new one. A new agent session of an issue continues the CLI session of the newest earlier session of the same agent on that issue. A different agent starts a new CLI session. A run that comes while the issue has an active run waits in a queue for the issue. The bridge then posts a "thought" that says so. The runs of the queue start one after the other. The bridge ignores a prompt with the "stop" signal or with no text.
 - Why: A follow-up must keep what the agent already knows about the issue. A person also writes to the agent with a new mention in a comment, and Linear makes a new agent session for each mention. Claude cannot continue a Codex session, and Codex cannot continue a Claude session. Two runs in one worktree would change the same files at the same time. A message must not get lost because the agent is busy.
@@ -316,4 +316,14 @@
 - Decision: At startup, before the server takes requests, the bridge starts the stored runs in the order in which they came. A run with `started_at` and a CLI session resumes that session with a prompt to check the worktree and continue. A run with no CLI session starts again with its first prompt.
 - Why: A restart of the bridge must not lose the work that a person asked for. An agent stopped in the middle of a command can leave the worktree in an unknown state, so it must check the state first. The comments wait only 10 seconds, so the bridge hands them over at once instead of storing them separately.
 - Effect: The memory queue now only decides the order of runs while the bridge runs. The database is the source of truth over a restart. A stopped run posts no error to Linear.
+
+## ADR-036: A stop in Linear stops the runs of that agent session only
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/agent_run/`, `services/linear_webhook/`.
+- Decision: When a person stops an agent session in Linear, the bridge stops the active run of that session. It also removes the waiting runs of that session from the queue and from `pending_agent_runs`.
+- Decision: The bridge replies "I stopped the work" as the final message. When nothing ran or waited, it says that there was nothing to stop.
+- Why: A person must be able to stop an agent that works in a wrong direction, without a stop of the bridge. Runs of other agent sessions on the same issue are other requests, so they continue.
+- Effect: The worktree and the CLI session stay. A new message in the session continues the same CLI session. A stopped run posts no error to Linear. Linear sends the stop in `agentActivity.signal`, and the text of a message in `agentActivity.content.body`. The bridge reads `agentActivity.body` only when `content.body` is empty.
 
