@@ -327,3 +327,13 @@
 - Why: A person must be able to stop an agent that works in a wrong direction, without a stop of the bridge. Runs of other agent sessions on the same issue are other requests, so they continue.
 - Effect: The worktree and the CLI session stay. A new message in the session continues the same CLI session. A stopped run posts no error to Linear. Linear sends the stop in `agentActivity.signal`, and the text of a message in `agentActivity.content.body`. The bridge reads `agentActivity.body` only when `content.body` is empty.
 
+
+## ADR-037: A CLI session with a full context hands its work to a fresh CLI session
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `infra/agent_cli_client.go`, `services/agent_run/`.
+- Decision: After each run, the bridge reads the context size of the CLI session. Claude reports the size in the `usage` of each message. Codex reports it only in its session log in `$CODEX_HOME/sessions`, so the bridge reads the last `token_count` there. The `--json` output of Codex has only the sum of all requests of a run, which is much larger than the context.
+- Decision: When the size is `CONTEXT_HANDOFF_TOKENS` (default 250000) or more, the full CLI session writes a handoff document. The bridge then starts a fresh CLI session with the handoff. Every agent session that used the full CLI session then uses the fresh one.
+- Why: A large context makes the agent slow and expensive, and the agent loses track of early details. The bridge acts only after a run, because a stop in the middle of a run can leave the work half done.
+- Effect: The Linear agent session and the issue's main session stay the same. Linear shows a thought before the handoff, and a response after it. Linear shows a session as active until its last activity is a response. When the handoff fails, the agent session keeps the full CLI session. The bridge does not delete the log of the full CLI session; the CLI removes old logs itself. A handoff cannot be stopped from Linear, and it posts no steps.

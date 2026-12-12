@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,12 +60,20 @@ type fakeAgentCLIClient struct {
 	releaseRun       chan struct{}
 	agentRunErr      error
 	// Empty means "Opened pull request 7."
-	finalMessage string
-	agentSteps   []*infra.AgentStep
+	finalMessage  string
+	agentSteps    []*infra.AgentStep
+	contextTokens int
+	// newCliSessionCount numbers the new CLI sessions: cli-session-1, cli-session-2, and so on.
+	newCliSessionCount atomic.Int32
 }
 
 func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRequest *infra.AgentRunRequest) (*infra.AgentRunResult, error) {
-	agentRunRequest.CliSessionStarted("cli-session-1")
+	cliSessionId := agentRunRequest.ResumeCliSessionId
+	if cliSessionId == "" {
+		cliSessionId = fmt.Sprintf("cli-session-%d", fakeAgentCLI.newCliSessionCount.Add(1))
+	}
+
+	agentRunRequest.CliSessionStarted(cliSessionId)
 	fakeAgentCLI.agentRunRequests <- *agentRunRequest
 
 	for _, agentStep := range fakeAgentCLI.agentSteps {
@@ -93,8 +102,9 @@ func (fakeAgentCLI *fakeAgentCLIClient) RunAgent(ctx context.Context, agentRunRe
 	}
 
 	return &infra.AgentRunResult{
-		CliSessionId: "cli-session-1",
-		FinalMessage: finalMessage,
+		CliSessionId:  cliSessionId,
+		FinalMessage:  finalMessage,
+		ContextTokens: fakeAgentCLI.contextTokens,
 	}, nil
 }
 
@@ -633,6 +643,71 @@ func TestStopAgentRuns_Success_WhenRunAfterStopWorks(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum) == 2
 	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestStartAgentRun_Success_WhenFullContextIsHandedOff(t *testing.T) {
+	t.Setenv("CONTEXT_HANDOFF_TOKENS", "250000")
+
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 3),
+		contextTokens:    260000,
+	})
+	ctx := context.Background()
+
+	require.NoError(t, testSetup.testDependencies.CentralRepo.AgentSessionWriteRepo.CreateAgentSession(ctx, &agentSessionModel.AgentSession{
+		Uuid:                   "agent-session-older",
+		IssueUuid:              "issue-1",
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		LinearAgentSessionUuid: "linear-session-older",
+	}))
+	require.NoError(t, testSetup.testDependencies.CentralRepo.AgentSessionWriteRepo.SetCliSessionId(ctx, "agent-session-older", "cli-session-1"))
+
+	startTestAgentRun(t, testSetup)
+
+	firstRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "Fix the bug.", firstRunRequest.Prompt)
+
+	handoffRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Equal(t, "cli-session-1", handoffRequest.ResumeCliSessionId)
+	assert.Contains(t, handoffRequest.Prompt, "Write a handoff document")
+
+	freshCliSessionRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	assert.Empty(t, freshCliSessionRequest.ResumeCliSessionId)
+	assert.Contains(t, freshCliSessionRequest.Prompt, "<handoff>\nOpened pull request 7.\n</handoff>")
+
+	require.Eventually(t, func() bool {
+		for _, postedActivity := range testSetup.fakeLinearClient.PostedActivities() {
+			if postedActivity.ActivityContent.Body == "I continue in a fresh session. It starts from my handoff." {
+				return true
+			}
+		}
+
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+
+	for _, agentSessionUuid := range []string{"agent-session-1", "agent-session-older"} {
+		agentSession, err := testSetup.testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByUuid(ctx, agentSessionUuid)
+		require.NoError(t, err)
+		require.NotNil(t, agentSession.CliSessionId)
+		assert.Equal(t, "cli-session-2", *agentSession.CliSessionId)
+	}
+
+	postedActivities := testSetup.fakeLinearClient.PostedActivities()
+	assert.Equal(t, infra.ResponseLinearAgentActivityTypeEnum, postedActivities[len(postedActivities)-1].ActivityContent.Type)
+	assert.Equal(t, 2, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
+}
+
+func TestStartAgentRun_Success_WhenSmallContextStays(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 3),
+		contextTokens:    249999,
+	})
+
+	startTestAgentRun(t, testSetup)
+	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	assert.Len(t, testSetup.fakeAgentCLI.agentRunRequests, 1)
 }
 
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {

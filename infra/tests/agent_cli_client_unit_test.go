@@ -239,3 +239,30 @@ func TestAgentCLIClient_Success_WhenCodexReportsSteps(t *testing.T) {
 		{Action: "Edited", Parameter: "README.md"},
 	}, agentSteps)
 }
+
+func TestAgentCLIClient_Success_WhenClaudeReportsContextSize(t *testing.T) {
+	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"assistant","parent_tool_use_id":null,"message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":1000,"cache_read_input_tokens":20000,"output_tokens":30},"content":[]}}
+{"type":"assistant","parent_tool_use_id":"tool-1","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":90000,"output_tokens":5},"content":[]}}
+{"type":"result","is_error":false,"result":"Done."}
+`)
+
+	assert.Equal(t, 21032, agentRunResult.ContextTokens)
+}
+
+func TestAgentCLIClient_Success_WhenCodexLogHoldsContextSize(t *testing.T) {
+	codexHomePath := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHomePath)
+
+	codexLogFolderPath := filepath.Join(codexHomePath, "sessions", "2026", "12", "12")
+	require.NoError(t, os.MkdirAll(codexLogFolderPath, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(codexLogFolderPath, "rollout-2026-12-12T11-05-56-codex-thread-1.jsonl"), []byte(`{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30000,"cached_input_tokens":25000,"output_tokens":100}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":41000,"cached_input_tokens":40000,"output_tokens":200}}}}
+`), 0o600))
+
+	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}
+`)
+
+	assert.Equal(t, 41200, agentRunResult.ContextTokens)
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,8 @@ import (
 )
 
 const defaultAgentRunTimeout = 2 * time.Hour
+
+const defaultContextHandoffTokens = 250000
 
 // The bridge gives Linear this long to accept one reply.
 const linearReplyTimeout = 10 * time.Second
@@ -47,6 +50,26 @@ const agentRunContinuedMessage = "The bridge started again. I continue the work.
 const agentRunStoppedMessage = "I stopped the work, as you asked. Write a new message to continue."
 
 const noAgentRunToStopMessage = "No work was running or waiting in this session, so there was nothing to stop."
+
+const contextHandoffStartedMessageFormat = "My context has %d tokens, so I write a handoff and continue in a fresh session."
+
+const contextHandoffFinishedMessage = "I continue in a fresh session. It starts from my handoff."
+
+const contextHandoffFailedMessage = "The handoff to a fresh session failed, so I keep the current session."
+
+// The agent receives this prompt in its full CLI session. Its final message becomes the first prompt of the fresh session.
+const contextHandoffPrompt = `Your context is large, so a fresh session will continue your work on this issue. Write a handoff document for that session.
+Include the goal, what is done, what is still open, the decisions and their reasons, the important files, and the state of the branch and the pull request.
+Do not change any file. Your final message is the handoff document, and nothing else.`
+
+// The verb takes the handoff document.
+const freshCliSessionPromptFormat = `You continue the work of an earlier session on this issue. Its handoff document follows.
+
+<handoff>
+%s
+</handoff>
+
+Read the handoff, and check the state of the worktree. Do not start new work. Reply only with "Ready."`
 
 // The agent receives this prompt in its CLI session when the bridge stopped during the run.
 const interruptedAgentRunPrompt = "The bridge stopped while you worked, and it stopped your last command. Check the state of the worktree, and then continue the work."
@@ -84,6 +107,7 @@ type AgentRunService struct {
 	githubAppClientRegistry  *infra.GithubAppClientRegistry
 	worktreesPath            string
 	agentRunTimeout          time.Duration
+	contextHandoffTokens     int
 	agentRunQueueMutex       sync.Mutex
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
 	queuedAgentRunsByIssueUuid map[string][]*queuedAgentRun
@@ -102,7 +126,7 @@ type queuedAgentRun struct {
 	stoppedByPerson bool
 }
 
-// NewAgentRunService reads WORKTREES_PATH and AGENT_RUN_TIMEOUT. Agent runs stop when runContext ends.
+// NewAgentRunService reads WORKTREES_PATH, AGENT_RUN_TIMEOUT and CONTEXT_HANDOFF_TOKENS. Agent runs stop when runContext ends.
 func NewAgentRunService(
 	runContext context.Context,
 	inputValidator *validator.Validator,
@@ -135,6 +159,17 @@ func NewAgentRunService(
 		agentRunTimeout = parsedAgentRunTimeout
 	}
 
+	contextHandoffTokens := defaultContextHandoffTokens
+
+	if contextHandoffTokensText := os.Getenv("CONTEXT_HANDOFF_TOKENS"); contextHandoffTokensText != "" {
+		parsedContextHandoffTokens, err := strconv.Atoi(contextHandoffTokensText)
+		if err != nil || parsedContextHandoffTokens <= 0 {
+			return nil, fmt.Errorf("set CONTEXT_HANDOFF_TOKENS to a positive number such as 250000, not %q", contextHandoffTokensText)
+		}
+
+		contextHandoffTokens = parsedContextHandoffTokens
+	}
+
 	return &AgentRunService{
 		runContext:                 runContext,
 		inputValidator:             inputValidator,
@@ -152,6 +187,7 @@ func NewAgentRunService(
 		githubAppClientRegistry:    githubAppClientRegistry,
 		worktreesPath:              worktreesPath,
 		agentRunTimeout:            agentRunTimeout,
+		contextHandoffTokens:       contextHandoffTokens,
 		queuedAgentRunsByIssueUuid: map[string][]*queuedAgentRun{},
 		activeAgentRunsByIssueUuid: map[string]*queuedAgentRun{},
 	}, nil
@@ -423,7 +459,7 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
 	agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid] = agentRun
 	agentRunService.agentRunQueueMutex.Unlock()
 
-	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input)
+	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input, true)
 
 	agentRunService.agentRunQueueMutex.Lock()
 	delete(agentRunService.activeAgentRunsByIssueUuid, input.IssueUuid)
@@ -479,6 +515,7 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
 	agentRunService.appLogger.Info().
 		Str("agent_session_uuid", input.AgentSessionUuid).
 		Str("cli_session_id", agentRunResult.CliSessionId).
+		Int("context_tokens", agentRunResult.ContextTokens).
 		Msg("agent run finished")
 
 	finalActivityContent := &infra.LinearAgentActivityContent{
@@ -493,10 +530,87 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) {
 	}
 
 	agentRunService.postAgentActivityOrLogFailure(input, finalActivityContent)
+
+	if agentRunResult.ContextTokens >= agentRunService.contextHandoffTokens {
+		agentRunService.handOffToFreshCliSession(input, agentRunResult)
+	}
 }
 
-// executeAgentRun prepares the worktree of the issue and runs the agent in it.
-func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Context, input *StartAgentRunInput) (*infra.AgentRunResult, error) {
+// handOffToFreshCliSession asks the full CLI session for a handoff, and starts a fresh CLI session with it.
+// Its last reply is a response, because Linear shows a session as active until its last activity is a response.
+// All agent sessions that used the full CLI session then use the fresh one.
+func (agentRunService *AgentRunService) handOffToFreshCliSession(input *StartAgentRunInput, fullAgentRunResult *infra.AgentRunResult) {
+	agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+		Type: infra.ThoughtLinearAgentActivityTypeEnum,
+		Body: fmt.Sprintf(contextHandoffStartedMessageFormat, fullAgentRunResult.ContextTokens),
+	})
+
+	handoffCtx, cancelHandoff := context.WithTimeout(agentRunService.runContext, agentRunService.agentRunTimeout)
+	defer cancelHandoff()
+
+	handoffInput := *input
+	handoffInput.Prompt = contextHandoffPrompt
+	handoffInput.ResumeCliSession = true
+
+	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &handoffInput, false)
+	if err != nil {
+		agentRunService.failContextHandoff(input, fullAgentRunResult.CliSessionId, fmt.Errorf("write the handoff: %w", err))
+		return
+	}
+
+	freshCliSessionInput := *input
+	freshCliSessionInput.Prompt = fmt.Sprintf(freshCliSessionPromptFormat, handoffResult.FinalMessage)
+	freshCliSessionInput.ResumeCliSession = false
+
+	freshCliSessionResult, err := agentRunService.executeAgentRun(handoffCtx, &freshCliSessionInput, false)
+	if err != nil {
+		agentRunService.failContextHandoff(input, fullAgentRunResult.CliSessionId, fmt.Errorf("start the fresh session: %w", err))
+		return
+	}
+
+	if err := agentRunService.agentSessionWriteRepo.ReplaceCliSessionId(handoffCtx, fullAgentRunResult.CliSessionId, freshCliSessionResult.CliSessionId); err != nil {
+		agentRunService.failContextHandoff(input, fullAgentRunResult.CliSessionId, fmt.Errorf("store the fresh session: %w", err))
+		return
+	}
+
+	agentRunService.appLogger.Info().
+		Str("agent_session_uuid", input.AgentSessionUuid).
+		Str("full_cli_session_id", fullAgentRunResult.CliSessionId).
+		Str("fresh_cli_session_id", freshCliSessionResult.CliSessionId).
+		Int("context_tokens", fullAgentRunResult.ContextTokens).
+		Msg("context handed off to a fresh CLI session")
+
+	agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+		Type: infra.ResponseLinearAgentActivityTypeEnum,
+		Body: contextHandoffFinishedMessage,
+	})
+}
+
+// failContextHandoff puts the full CLI session back on the agent session, because the fresh session may have replaced it.
+func (agentRunService *AgentRunService) failContextHandoff(input *StartAgentRunInput, fullCliSessionId string, handoffErr error) {
+	agentRunService.appLogger.Error().
+		Err(handoffErr).
+		Str("agent_session_uuid", input.AgentSessionUuid).
+		Msg("context handoff failed")
+
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	defer cancelStore()
+
+	if err := agentRunService.agentSessionWriteRepo.SetCliSessionId(storeCtx, input.AgentSessionUuid, fullCliSessionId); err != nil {
+		agentRunService.appLogger.Error().
+			Err(err).
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("failed to restore the CLI session after a failed handoff")
+	}
+
+	agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
+		Type: infra.ResponseLinearAgentActivityTypeEnum,
+		Body: contextHandoffFailedMessage,
+	})
+}
+
+// executeAgentRun prepares the worktree of the issue and runs the agent in it. A run of the bridge itself, such as a handoff, posts no steps.
+func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Context, input *StartAgentRunInput, agentStepsArePosted bool) (*infra.AgentRunResult, error) {
 	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(agentRunCtx, input.IssueUuid)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue: %w", err)
@@ -619,6 +733,10 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		BridgeInstructions: fmt.Sprintf(bridgeInstructionsFormat, issue.Identifier, branchName, githubLogin.botIdentity.Login),
 		AgentEnvironment:   githubLogin.agentEnvironment(),
 		AgentStepTaken: func(agentStep *infra.AgentStep) {
+			if !agentStepsArePosted {
+				return
+			}
+
 			select {
 			case waitingAgentSteps <- agentStep:
 			default:
