@@ -8,4 +8,6 @@ type StartAgentRunInput struct {
 	LinearAgentSessionUuid string                          `validate:"required"`
 	IssueUuid              string                          `validate:"required"`
 	Prompt                 string                          `validate:"required"`
+	// ResumeCliSession continues the CLI session of the agent session, when it has one.
+	ResumeCliSession bool
 }

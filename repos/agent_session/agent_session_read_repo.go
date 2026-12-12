@@ -10,6 +10,7 @@ import (
 
 type AgentSessionReadRepoInterface interface {
 	GetAgentSessionByLinearAgentSessionUuid(ctx context.Context, linearAgentSessionUuid string) (*agentSessionModel.AgentSession, error)
+	GetNewestAgentSessionWithCliSession(ctx context.Context, issueUuid string, agentKind agentSessionModel.AgentKindEnum) (*agentSessionModel.AgentSession, error)
 }
 
 type AgentSessionReadRepo struct {
@@ -28,6 +29,22 @@ func (agentSessionReadRepo *AgentSessionReadRepo) GetAgentSessionByLinearAgentSe
 
 	err := agentSessionReadRepo.database.WithContext(ctx).
 		Where("linear_agent_session_uuid = ?", linearAgentSessionUuid).
+		Limit(1).
+		Find(&agentSessions).Error
+	if err != nil || len(agentSessions) == 0 {
+		return nil, err
+	}
+
+	return &agentSessions[0], nil
+}
+
+// GetNewestAgentSessionWithCliSession returns nil and no error when no session of agentKind on the issue has a CLI session.
+func (agentSessionReadRepo *AgentSessionReadRepo) GetNewestAgentSessionWithCliSession(ctx context.Context, issueUuid string, agentKind agentSessionModel.AgentKindEnum) (*agentSessionModel.AgentSession, error) {
+	var agentSessions []agentSessionModel.AgentSession
+
+	err := agentSessionReadRepo.database.WithContext(ctx).
+		Where("issue_uuid = ? AND agent_kind = ? AND cli_session_id IS NOT NULL", issueUuid, agentKind).
+		Order("created_at DESC").
 		Limit(1).
 		Find(&agentSessions).Error
 	if err != nil || len(agentSessions) == 0 {

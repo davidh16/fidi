@@ -27,6 +27,12 @@ func writeFakeCLI(t *testing.T, scriptBody string) string {
 func runFakeAgent(t *testing.T, ctx context.Context, agentKind agentSessionModel.AgentKindEnum, scriptBody string) (*infra.AgentRunResult, []string, error) {
 	t.Helper()
 
+	return runFakeAgentWithResume(t, ctx, agentKind, "", scriptBody)
+}
+
+func runFakeAgentWithResume(t *testing.T, ctx context.Context, agentKind agentSessionModel.AgentKindEnum, resumeCliSessionId string, scriptBody string) (*infra.AgentRunResult, []string, error) {
+	t.Helper()
+
 	fakeCLIPath := writeFakeCLI(t, scriptBody)
 	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
 
@@ -34,6 +40,7 @@ func runFakeAgent(t *testing.T, ctx context.Context, agentKind agentSessionModel
 
 	agentRunResult, err := agentCLIClient.RunAgent(ctx, &infra.AgentRunRequest{
 		AgentKind:          agentKind,
+		ResumeCliSessionId: resumeCliSessionId,
 		WorkingDirectory:   t.TempDir(),
 		Prompt:             "Fix the bug.",
 		BridgeInstructions: "Work only here.",
@@ -116,4 +123,56 @@ func TestAgentCLIClient_Failure_WhenRunIsCancelled(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "stopped")
 	assert.Less(t, time.Since(startedAt), 5*time.Second)
+}
+
+// The fake CLI of the resume tests reports its arguments and its prompt as the final message.
+func TestAgentCLIClient_Success_WhenClaudeResumesSession(t *testing.T) {
+	fakeCLIPath := writeFakeCLI(t, `echo "{\"type\":\"result\",\"is_error\":false,\"result\":\"$*\"}"`)
+	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
+
+	startedCliSessionIds := []string{}
+
+	agentRunResult, err := agentCLIClient.RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:          agentSessionModel.ClaudeAgentKindEnum,
+		ResumeCliSessionId: "claude-session-1",
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Also add a test.",
+		BridgeInstructions: "Work only here.",
+		CliSessionStarted: func(cliSessionId string) {
+			startedCliSessionIds = append(startedCliSessionIds, cliSessionId)
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, agentRunResult.FinalMessage, "--resume claude-session-1")
+	assert.NotContains(t, agentRunResult.FinalMessage, "--session-id")
+	assert.Equal(t, "claude-session-1", agentRunResult.CliSessionId)
+	assert.Equal(t, []string{"claude-session-1"}, startedCliSessionIds)
+}
+
+func TestAgentCLIClient_Success_WhenCodexResumesSession(t *testing.T) {
+	fakeCLIPath := filepath.Join(t.TempDir(), "fake-cli")
+	require.NoError(t, os.WriteFile(fakeCLIPath, []byte(`#!/bin/sh
+codexPrompt=$(cat)
+echo "{\"type\":\"thread.started\",\"thread_id\":\"codex-thread-1\"}"
+echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"args=$* prompt=$codexPrompt\"}}"
+`), 0o700))
+	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
+
+	startedCliSessionIds := []string{}
+
+	agentRunResult, err := agentCLIClient.RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:          agentSessionModel.CodexAgentKindEnum,
+		ResumeCliSessionId: "codex-thread-1",
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Also add a test.",
+		BridgeInstructions: "Work only here.",
+		CliSessionStarted: func(cliSessionId string) {
+			startedCliSessionIds = append(startedCliSessionIds, cliSessionId)
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "args=exec resume --json --dangerously-bypass-approvals-and-sandbox codex-thread-1 - prompt=Also add a test.", agentRunResult.FinalMessage)
+	assert.Empty(t, startedCliSessionIds)
 }

@@ -25,7 +25,7 @@ const defaultAgentRunTimeout = 2 * time.Hour
 // The bridge gives Linear this long to accept one reply.
 const linearReplyTimeout = 10 * time.Second
 
-const agentStillWorkingMessage = "The agent still works on this issue. Send your message again when it has answered."
+const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
 
 // The verbs take the issue identifier, the branch name and the login of the GitHub App bot.
 const bridgeInstructionsFormat = `You work on Linear issue %[1]s, and no person watches you. Do not ask questions. When something is unclear, choose a reasonable option and explain it in your final message.
@@ -45,6 +45,7 @@ type AgentRunService struct {
 	projectReadRepo         projectRepo.ProjectReadRepoInterface
 	issueReadRepo           issueRepo.IssueReadRepoInterface
 	issueWriteRepo          issueRepo.IssueWriteRepoInterface
+	agentSessionReadRepo    agentSessionRepo.AgentSessionReadRepoInterface
 	agentSessionWriteRepo   agentSessionRepo.AgentSessionWriteRepoInterface
 	gitClient               infra.GitClientInterface
 	agentCLIClient          infra.AgentCLIClientInterface
@@ -52,8 +53,9 @@ type AgentRunService struct {
 	githubAppClientRegistry *infra.GithubAppClientRegistry
 	worktreesPath           string
 	agentRunTimeout         time.Duration
-	activeIssueRunsMutex    sync.Mutex
-	issueUuidsWithActiveRun map[string]struct{}
+	agentRunQueueMutex      sync.Mutex
+	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
+	queuedAgentRunsByIssueUuid map[string][]*StartAgentRunInput
 }
 
 // NewAgentRunService reads WORKTREES_PATH and AGENT_RUN_TIMEOUT. Agent runs stop when runContext ends.
@@ -64,6 +66,7 @@ func NewAgentRunService(
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
 	issueReadRepo issueRepo.IssueReadRepoInterface,
 	issueWriteRepo issueRepo.IssueWriteRepoInterface,
+	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
 	agentSessionWriteRepo agentSessionRepo.AgentSessionWriteRepoInterface,
 	gitClient infra.GitClientInterface,
 	agentCLIClient infra.AgentCLIClientInterface,
@@ -87,24 +90,25 @@ func NewAgentRunService(
 	}
 
 	return &AgentRunService{
-		runContext:              runContext,
-		inputValidator:          inputValidator,
-		appLogger:               appLogger,
-		projectReadRepo:         projectReadRepo,
-		issueReadRepo:           issueReadRepo,
-		issueWriteRepo:          issueWriteRepo,
-		agentSessionWriteRepo:   agentSessionWriteRepo,
-		gitClient:               gitClient,
-		agentCLIClient:          agentCLIClient,
-		linearClientRegistry:    linearClientRegistry,
-		githubAppClientRegistry: githubAppClientRegistry,
-		worktreesPath:           worktreesPath,
-		agentRunTimeout:         agentRunTimeout,
-		issueUuidsWithActiveRun: map[string]struct{}{},
+		runContext:                 runContext,
+		inputValidator:             inputValidator,
+		appLogger:                  appLogger,
+		projectReadRepo:            projectReadRepo,
+		issueReadRepo:              issueReadRepo,
+		issueWriteRepo:             issueWriteRepo,
+		agentSessionReadRepo:       agentSessionReadRepo,
+		agentSessionWriteRepo:      agentSessionWriteRepo,
+		gitClient:                  gitClient,
+		agentCLIClient:             agentCLIClient,
+		linearClientRegistry:       linearClientRegistry,
+		githubAppClientRegistry:    githubAppClientRegistry,
+		worktreesPath:              worktreesPath,
+		agentRunTimeout:            agentRunTimeout,
+		queuedAgentRunsByIssueUuid: map[string][]*StartAgentRunInput{},
 	}, nil
 }
 
-// StartAgentRun starts the agent in the background and returns at once. Each issue has at most one run.
+// StartAgentRun starts the agent in the background and returns at once. Each issue has at most one run, and later runs wait in a queue.
 func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput) error {
 	if err := agentRunService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -114,34 +118,56 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 		)
 	}
 
-	agentRunService.activeIssueRunsMutex.Lock()
-	_, issueHasActiveRun := agentRunService.issueUuidsWithActiveRun[input.IssueUuid]
-	if !issueHasActiveRun {
-		agentRunService.issueUuidsWithActiveRun[input.IssueUuid] = struct{}{}
-	}
-	agentRunService.activeIssueRunsMutex.Unlock()
+	agentRunService.agentRunQueueMutex.Lock()
+	queuedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]
+	agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = queuedAgentRuns
 
 	if issueHasActiveRun {
+		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = append(queuedAgentRuns, input)
+	}
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	if issueHasActiveRun {
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("agent run queued")
+
 		agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
-			Type: infra.ErrorLinearAgentActivityTypeEnum,
-			Body: agentStillWorkingMessage,
+			Type: infra.ThoughtLinearAgentActivityTypeEnum,
+			Body: agentRunQueuedMessage,
 		})
 
 		return nil
 	}
 
-	go agentRunService.runAgentInBackground(input)
+	go agentRunService.runIssueQueueInBackground(input)
 
 	return nil
 }
 
-func (agentRunService *AgentRunService) runAgentInBackground(input *StartAgentRunInput) {
-	defer func() {
-		agentRunService.activeIssueRunsMutex.Lock()
-		delete(agentRunService.issueUuidsWithActiveRun, input.IssueUuid)
-		agentRunService.activeIssueRunsMutex.Unlock()
-	}()
+// runIssueQueueInBackground runs firstInput, and then each run that waits for the same issue.
+func (agentRunService *AgentRunService) runIssueQueueInBackground(firstInput *StartAgentRunInput) {
+	nextInput := firstInput
 
+	for nextInput != nil {
+		agentRunService.runAgent(nextInput)
+
+		agentRunService.agentRunQueueMutex.Lock()
+		queuedAgentRuns := agentRunService.queuedAgentRunsByIssueUuid[firstInput.IssueUuid]
+		nextInput = nil
+
+		if len(queuedAgentRuns) == 0 {
+			delete(agentRunService.queuedAgentRunsByIssueUuid, firstInput.IssueUuid)
+		} else {
+			nextInput = queuedAgentRuns[0]
+			agentRunService.queuedAgentRunsByIssueUuid[firstInput.IssueUuid] = queuedAgentRuns[1:]
+		}
+		agentRunService.agentRunQueueMutex.Unlock()
+	}
+}
+
+// runAgent runs one agent and posts its answer or its failure to Linear.
+func (agentRunService *AgentRunService) runAgent(input *StartAgentRunInput) {
 	agentRunCtx, cancelAgentRun := context.WithTimeout(agentRunService.runContext, agentRunService.agentRunTimeout)
 	defer cancelAgentRun()
 
@@ -229,6 +255,19 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		return nil, fmt.Errorf("store the worktree of the issue: %w", err)
 	}
 
+	resumeCliSessionId := ""
+
+	if input.ResumeCliSession {
+		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(agentRunCtx, input.LinearAgentSessionUuid)
+		if err != nil {
+			return nil, fmt.Errorf("read the agent session: %w", err)
+		}
+
+		if agentSession != nil && agentSession.CliSessionId != nil {
+			resumeCliSessionId = *agentSession.CliSessionId
+		}
+	}
+
 	githubAppClient, err := agentRunService.githubAppClientRegistry.GetGithubAppClient(input.AgentKind)
 	if err != nil {
 		return nil, err
@@ -257,10 +296,12 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		Str("agent_kind", string(input.AgentKind)).
 		Str("issue_identifier", issue.Identifier).
 		Str("github_login", githubLogin.botIdentity.Login).
+		Str("resumed_cli_session_id", resumeCliSessionId).
 		Msg("agent run started")
 
 	return agentRunService.agentCLIClient.RunAgent(agentRunCtx, &infra.AgentRunRequest{
 		AgentKind:          input.AgentKind,
+		ResumeCliSessionId: resumeCliSessionId,
 		WorkingDirectory:   worktreePath,
 		Prompt:             input.Prompt,
 		BridgeInstructions: fmt.Sprintf(bridgeInstructionsFormat, issue.Identifier, branchName, githubLogin.botIdentity.Login),

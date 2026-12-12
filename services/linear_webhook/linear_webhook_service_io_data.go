@@ -16,4 +16,6 @@ type RouteAgentSessionPromptInput struct {
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	DeliveryUuid           string                          `validate:"required"`
 	LinearAgentSessionUuid string                          `validate:"required"`
+	PromptBody             string
+	Signal                 string
 }

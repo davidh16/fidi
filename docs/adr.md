@@ -246,7 +246,7 @@
 ## ADR-028: Agents run in the background with no permission checks
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. The error reply for an issue with an active run is replaced by ADR-031.
 - Scope: `services/agent_run/`, `infra/agent_cli_client.go`.
 - Decision: The bridge runs `claude -p` with `--dangerously-skip-permissions`, or `codex exec` with `--dangerously-bypass-approvals-and-sandbox`. The run starts after the webhook has answered. Each issue has at most one run at a time. A run stops after `AGENT_RUN_TIMEOUT`, which is 2 hours when it is empty. The bridge stops the whole process group with SIGTERM, and kills it after 10 seconds. The agent does not see the settings of the bridge.
 - Why: No person watches the run, so a permission question would stop it. A hung agent must not run forever. The settings of the bridge hold its secrets.
@@ -269,3 +269,12 @@
 - Decision: Claude and Codex each have a GitHub App. Before a run, the bridge creates an installation token of the agent's app. The token works only on the repository of the project, with write access to code and pull requests. The bridge writes the token into a `gh` settings folder that belongs to the run. `git` gets the same token through `gh auth git-credential`. The bot user of the app is the author and committer of new commits. The bridge renews the token 15 minutes before it expires, and deletes the folder when the run ends.
 - Why: The work of an agent must not show as the work of a person. Pull requests and commits must show which agent made them. An installation token is valid for one hour, but a run can take longer. `gh` and `git` read the folder again at each command, so a renewed token takes effect at once. An environment variable cannot change while the agent runs.
 - Effect: An agent with no GitHub App cannot run, and its run fails with an error in Linear. The settings are `GITHUB_<AGENT>_APP_ID` and `GITHUB_<AGENT>_APP_PRIVATE_KEY_PATH`. The bridge hides all `GITHUB_`, `GH_`, `GIT_CONFIG`, `GIT_AUTHOR_` and `GIT_COMMITTER_` entries from the agent. It also switches off the system git settings, so the keychain login of the person is not used. The Mac needs the `gh` CLI, but no `gh` login. The bridge still fetches the clone with the git login of the person.
+
+## ADR-031: A message to the same agent on an issue continues its CLI session
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `services/linear_webhook/`, `services/agent_run/`, `infra/agent_cli_client.go`.
+- Decision: When a person writes in a Linear agent session, the bridge continues the CLI session of that agent session. It uses `claude -p --resume <id>` or `codex exec resume <id> -`, in the same worktree. When the agent session has no CLI session yet, the bridge starts a new one. A new agent session of an issue continues the CLI session of the newest earlier session of the same agent on that issue. A different agent starts a new CLI session. A run that comes while the issue has an active run waits in a queue for the issue. The bridge then posts a "thought" that says so. The runs of the queue start one after the other. The bridge ignores a prompt with the "stop" signal or with no text.
+- Why: A follow-up must keep what the agent already knows about the issue. A person also writes to the agent with a new mention in a comment, and Linear makes a new agent session for each mention. Claude cannot continue a Codex session, and Codex cannot continue a Claude session. Two runs in one worktree would change the same files at the same time. A message must not get lost because the agent is busy.
+- Effect: The queue is in memory, so a restart of the bridge loses it. The answer goes to the agent session in which the person wrote. Linear does not document the JSON path of the "stop" signal, so the bridge reads `agentActivity.signal`. A stop does not yet stop an active run.

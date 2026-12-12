@@ -187,6 +187,7 @@ func newAgentRunTestSetupWithGithubApps(t *testing.T, fakeAgentCLI *fakeAgentCLI
 		testDependencies.CentralRepo.ProjectReadRepo,
 		testDependencies.CentralRepo.IssueReadRepo,
 		testDependencies.CentralRepo.IssueWriteRepo,
+		testDependencies.CentralRepo.AgentSessionReadRepo,
 		testDependencies.CentralRepo.AgentSessionWriteRepo,
 		infra.NewGitClient(),
 		fakeAgentCLI,
@@ -216,6 +217,31 @@ func startTestAgentRun(t *testing.T, testSetup *agentRunTestSetup) {
 		IssueUuid:              "issue-1",
 		Prompt:                 "Fix the bug.",
 	}))
+}
+
+func startTestFollowUpRun(t *testing.T, testSetup *agentRunTestSetup) {
+	t.Helper()
+
+	require.NoError(t, testSetup.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+		AgentSessionUuid:       "agent-session-1",
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		LinearAgentSessionUuid: "linear-session-1",
+		IssueUuid:              "issue-1",
+		Prompt:                 "Also add a test.",
+		ResumeCliSession:       true,
+	}))
+}
+
+func countActivitiesOfType(fakeLinearClient *infrastructure.FakeLinearClient, activityType infra.LinearAgentActivityTypeEnum) int {
+	activityCount := 0
+
+	for _, postedActivity := range fakeLinearClient.PostedActivities() {
+		if postedActivity.ActivityContent.Type == activityType {
+			activityCount++
+		}
+	}
+
+	return activityCount
 }
 
 func waitForActivityType(t *testing.T, fakeLinearClient *infrastructure.FakeLinearClient, activityType infra.LinearAgentActivityTypeEnum) infrastructure.PostedLinearActivity {
@@ -332,22 +358,43 @@ func TestStartAgentRun_Success_WhenSecondRunReusesWorktree(t *testing.T) {
 	assert.Equal(t, infra.ResponseLinearAgentActivityTypeEnum, testSetup.fakeLinearClient.PostedActivities()[1].ActivityContent.Type)
 }
 
-func TestStartAgentRun_Success_WhenIssueAlreadyHasActiveRun(t *testing.T) {
+func TestStartAgentRun_Success_WhenFollowUpWaitsForActiveRun(t *testing.T) {
 	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
-		agentRunRequests: make(chan infra.AgentRunRequest, 1),
+		agentRunRequests: make(chan infra.AgentRunRequest, 2),
 		releaseRun:       make(chan struct{}),
 	})
 
 	startTestAgentRun(t, testSetup)
-	<-testSetup.fakeAgentCLI.agentRunRequests
+	firstAgentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
 
-	startTestAgentRun(t, testSetup)
+	startTestFollowUpRun(t, testSetup)
 
-	errorActivity := waitForActivityType(t, testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum)
-	assert.Contains(t, errorActivity.ActivityContent.Body, "still works")
+	queuedActivity := waitForActivityType(t, testSetup.fakeLinearClient, infra.ThoughtLinearAgentActivityTypeEnum)
+	assert.Contains(t, queuedActivity.ActivityContent.Body, "when the current run ends")
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
 
 	close(testSetup.fakeAgentCLI.releaseRun)
+
+	secondAgentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+
+	require.Eventually(t, func() bool {
+		return countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum) == 2
+	}, 10*time.Second, 20*time.Millisecond)
+
+	assert.Empty(t, firstAgentRunRequest.ResumeCliSessionId)
+	assert.Equal(t, "Also add a test.", secondAgentRunRequest.Prompt)
+	assert.Equal(t, "cli-session-1", secondAgentRunRequest.ResumeCliSessionId)
+}
+
+func TestStartAgentRun_Success_WhenFollowUpHasNoCliSessionYet(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	startTestFollowUpRun(t, testSetup)
+
 	waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	agentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+
+	assert.Empty(t, agentRunRequest.ResumeCliSessionId)
 }
 
 func TestStartAgentRun_Failure_WhenAgentFails(t *testing.T) {
@@ -365,7 +412,7 @@ func TestStartAgentRun_Failure_WhenAgentFails(t *testing.T) {
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 	t.Setenv("WORKTREES_PATH", "worktrees")
 
-	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	require.Error(t, err)
 }

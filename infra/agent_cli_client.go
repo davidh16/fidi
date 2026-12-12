@@ -44,7 +44,9 @@ type AgentCLIClientInterface interface {
 }
 
 type AgentRunRequest struct {
-	AgentKind          agentSessionModel.AgentKindEnum
+	AgentKind agentSessionModel.AgentKindEnum
+	// ResumeCliSessionId continues that CLI session. Empty starts a new session.
+	ResumeCliSessionId string
 	WorkingDirectory   string
 	Prompt             string
 	BridgeInstructions string
@@ -91,33 +93,39 @@ func NewAgentCLIClient(claudeExecutable string, codexExecutable string) *AgentCL
 func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequest *AgentRunRequest) (*AgentRunResult, error) {
 	var agentCommand *exec.Cmd
 
-	cliSessionId := ""
+	cliSessionId := agentRunRequest.ResumeCliSessionId
 
 	switch agentRunRequest.AgentKind {
 	case agentSessionModel.ClaudeAgentKindEnum:
-		cliSessionId = uuid.NewString()
-
-		agentCommand = exec.CommandContext(
-			ctx,
-			agentCLIClient.claudeExecutable,
+		claudeArgs := []string{
 			"-p",
 			"--output-format", "stream-json",
 			"--verbose",
 			"--dangerously-skip-permissions",
-			"--session-id", cliSessionId,
 			"--append-system-prompt", agentRunRequest.BridgeInstructions,
-		)
+		}
+
+		if cliSessionId == "" {
+			cliSessionId = uuid.NewString()
+			claudeArgs = append(claudeArgs, "--session-id", cliSessionId)
+		} else {
+			claudeArgs = append(claudeArgs, "--resume", cliSessionId)
+		}
+
+		agentCommand = exec.CommandContext(ctx, agentCLIClient.claudeExecutable, claudeArgs...)
 		agentCommand.Stdin = strings.NewReader(agentRunRequest.Prompt)
 	case agentSessionModel.CodexAgentKindEnum:
-		agentCommand = exec.CommandContext(
-			ctx,
-			agentCLIClient.codexExecutable,
-			"exec",
-			"--json",
-			"--dangerously-bypass-approvals-and-sandbox",
-			"-",
-		)
-		agentCommand.Stdin = strings.NewReader(agentRunRequest.BridgeInstructions + "\n\n" + agentRunRequest.Prompt)
+		codexArgs := []string{"exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-"}
+		codexPrompt := agentRunRequest.BridgeInstructions + "\n\n" + agentRunRequest.Prompt
+
+		// A resumed Codex session already holds the bridge instructions from its first prompt.
+		if cliSessionId != "" {
+			codexArgs = []string{"exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", cliSessionId, "-"}
+			codexPrompt = agentRunRequest.Prompt
+		}
+
+		agentCommand = exec.CommandContext(ctx, agentCLIClient.codexExecutable, codexArgs...)
+		agentCommand.Stdin = strings.NewReader(codexPrompt)
 	default:
 		return nil, fmt.Errorf("unknown agent kind %q", agentRunRequest.AgentKind)
 	}
@@ -160,7 +168,7 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 		return nil, fmt.Errorf("start the %s CLI: %w", agentRunRequest.AgentKind, err)
 	}
 
-	if cliSessionId != "" {
+	if agentRunRequest.AgentKind == agentSessionModel.ClaudeAgentKindEnum {
 		agentRunRequest.CliSessionStarted(cliSessionId)
 	}
 
@@ -183,8 +191,10 @@ func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequ
 			finalMessage = outputLine.Result
 			resultIsError = outputLine.IsError
 		case "thread.started":
-			cliSessionId = outputLine.ThreadId
-			agentRunRequest.CliSessionStarted(cliSessionId)
+			if outputLine.ThreadId != cliSessionId {
+				cliSessionId = outputLine.ThreadId
+				agentRunRequest.CliSessionStarted(cliSessionId)
+			}
 		case "item.completed":
 			if outputLine.Item != nil && outputLine.Item.Type == "agent_message" {
 				finalMessage = outputLine.Item.Text

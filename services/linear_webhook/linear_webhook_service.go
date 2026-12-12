@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/davidh16/coding-agent-bridge/infra"
@@ -31,6 +32,12 @@ const (
 	projectNotSetUpMessage          = "The project of this issue is not set up in the bridge. Add it with `coding-agent-bridge project add`."
 	agentSessionWithoutIssueMessage = "This agent session has no issue, so the bridge cannot work on it. Delegate an issue to the agent."
 )
+
+// The verb takes the message that the person wrote in the Linear agent session.
+const linearFollowUpPromptFormat = "The person wrote this new message in the Linear agent session:\n\n%s"
+
+// Linear sets this signal on a prompt when the person asks the agent to stop.
+const linearStopSignal = "stop"
 
 type LinearWebhookServiceInterface interface {
 	RegisterAgentSession(ctx context.Context, input *RegisterAgentSessionInput) error
@@ -181,6 +188,18 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
 	}
 
+	// A new mention of the same agent continues the CLI session of its newest earlier session on the issue.
+	if existingIssue != nil {
+		earlierAgentSession, err := linearWebhookService.agentSessionReadRepo.GetNewestAgentSessionWithCliSession(ctx, existingIssue.Uuid, input.AgentKind)
+		if err != nil {
+			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+		}
+
+		if earlierAgentSession != nil {
+			newAgentSession.CliSessionId = earlierAgentSession.CliSessionId
+		}
+	}
+
 	err = linearWebhookService.unitOfWork.RunInTransaction(ctx, func(tx *gorm.DB) error {
 		err := linearWebhookService.webhookDeliveryWriteRepo.WithTx(tx).CreateWebhookDelivery(ctx, &webhookDeliveryModel.WebhookDelivery{
 			Provider:     webhookDeliveryModel.LinearWebhookProviderEnum,
@@ -233,6 +252,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		Str("agent_kind", string(input.AgentKind)).
 		Str("issue_identifier", input.IssueIdentifier).
 		Str("agent_session_uuid", newAgentSession.Uuid).
+		Bool("continues_cli_session", newAgentSession.CliSessionId != nil).
 		Msg("agent session registered")
 
 	linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
@@ -251,10 +271,11 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
 		IssueUuid:              newAgentSession.IssueUuid,
 		Prompt:                 agentRunPrompt,
+		ResumeCliSession:       newAgentSession.CliSessionId != nil,
 	})
 }
 
-// RouteAgentSessionPrompt finds the main session of the issue that a Linear prompt belongs to.
+// RouteAgentSessionPrompt continues the CLI session of the agent session in which the person wrote.
 func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx context.Context, input *RouteAgentSessionPromptInput) error {
 	if err := linearWebhookService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -296,13 +317,29 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 	}
 
+	if input.Signal == linearStopSignal || strings.TrimSpace(input.PromptBody) == "" {
+		linearWebhookService.appLogger.Info().
+			Str("issue_identifier", issue.Identifier).
+			Str("signal", input.Signal).
+			Msg("linear prompt has no message for the agent, so the bridge ignores it")
+
+		return nil
+	}
+
 	linearWebhookService.appLogger.Info().
 		Str("issue_identifier", issue.Identifier).
 		Str("prompted_agent_session_uuid", agentSession.Uuid).
 		Interface("main_agent_session_uuid", issue.MainAgentSessionUuid).
 		Msg("linear prompt routed")
 
-	return nil
+	return linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+		AgentSessionUuid:       agentSession.Uuid,
+		AgentKind:              agentSession.AgentKind,
+		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
+		IssueUuid:              issue.Uuid,
+		Prompt:                 fmt.Sprintf(linearFollowUpPromptFormat, input.PromptBody),
+		ResumeCliSession:       true,
+	})
 }
 
 // postAgentActivityOrLogFailure posts as the app of agentKind. A failed post does not fail the webhook.
