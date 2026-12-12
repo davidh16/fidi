@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/davidh16/coding-agent-bridge/infra"
 	agentSessionModel "github.com/davidh16/coding-agent-bridge/models/agent_session"
 	"github.com/davidh16/coding-agent-bridge/services"
 	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
@@ -87,7 +88,13 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 				)
 			}
 
-			webhookAge := time.Since(time.UnixMilli(webhookTimestamp.WebhookTimestampMS)).Abs()
+			// A relayed webhook can wait in the relay while the Mac sleeps, so its age counts until it reached the relay.
+			webhookReceivedAt, cameThroughRelay := infra.WebhookRelayReceivedAt(echoContext.Request().Context())
+			if !cameThroughRelay {
+				webhookReceivedAt = time.Now()
+			}
+
+			webhookAge := webhookReceivedAt.Sub(time.UnixMilli(webhookTimestamp.WebhookTimestampMS)).Abs()
 			if webhookAge > maxLinearWebhookAge {
 				return services.Unauthorized(
 					sentinel_errors.ExpiredWebhookErrCategory,

@@ -110,6 +110,11 @@ func main() {
 
 	echoRouter := router.NewRouter(centralController, centralMiddleware)
 
+	webhookRelayClient, err := infra.NewWebhookRelayClientFromEnvironment(appLogger)
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to create the webhook relay client")
+	}
+
 	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to continue the stored agent runs")
 	}
@@ -121,7 +126,19 @@ func main() {
 		serverErrors <- echoRouter.Start(serverAddress)
 	}()
 
-	appLogger.Info().Str("address", serverAddress).Msg("bridge started")
+	relayCtx, stopWebhookRelay := context.WithCancel(appCtx)
+	defer stopWebhookRelay()
+
+	if webhookRelayClient != nil {
+		serverWaitGroup.Add(1)
+		go func() {
+			defer serverWaitGroup.Done()
+
+			webhookRelayClient.RunWebhookRelay(relayCtx, echoRouter)
+		}()
+	}
+
+	appLogger.Info().Str("address", serverAddress).Bool("webhook_relay", webhookRelayClient != nil).Msg("bridge started")
 
 	serverFailed := false
 
@@ -135,6 +152,8 @@ func main() {
 		}
 	}
 
+	stopWebhookRelay()
+
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	defer cancelShutdown()
 
@@ -145,7 +164,7 @@ func main() {
 
 	serverWaitGroup.Wait()
 
-	// The server takes no new requests now, so no new comment can arrive after the hand-over.
+	// The server and the relay take no new webhooks now, so no new comment can arrive after the hand-over.
 	centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
 
 	agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)

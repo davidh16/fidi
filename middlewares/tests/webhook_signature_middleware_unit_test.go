@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/davidh16/coding-agent-bridge/controllers/controller_errors"
+	"github.com/davidh16/coding-agent-bridge/infra"
 	"github.com/davidh16/coding-agent-bridge/middlewares"
 	"github.com/davidh16/coding-agent-bridge/services/sentinel_errors"
 
@@ -65,6 +66,26 @@ func TestLinearWebhookSignature_Unauthorized_WhenTimestampIsTooOld(t *testing.T)
 	response := sendWebhook(echoRouter, "/linear/claude", requestBody, map[string]string{
 		"Linear-Signature": signBody(testClaudeWebhookSecret, requestBody),
 	})
+
+	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.ExpiredWebhookErrCategory)
+}
+
+func TestLinearWebhookSignature_Success_WhenRelayKeptOldWebhook(t *testing.T) {
+	echoRouter := newLinearTestRouter(t)
+	webhookTime := time.Now().Add(-3 * time.Hour)
+	requestBody := linearTestBody(webhookTime)
+
+	response := sendRelayedWebhook(echoRouter, requestBody, webhookTime.Add(2*time.Second))
+
+	assert.Equal(t, http.StatusOK, response.Code)
+}
+
+func TestLinearWebhookSignature_Unauthorized_WhenRelayReceivedOldWebhook(t *testing.T) {
+	echoRouter := newLinearTestRouter(t)
+	webhookTime := time.Now().Add(-3 * time.Hour)
+	requestBody := linearTestBody(webhookTime)
+
+	response := sendRelayedWebhook(echoRouter, requestBody, webhookTime.Add(2*time.Minute))
 
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.ExpiredWebhookErrCategory)
 }
@@ -210,4 +231,16 @@ func assertErrorResponse(t *testing.T, response *httptest.ResponseRecorder, expe
 
 	assert.Equal(t, expectedStatus, response.Code)
 	assert.Equal(t, expectedErrorCategory, errorResponse.ErrorCategory)
+}
+
+func sendRelayedWebhook(echoRouter *echo.Echo, requestBody string, relayReceivedAt time.Time) *httptest.ResponseRecorder {
+	webhookRequest := httptest.NewRequest(http.MethodPost, "/linear/claude", strings.NewReader(requestBody))
+	webhookRequest = webhookRequest.WithContext(infra.ContextWithWebhookRelayReceivedAt(webhookRequest.Context(), relayReceivedAt))
+	webhookRequest.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	webhookRequest.Header.Set("Linear-Signature", signBody(testClaudeWebhookSecret, requestBody))
+
+	response := httptest.NewRecorder()
+	echoRouter.ServeHTTP(response, webhookRequest)
+
+	return response
 }

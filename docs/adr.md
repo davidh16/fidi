@@ -367,3 +367,20 @@
 - Why: The 7-day limit stops unsigned junk requests from filling the storage.
 - Effect: The bridge must check the age of a relayed Linear webhook against its time of arrival at the Worker, not against the current time.
 - Effect: `relay/wrangler.toml` is only for local development. The bridge deploys the Worker through the Cloudflare API.
+
+## ADR-040: The bridge collects the relayed webhooks over an outgoing WebSocket
+
+- Date: 2026-12-12
+- Status: accepted
+- Scope: `infra/webhook_relay_client.go`, `middlewares/webhook_signature_middleware.go`, `main.go`.
+- Decision: When `WEBHOOK_RELAY_URL` and `WEBHOOK_RELAY_SECRET` are set, the bridge connects to the relay Worker of ADR-039. It uses the library `github.com/coder/websocket`. When both are empty, the bridge uses only its server.
+- Decision: The bridge passes each relayed webhook to its router as a normal request, so all checks stay the same. It confirms the webhook unless the router answers with a server error (5xx). The relay keeps an unconfirmed webhook, and sends it again at the next connection.
+- Decision: The bridge sends "ping" every 30 seconds. When no "pong" arrives for 60 seconds, it connects again. After a failure, it waits 1 second, and doubles the wait up to 1 minute.
+- Decision: For a relayed Linear webhook, the age check uses the time at which the relay received it. The bridge puts that time in the request context, not in a header.
+- Why: The bridge opens the connection, so the Mac needs no public address. A WebSocket delivers each webhook at once, and uses one Worker request for each connection, not one for each poll.
+- Why: A refused webhook (4xx) fails again on each try, so the relay deletes it. A server error can pass on a later try.
+- Why: Cloudflare and home routers close idle connections. The pings keep the connection open and find a dead one.
+- Why: A request from the internet cannot set the request context. A header could be set by anyone who reaches the server.
+- Effect: The server and the relay can both deliver webhooks. The bridge already drops a webhook with a delivery ID that it has seen.
+- Effect: At shutdown, the bridge stops the relay first. The webhook in progress finishes, and its confirmation is sent.
+- Effect: The agents do not see the `WEBHOOK_RELAY_` settings.

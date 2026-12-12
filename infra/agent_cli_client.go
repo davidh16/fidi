@@ -57,6 +57,7 @@ var agentHiddenEnvironmentPrefixes = []string{
 	"WORKTREES_PATH",
 	"AGENT_RUN_TIMEOUT",
 	"CONTEXT_HANDOFF_TOKENS",
+	"WEBHOOK_RELAY_",
 }
 
 type AgentCLIClientInterface interface {
