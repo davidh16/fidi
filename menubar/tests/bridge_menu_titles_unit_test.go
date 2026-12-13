@@ -21,7 +21,7 @@ func TestBuildBridgeMenuTitles_Success_WhenBridgeIsIdle(t *testing.T) {
 	})
 
 	assert.Equal(t, menubar.BridgeMenuTitles{
-		MenuBarTitle:      "⇄",
+		MenuBarTitle:      "",
 		WebhookRelayTitle: "Webhook relay: not set up",
 		AgentUsageTitles:  []string{"Claude usage: not known yet", "Codex usage: not known yet"},
 	}, bridgeMenuTitles)
@@ -54,7 +54,7 @@ func TestBuildBridgeMenuTitles_Success_WhenRunsWorkAndWait(t *testing.T) {
 	})
 
 	assert.Equal(t, menubar.BridgeMenuTitles{
-		MenuBarTitle:      "⇄ 3",
+		MenuBarTitle:      "3",
 		WebhookRelayTitle: "Webhook relay: connected",
 		AgentRunTitles: []string{
 			"PER-28 · Claude · working",

@@ -422,7 +422,7 @@
 ## ADR-042: The bridge shows its state in the macOS menu bar
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. The symbol "⇄" is replaced by ADR-053.
 - Scope: `menubar/`, `services/agent_run/`, `infra/webhook_relay_client.go`, `main.go`.
 - Decision: The menu bar app is the bridge itself, written in Go. It uses the library `fyne.io/systray`.
 - Decision: When `MENU_BAR` is `true`, the bridge gives the main thread to the menu, and runs the server and the relay beside it. When `MENU_BAR` is empty, the bridge runs without the menu.
@@ -623,3 +623,18 @@
 - Why: A restart stops the running agents for a while, and a change to the list does not need one.
 - Why: A value in `.env` wins over `settings.env` at the next start, so a placeholder in `.env` would undo the change of the menu.
 - Effect: When `.env` sets `GITHUB_ALLOWED_LOGINS`, the change of the menu works only until the next start.
+
+## ADR-053: A runner with a crested helmet is the icon of Fidi
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `assets/`, `menubar/icons/`, `menubar/bridge_menu.go`, `menubar/bridge_menu_titles.go`, `scripts/install_app.sh`.
+- Decision: The app icon is a navy runner with a red crested helmet, on a light background.
+- Decision: The menu bar shows only the helmet, as a one-color template image. The number of active runs follows it, as before. With no active run, only the helmet shows.
+- Decision: The SVG files in `assets/` are the source. The repo also holds the PNG and the `.icns` file made from them.
+- Decision: `install_app.sh` copies `assets/Fidi.icns` into the app, and names it in `Info.plist`.
+- Why: The runner is the meaning of the name Fidi. Pheidippides was the runner who carried the message from Marathon to Athens.
+- Why: At the size of the menu bar, the arms and legs of the runner become too thin to see. The helmet stays clear.
+- Why: macOS shows a template image in black or white to match the menu bar, as it does for its own icons.
+- Why: With the made files in the repo, a build needs no drawing tool.
+- Effect: A change to an icon needs a new PNG or `.icns` file, made from the changed SVG.

@@ -2,6 +2,7 @@ package menubar
 
 import (
 	"context"
+	_ "embed"
 	"sync"
 	"time"
 
@@ -26,6 +27,11 @@ const maxShownAgentRuns = 10
 const bridgeMenuReadTimeout = 2 * time.Second
 
 // BridgeMenu shows the state of the bridge in the macOS menu bar.
+// The menu bar shows this helmet, and the number of active runs after it. It is a one-color template image.
+//
+//go:embed icons/menu_bar_helmet.png
+var menuBarHelmetIcon []byte
+
 type BridgeMenu struct {
 	agentRunService       agentRunServicePackage.AgentRunServiceInterface
 	projectService        projectServicePackage.ProjectServiceInterface
@@ -78,7 +84,7 @@ func NewBridgeMenu(
 
 // ShowBridgeMenu builds the menu, and updates it until menuCtx ends. Call it from the onReady function of systray.Run.
 func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
-	systray.SetTitle(bridgeMenuBarSymbol)
+	systray.SetTemplateIcon(menuBarHelmetIcon, menuBarHelmetIcon)
 	systray.SetTooltip("Fidi")
 
 	bridgeStatusItem := systray.AddMenuItem("Fidi: running", "")

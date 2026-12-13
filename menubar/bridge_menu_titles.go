@@ -2,15 +2,13 @@ package menubar
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 )
-
-// The menu bar shows this symbol, and the number of active runs after it.
-const bridgeMenuBarSymbol = "⇄"
 
 // The menu shows the usage of these agents, in this order.
 var usageAgentKinds = []agentSessionModel.AgentKindEnum{agentSessionModel.ClaudeAgentKindEnum, agentSessionModel.CodexAgentKindEnum}
@@ -42,9 +40,7 @@ type BridgeMenuTitles struct {
 
 // BuildBridgeMenuTitles turns the state of the bridge into the text of the menu. Times are shown in the zone of ReadAt.
 func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
-	bridgeMenuTitles := BridgeMenuTitles{
-		MenuBarTitle: bridgeMenuBarSymbol,
-	}
+	bridgeMenuTitles := BridgeMenuTitles{}
 
 	activeAgentRunCount := 0
 
@@ -66,7 +62,7 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 	}
 
 	if activeAgentRunCount > 0 {
-		bridgeMenuTitles.MenuBarTitle = fmt.Sprintf("%s %d", bridgeMenuBarSymbol, activeAgentRunCount)
+		bridgeMenuTitles.MenuBarTitle = strconv.Itoa(activeAgentRunCount)
 	}
 
 	switch bridgeMenuState.WebhookRelayState {
