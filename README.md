@@ -104,3 +104,7 @@ To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests, build
 ## Status
 
 Fidi runs only on macOS. Linux support is planned in [issue #1](https://github.com/davidh16/fidi/issues/1).
+
+## License
+
+Fidi uses the MIT License. See [LICENSE](LICENSE).
