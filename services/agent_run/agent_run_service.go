@@ -34,9 +34,9 @@ const defaultAgentRunTimeout = 2 * time.Hour
 
 const defaultContextHandoffTokens = 250000
 
-const minContextHandoffTokens = 50000
+const MinContextHandoffTokens = 50000
 
-const maxContextHandoffTokens = 1000000
+const MaxContextHandoffTokens = 1000000
 
 // Each agent has its own context handoff limit, because Claude and Codex have different context sizes.
 var contextHandoffTokensSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]string{
@@ -232,7 +232,7 @@ func NewAgentRunService(
 
 		parsedContextHandoffTokens, err := parseContextHandoffTokens(contextHandoffTokensText)
 		if err != nil {
-			return nil, fmt.Errorf("set %s to a number from %d to %d, such as %d: %w", contextHandoffTokensSettingName, minContextHandoffTokens, maxContextHandoffTokens, defaultContextHandoffTokens, err)
+			return nil, fmt.Errorf("set %s to a number from %d to %d, such as %d: %w", contextHandoffTokensSettingName, MinContextHandoffTokens, MaxContextHandoffTokens, defaultContextHandoffTokens, err)
 		}
 
 		contextHandoffTokensByAgentKind[agentKind] = parsedContextHandoffTokens
@@ -1204,7 +1204,7 @@ func parseContextHandoffTokens(contextHandoffTokensText string) (int, error) {
 		return 0, fmt.Errorf("token count %q is not a number", contextHandoffTokensText)
 	}
 
-	if contextHandoffTokens < minContextHandoffTokens || contextHandoffTokens > maxContextHandoffTokens {
+	if contextHandoffTokens < MinContextHandoffTokens || contextHandoffTokens > MaxContextHandoffTokens {
 		return 0, fmt.Errorf("token count %d is outside the allowed range", contextHandoffTokens)
 	}
 

@@ -60,7 +60,7 @@ func (bridgeMenu *BridgeMenu) switchOpenAtLogin(menuCtx context.Context) {
 	openAtLogin := loginItemStatus != infra.EnabledMacLoginItemStatusEnum
 
 	if err := bridgeMenu.macLoginItemClient.SetOpenAtLogin(openAtLogin); err != nil {
-		go bridgeMenu.showDialogError(menuCtx, "Open at Login was not changed.", err)
+		go bridgeMenu.showDialogError(menuCtx, "Open at Login was not changed", err)
 		return
 	}
 

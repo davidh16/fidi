@@ -454,7 +454,7 @@
 ## ADR-044: The menu bar manages the projects with macOS dialogs
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-056 replaces its `osascript` dialogs with native dialogs.
 - Scope: `menubar/project_menu.go`, `infra/mac_dialog_client.go`, `services/project/`, `commands/project/`.
 - Decision: The menu has a Projects submenu. It lists the projects, and it adds and removes a project like `project add` and `project remove`.
 - Decision: "Add project…" asks for the folder of the repository clone, then for the URL of the Linear project.
@@ -676,3 +676,33 @@
 - Why: Below 50000 tokens, an agent would hand off after almost every run. Above 1000000 tokens, no current model can reach the limit.
 - Why: The bridge checks the limit only after a run, so a new limit needs no restart.
 - Effect: A value in `.env` wins over `settings.env` at the next start, as in ADR-052.
+
+## ADR-056: Fidi shows its dialogs in its own native window
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `infra/mac_dialog_client.go`, `menubar/`.
+- Decision: Fidi shows each dialog in its own AppKit window. The folder dialog uses `NSOpenPanel`. This replaces the `osascript` dialogs of ADR-044.
+- Decision: Each dialog shows the app icon and "Fidi", then a bold title. A success, warning or error dialog shows a green, orange or red symbol before the title.
+- Decision: A dialog is a list of blocks: text, small notes, numbered steps, and sections. A section is a rounded card with a small heading and one row for each item.
+- Decision: A status row shows a green checkmark or an empty circle. A copy row shows an address on one line, with a button that copies it.
+- Decision: In the setup details, a part that is not set up has a "Set Up…" button. The button closes the details and starts that setup.
+- Decision: Each dialog has a main button with a clear name, such as "Save" or "Open Linear". Return presses it, and Esc presses "Cancel". The main button of a dialog that deletes something is red.
+- Decision: The context handoff limit uses a slider from 50000 to 1000000 tokens, in steps of 10000, and a number field. The field takes any whole number, and the service checks the range.
+- Decision: The dialogs run on the main thread. A menu click calls them from its own goroutine, and waits until the dialog closes.
+- Decision: Fidi adds a hidden Edit menu, so Cmd+C, Cmd+V, Cmd+X, Cmd+A and Cmd+Z work in the text fields.
+- Decision: The Setup menu has one submenu for each agent. The submenu shows its Linear app and GitHub app, and the context handoff limit with its current value.
+- Decision: A part that is set up shows a checkmark and cannot be clicked. A part that is not set up shows "Set up …".
+- Why: `osascript` must bring itself to the front before each dialog, and this step takes about 2 seconds. Fidi is an app already, so it comes to the front at once.
+- Why: A dialog through System Events also opens fast, but macOS then asks the person for permission to control System Events.
+- Why: `display dialog` and `NSAlert` show only one block of text. Checkmarks, cards and short rows show the setup state at a glance.
+- Why: A long address that wraps over several lines is hard to read and to copy. A copy button copies the full address in one click.
+- Why: A slider shows the range and the current limit at a glance. The number field lets the person enter an exact value.
+- Why: A menu bar app has no main menu. A text field gets the copy and paste keys only from the Edit menu, and the setup steps paste tokens.
+- Why: A flat Setup menu repeats each setup item for each agent. A submenu for each agent keeps the menu short.
+- Effect: A dialog opens in a fraction of a second.
+- Effect: Only one dialog shows at a time, because all dialogs share the main thread.
+- Effect: A dialog that is open stays open when the context of its caller ends.
+- Effect: Saving a new context handoff limit shows no confirmation dialog. The menu item shows the saved value.
+- Effect: The Setup menu shows the setup state of the start. A finished setup restarts Fidi, so the menu shows the new state.
+- Effect: `MinContextHandoffTokens` and `MaxContextHandoffTokens` of `services/agent_run/` are exported, so the slider uses the same range as the service.
