@@ -25,63 +25,27 @@ The name comes from Pheidippides, the runner who carried the message from Marath
 
 ## How it works
 
-```mermaid
-flowchart LR
-    subgraph internet["Internet"]
-        linear["Linear"]
-        github["GitHub"]
-        relay["Relay Worker<br/>in your Cloudflare account"]
-    end
-
-    subgraph mac["Your Mac"]
-        fidi["Fidi<br/>menu bar app"]
-        agent["Agent CLI<br/>claude or codex"]
-        worktree[("Git worktree<br/>one for each issue")]
-    end
-
-    linear -->|"agent session webhooks"| relay
-    github -->|"pull request comment webhooks"| relay
-    fidi -->|"outgoing WebSocket<br/>collects the webhooks"| relay
-    fidi -->|"starts or continues"| agent
-    agent -->|"edits and commits"| worktree
-    agent -->|"pushes and opens<br/>the pull request"| github
-    fidi -->|"steps, questions<br/>and answers"| linear
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/fidi-flow-dark.svg">
+    <img src="docs/images/fidi-flow-light.svg" width="480" alt="Linear and GitHub send webhooks to the relay in Cloudflare. Fidi on your Mac collects them over an outgoing WebSocket, starts the agent CLI in the git worktree of the issue, and sends the steps and answers to Linear. The agent pushes and opens the pull request on GitHub.">
+  </picture>
+</p>
 
 1. Linear and GitHub send webhooks to the relay. The relay is a Cloudflare Worker in your own account, on the free plan. It keeps each webhook until Fidi collects it.
 2. Fidi connects to the relay over an outgoing WebSocket. Your Mac needs no public address and no open port. When your Mac sleeps, the webhooks wait in the relay.
 3. Fidi starts the CLI of the agent in the git worktree of the issue. Each issue has its own worktree and its own branch, so agents on different issues do not interfere.
 4. Fidi sends each step of the agent to Linear: the commands, the file edits and the thoughts. The final message of the agent becomes its answer in Linear.
-5. Each agent has its own Linear app and its own GitHub App. Its answers, commits and pull requests show under its own name.
+5. The agent pushes its branch and opens the pull request on GitHub. Each agent has its own GitHub App and its own Linear app, so its commits, pull requests and answers show under its own name.
 
 ### The life of an issue
 
-```mermaid
-sequenceDiagram
-    actor you as You
-    participant linear as Linear
-    participant fidi as Fidi
-    participant agent as Agent CLI
-    participant github as GitHub
-
-    you->>linear: Assign the issue to claude
-    linear->>fidi: New agent session (through the relay)
-    fidi->>agent: Start a CLI session in the worktree of the issue
-    loop While the agent works
-        agent-->>fidi: Next step
-        fidi-->>linear: Step as an action or a thought
-    end
-    agent->>github: Push the branch, open the pull request
-    agent-->>fidi: Final message
-    fidi->>linear: Answer with the link of the pull request
-
-    you->>github: Review comments on the pull request
-    github->>fidi: Comment webhooks (through the relay)
-    Note over fidi: Waits 10 seconds for more comments
-    fidi->>agent: Continue the same CLI session with all the comments
-    agent->>github: Push the fixes
-    fidi->>linear: Answer in the same agent session
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/fidi-issue-life-dark.svg">
+    <img src="docs/images/fidi-issue-life-light.svg" width="480" alt="The life of an issue: you assign the issue, Fidi starts the agent, Linear shows the steps, the agent opens a pull request. Then you comment on the pull request, Fidi collects the comments, and the agent continues the same CLI session.">
+  </picture>
+</p>
 
 ## How agents keep their work
 
