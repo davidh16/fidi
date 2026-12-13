@@ -78,7 +78,7 @@ Fidi sends a pull request comment to an agent only when the comment comes from a
 
 ## Requirements
 
-- macOS 13 or later, on Apple Silicon or Intel. Or Linux with GNOME and GTK 4.16 or later, for example Ubuntu 26.04. See [Linux](#linux).
+- macOS 13 or later, on Apple Silicon or Intel. Or Linux with GNOME, for example Ubuntu 24.04 or later, on Intel/AMD or ARM. See [Linux](#linux).
 - `git` and the GitHub CLI `gh`.
 - The CLI of each agent that you use: `claude` for Claude Code, `codex` for Codex. Log in to each CLI first.
 - A Linear workspace in which you are an admin.
@@ -90,7 +90,7 @@ Fidi sends a pull request comment to an agent only when the comment comes from a
 curl -fsSL https://raw.githubusercontent.com/davidh16/fidi/main/scripts/install.sh | bash
 ```
 
-The script downloads the latest release and checks its checksum. Then it puts `Fidi.app` in `~/Applications` and opens it. The helmet icon shows in the menu bar.
+The same command works on macOS and on Linux. The script downloads the latest release and checks its checksum. On macOS, it puts `Fidi.app` in `~/Applications` and opens it. The helmet icon shows in the menu bar.
 
 Run the same command again to update Fidi. Runs that did not finish continue after the update.
 
@@ -98,23 +98,13 @@ Apple did not notarize the app. When you download `Fidi.zip` from a browser, mac
 
 ### Linux
 
-There is no Linux release yet, so you build Fidi from a clone. The build needs Go 1.26, gcc, and the headers of GTK 4, libadwaita and json-glib. On Ubuntu or Debian:
+The dialogs use the GTK 4, libadwaita and json-glib libraries of the system. Ubuntu with GNOME has them already. When one is missing, the script stops and shows the command that installs it. On Ubuntu or Debian:
 
 ```sh
-sudo apt install git build-essential pkg-config libgtk-4-dev libadwaita-1-dev libjson-glib-dev
+sudo apt install libgtk-4-1 libadwaita-1-0 libjson-glib-1.0-0
 ```
 
-Install Go 1.26 from [go.dev/dl](https://go.dev/dl/). The Go package of the distribution can be too old.
-
-Then build, install and start Fidi:
-
-```sh
-git clone https://github.com/davidh16/fidi.git
-cd fidi
-make install-app
-```
-
-The script puts the program in `~/.local/bin/fidi`, adds Fidi to the app grid, and starts it. The white helmet shows in the top bar. To update Fidi, run `git pull` and `make install-app` again.
+The script puts the program in `~/.local/bin/fidi`, adds Fidi to the app grid, and starts it. The white helmet shows in the top bar.
 
 On GNOME, the tray icon needs the AppIndicator extension. Ubuntu has it already. On other distributions, install the extension "AppIndicator and KStatusNotifierItem Support".
 
@@ -178,7 +168,11 @@ On Linux:
 
 ## Develop
 
-You need Go 1.26. On macOS, you also need the Xcode command line tools. On Linux, you need the packages in [Linux](#linux).
+You need Go 1.26. On macOS, you also need the Xcode command line tools. On Linux, you also need gcc and the headers of GTK 4, libadwaita and json-glib:
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libjson-glib-dev
+```
 
 ```sh
 make install-app      # build Fidi from this clone, install it and open it
@@ -186,15 +180,15 @@ make test             # unit tests
 make test-integration # integration tests
 ```
 
-`scripts/build_app.sh <version> <app path>` builds a universal `Fidi.app` for Apple Silicon and Intel.
+`scripts/build_app.sh <version> <app path>` builds a universal `Fidi.app` for Apple Silicon and Intel. `scripts/build_linux_package.sh <folder>` builds the Linux package for the architecture of the machine.
 
-To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests, builds the app, and publishes a GitHub Release. The install script always takes the latest release.
+To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests on macOS and Linux, builds the app and the Linux packages, and publishes a GitHub Release. The install script always takes the latest release.
 
 `docs/adr.md` records each decision and its reason.
 
 ## Status
 
-Fidi runs on macOS and on Linux. The releases contain only the macOS app. On Linux, build Fidi from a clone.
+Fidi runs on macOS and on Linux.
 
 ## License
 

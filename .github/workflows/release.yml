@@ -1,4 +1,4 @@
-# Builds Fidi.app and publishes it as a GitHub Release when a tag such as v0.1.0 is pushed.
+# Builds Fidi.app and the Linux packages, and publishes them as a GitHub Release when a tag such as v0.1.0 is pushed.
 name: Release
 
 on:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,60 @@ jobs:
           ditto -c -k --keepParent dist/Fidi.app dist/Fidi.zip
           (cd dist && shasum -a 256 Fidi.zip > Fidi.zip.sha256)
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/Fidi.zip*
+
+  # The Linux program uses the libraries of the system it runs on. A build on Ubuntu 24.04 runs on 24.04 and on newer systems.
+  build-linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            package_architecture: amd64
+          - runner: ubuntu-24.04-arm
+            package_architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install the build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-4-dev libadwaita-1-dev libjson-glib-dev
+
+      - name: Run the tests
+        run: go test -race -tags=integration ./...
+
+      - name: Build the package
+        run: |
+          package_name="fidi-linux-${{ matrix.package_architecture }}"
+          ./scripts/build_linux_package.sh "dist/$package_name"
+          (cd dist && tar -czf "$package_name.tar.gz" "$package_name" && sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.package_architecture }}
+          path: dist/fidi-linux-*.tar.gz*
+
+  publish:
+    needs:
+      - build-macos
+      - build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/Fidi.zip dist/Fidi.zip.sha256 --title "Fidi $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Fidi $GITHUB_REF_NAME" --generate-notes

@@ -746,3 +746,21 @@
 - Effect: The Linux build needs cgo, and the headers of GTK 4, libadwaita and json-glib. The install script checks for them.
 - Effect: Without a graphical desktop, a dialog returns an error.
 - Effect: On a light top bar, the white helmet is hard to see.
+
+## ADR-059: The releases contain Linux packages, and one install command works on both systems
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `.github/workflows/release.yml`, `scripts/install.sh`, `scripts/build_linux_package.sh`, `scripts/install_linux_files.sh`, `scripts/install_linux_app.sh`, `infra/dialog_client_linux.go`.
+- Decision: Each release contains `fidi-linux-amd64.tar.gz` and `fidi-linux-arm64.tar.gz`, each with a `.sha256` file. A package holds the program, the icons and `install_linux_files.sh`.
+- Decision: The release workflow builds the Linux packages on Ubuntu 24.04.
+- Decision: `install.sh` installs the Mac app on macOS and the Linux package on Linux. On Linux, it first checks for the GTK 4, libadwaita and json-glib libraries.
+- Decision: The install from a clone and the install from a release both use `install_linux_files.sh`.
+- Decision: The dialog styles use the named colors of libadwaita, such as `@accent_bg_color`, not CSS variables.
+- Why: Without a package, a Linux user had to install Go, gcc and the GTK headers before the first start.
+- Why: A Linux program runs only on systems whose libraries are as new as those of the build system, or newer. Ubuntu 24.04 is the oldest supported Ubuntu LTS with GTK 4 and libadwaita.
+- Why: The program does not include its own copies of GTK and libadwaita. Every GNOME desktop has them, and their versions must match the desktop.
+- Why: GTK 4.14 on Ubuntu 24.04 does not read CSS variables. Newer GTK versions still read the named colors.
+- Effect: The program needs the GTK 4, libadwaita and json-glib libraries of the system.
+- Effect: A system older than Ubuntu 24.04 cannot run the release package. It can build Fidi from a clone.
+- Effect: ADR-057 and ADR-058 stay valid. Only the place of the install steps changes.

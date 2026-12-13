@@ -42,12 +42,12 @@ static GCond gtkStartCond;
 static GBytes *dialogAppIconBytes = NULL;
 
 static const char *dialogStyleCSS =
-	".fidi-step-number { background-color: var(--accent-bg-color); color: var(--accent-fg-color); border-radius: 999px;"
+	".fidi-step-number { background-color: @accent_bg_color; color: @accent_fg_color; border-radius: 999px;"
 	"  min-width: 22px; min-height: 22px; font-weight: 700; font-size: 11px; }"
-	".fidi-status-done { background-color: var(--success-bg-color); color: var(--success-fg-color); border-radius: 999px; }"
+	".fidi-status-done { background-color: @success_bg_color; color: @success_fg_color; border-radius: 999px; }"
 	".fidi-status-todo { border: 1.5px solid alpha(currentColor, 0.3); border-radius: 999px; }"
-	".fidi-copied { color: var(--success-color); }"
-	"button.fidi-destructive { background-color: var(--destructive-bg-color); color: var(--destructive-fg-color); }"
+	".fidi-copied { color: @success_color; }"
+	"button.fidi-destructive { background-color: @destructive_bg_color; color: @destructive_fg_color; }"
 	".fidi-dialog-buttons button { min-width: 84px; }";
 
 static void setDialogAppIcon(const void *iconBytes, int iconByteCount) {
