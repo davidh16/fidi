@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -30,6 +29,7 @@ import (
 
 	"fyne.io/systray"
 	"github.com/joho/godotenv"
+	"golang.org/x/sys/unix"
 )
 
 const serverShutdownTimeout = 10 * time.Second
@@ -95,10 +95,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	appBundlePath, runsFromAppBundle := bridge_data.AppBundlePath()
+	runsAsDesktopApp := bridge_data.RunsAsDesktopApp()
 
-	// macOS gives an app no terminal, so the app writes its logs to a file, and always shows the menu.
-	if runsFromAppBundle {
+	// A desktop app has no terminal, so the app writes its logs to a file, and always shows the menu.
+	if runsAsDesktopApp {
 		if err := redirectOutputToLogFile(); err != nil {
 			fmt.Fprintln(os.Stderr, "failed to open the log file:", err)
 			os.Exit(1)
@@ -109,7 +109,7 @@ func main() {
 
 	appLogger := logger.NewLogger()
 
-	if runsFromAppBundle {
+	if runsAsDesktopApp {
 		if err := bridge_data.LoadLoginShellPath(appCtx); err != nil {
 			appLogger.Warn().Err(err).Msg("the agents may not find their programs")
 		}
@@ -175,7 +175,7 @@ func main() {
 
 	if err := lockBridge(appCtx, bridgeLockFile, os.Getenv(restartedBridgeSettingName) == "true"); err != nil {
 		// A second open of the app only finds the bridge that runs already.
-		if runsFromAppBundle {
+		if runsAsDesktopApp {
 			appLogger.Info().Err(err).Msg("another bridge runs already")
 			sqlDatabase.Close()
 			return
@@ -282,8 +282,8 @@ func main() {
 			centralService.LinearAppSetupService,
 			centralService.GithubWebhookService,
 			webhookRelayClient,
-			infra.NewMacDialogClient(),
-			infra.NewMacLoginItemClient(),
+			infra.NewDialogClient(),
+			infra.NewLoginItemClient(),
 			appLogger,
 			quitBridge,
 			restartBridge,
@@ -310,15 +310,13 @@ func main() {
 	if restartRequested.Load() && !serverFailed {
 		sqlDatabase.Close()
 
-		if !runsFromAppBundle {
+		if !runsAsDesktopApp {
 			appLogger.Info().Msg("start the bridge again to use the new settings")
 			return
 		}
 
-		// -n opens a new copy, because the old copy runs until this process ends.
-		openOutput, err := exec.Command("open", "-n", "--env", restartedBridgeSettingName+"=true", appBundlePath).CombinedOutput()
-		if err != nil {
-			appLogger.Error().Err(err).Str("output", string(openOutput)).Msg("failed to open the app again")
+		if err := bridge_data.StartDesktopAppAgain(restartedBridgeSettingName); err != nil {
+			appLogger.Error().Err(err).Msg("failed to open the app again")
 			os.Exit(1)
 		}
 
@@ -366,9 +364,9 @@ func redirectOutputToLogFile() error {
 	}
 
 	// The descriptors 1 and 2 then point to the file, also for the output of the menu library.
-	if err := syscall.Dup2(int(bridgeLogFile.Fd()), int(os.Stdout.Fd())); err != nil {
+	if err := unix.Dup2(int(bridgeLogFile.Fd()), int(os.Stdout.Fd())); err != nil {
 		return err
 	}
 
-	return syscall.Dup2(int(bridgeLogFile.Fd()), int(os.Stderr.Fd()))
+	return unix.Dup2(int(bridgeLogFile.Fd()), int(os.Stderr.Fd()))
 }

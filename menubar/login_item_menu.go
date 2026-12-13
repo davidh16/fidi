@@ -14,7 +14,7 @@ import (
 func (bridgeMenu *BridgeMenu) addOpenAtLoginItem(menuCtx context.Context) func() {
 	openAtLoginItem := systray.AddMenuItemCheckbox("Open at Login", "Open Fidi when you log in to this Mac.", false)
 
-	if _, runsFromAppBundle := bridge_data.AppBundlePath(); !runsFromAppBundle {
+	if !bridge_data.RunsAsDesktopApp() {
 		openAtLoginItem.SetTooltip("Only the installed app can open at login.")
 		openAtLoginItem.Disable()
 
@@ -22,7 +22,7 @@ func (bridgeMenu *BridgeMenu) addOpenAtLoginItem(menuCtx context.Context) func()
 	}
 
 	showOpenAtLoginState := func() {
-		if bridgeMenu.macLoginItemClient.GetLoginItemStatus() == infra.EnabledMacLoginItemStatusEnum {
+		if bridgeMenu.loginItemClient.GetLoginItemStatus() == infra.EnabledLoginItemStatusEnum {
 			openAtLoginItem.Check()
 		} else {
 			openAtLoginItem.Uncheck()
@@ -49,22 +49,22 @@ func (bridgeMenu *BridgeMenu) addOpenAtLoginItem(menuCtx context.Context) func()
 
 // switchOpenAtLogin turns the login item off when it is on, and on when it is off.
 func (bridgeMenu *BridgeMenu) switchOpenAtLogin(menuCtx context.Context) {
-	loginItemStatus := bridgeMenu.macLoginItemClient.GetLoginItemStatus()
+	loginItemStatus := bridgeMenu.loginItemClient.GetLoginItemStatus()
 
 	// macOS asks the person to allow the item in System Settings first.
-	if loginItemStatus == infra.RequiresApprovalMacLoginItemStatusEnum {
-		bridgeMenu.macLoginItemClient.OpenLoginItemSettings()
+	if loginItemStatus == infra.RequiresApprovalLoginItemStatusEnum {
+		bridgeMenu.loginItemClient.OpenLoginItemSettings()
 		return
 	}
 
-	openAtLogin := loginItemStatus != infra.EnabledMacLoginItemStatusEnum
+	openAtLogin := loginItemStatus != infra.EnabledLoginItemStatusEnum
 
-	if err := bridgeMenu.macLoginItemClient.SetOpenAtLogin(openAtLogin); err != nil {
+	if err := bridgeMenu.loginItemClient.SetOpenAtLogin(openAtLogin); err != nil {
 		go bridgeMenu.showDialogError(menuCtx, "Open at Login was not changed", err)
 		return
 	}
 
-	if bridgeMenu.macLoginItemClient.GetLoginItemStatus() == infra.RequiresApprovalMacLoginItemStatusEnum {
-		bridgeMenu.macLoginItemClient.OpenLoginItemSettings()
+	if bridgeMenu.loginItemClient.GetLoginItemStatus() == infra.RequiresApprovalLoginItemStatusEnum {
+		bridgeMenu.loginItemClient.OpenLoginItemSettings()
 	}
 }

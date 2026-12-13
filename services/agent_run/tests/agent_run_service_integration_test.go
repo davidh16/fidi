@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
@@ -986,7 +987,10 @@ func TestSaveContextHandoffTokens_Success_WhenLimitIsInRange(t *testing.T) {
 	}, testSetup.agentRunService.GetContextHandoffTokens())
 	assert.Equal(t, "180000", os.Getenv("CONTEXT_HANDOFF_CLAUDE_TOKENS"))
 
-	savedSettingValuesByName, err := godotenv.Read(filepath.Join(os.Getenv("HOME"), "Library/Application Support/fidi/settings.env"))
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	require.NoError(t, err)
+
+	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"CONTEXT_HANDOFF_CLAUDE_TOKENS": "180000"}, savedSettingValuesByName)
 }

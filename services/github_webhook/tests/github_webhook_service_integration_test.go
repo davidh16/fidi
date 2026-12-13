@@ -6,10 +6,10 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
@@ -282,7 +282,8 @@ func TestDeleteProjectByGithubRepository_Success_WhenIssuesAndSessionsAreDeleted
 func readSavedAllowedGithubLogins(t *testing.T) string {
 	t.Helper()
 
-	bridgeSettingsFilePath := filepath.Join(os.Getenv("HOME"), "Library/Application Support/fidi/settings.env")
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	require.NoError(t, err)
 
 	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
 	require.NoError(t, err)

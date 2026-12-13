@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	"github.com/davidh16/fidi/services"
@@ -55,7 +56,10 @@ func newGithubAppSetupTestService(t *testing.T, fakeClient *fakeGithubAppManifes
 		fakeClient,
 	)
 
-	return githubAppSetupService, filepath.Join(testHomePath, "Library/Application Support/fidi")
+	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
+	require.NoError(t, err)
+
+	return githubAppSetupService, bridgeDataFolderPath
 }
 
 func setupStateOfPageURL(t *testing.T, setupPageURL string) string {

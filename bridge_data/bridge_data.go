@@ -17,13 +17,10 @@ import (
 	"github.com/joho/godotenv"
 )
 
-// The folder in ~/Library/Application Support that holds the data and the settings of the bridge.
+// The folder in ~/Library/Application Support on macOS, or in ~/.config on Linux, that holds the data and the settings of the bridge.
 const bridgeDataFolderName = "fidi"
 
 const bridgeSettingsFileName = "settings.env"
-
-// The program of an app is in <name>.app/Contents/MacOS/.
-const appBundleExecutableFolder = ".app/Contents/MacOS/"
 
 // The login shell gets this long to print its PATH.
 const loginShellTimeout = 10 * time.Second
@@ -36,7 +33,7 @@ const (
 	defaultServerBindPort    = "8080"
 )
 
-// BridgeDataFolderPath returns ~/Library/Application Support/fidi. It does not create the folder.
+// BridgeDataFolderPath returns ~/Library/Application Support/fidi on macOS, or ~/.config/fidi on Linux. It does not create the folder.
 func BridgeDataFolderPath() (string, error) {
 	userConfigPath, err := os.UserConfigDir()
 	if err != nil {
@@ -109,32 +106,6 @@ func SaveBridgeSettings(settingValuesByName map[string]string) error {
 	}
 
 	return nil
-}
-
-// BridgeLogFilePath returns ~/Library/Logs/fidi.log, where the app writes its logs.
-func BridgeLogFilePath() (string, error) {
-	homeFolderPath, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("find the home folder: %w", err)
-	}
-
-	return filepath.Join(homeFolderPath, "Library", "Logs", bridgeDataFolderName+".log"), nil
-}
-
-// AppBundlePath returns the path of the .app folder that holds the running program.
-// It returns false when the bridge does not run from an app, as with "go run".
-func AppBundlePath() (string, bool) {
-	executablePath, err := os.Executable()
-	if err != nil {
-		return "", false
-	}
-
-	appBundlePath, _, found := strings.Cut(executablePath, appBundleExecutableFolder)
-	if !found {
-		return "", false
-	}
-
-	return appBundlePath + ".app", true
 }
 
 // LoadLoginShellPath sets PATH to the PATH of the login shell of the person.

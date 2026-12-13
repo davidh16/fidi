@@ -6,9 +6,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"testing"
 
+	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	"github.com/davidh16/fidi/services"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
@@ -53,7 +53,10 @@ func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCreden
 		fakeChecker,
 	)
 
-	return linearAppSetupService, filepath.Join(testHomePath, "Library/Application Support/fidi/settings.env")
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	require.NoError(t, err)
+
+	return linearAppSetupService, bridgeSettingsFilePath
 }
 
 func newClaudeLinearAppInput() *linearAppSetupServicePackage.SaveLinearAppInput {

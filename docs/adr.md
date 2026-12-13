@@ -706,3 +706,22 @@
 - Effect: Saving a new context handoff limit shows no confirmation dialog. The menu item shows the saved value.
 - Effect: The Setup menu shows the setup state of the start. A finished setup restarts Fidi, so the menu shows the new state.
 - Effect: `MinContextHandoffTokens` and `MaxContextHandoffTokens` of `services/agent_run/` are exported, so the slider uses the same range as the service.
+
+## ADR-057: Fidi runs on Linux with its tray menu
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `bridge_data/`, `infra/`, `menubar/`, `main.go`, `scripts/install_linux_app.sh`.
+- Decision: Fidi builds for macOS and Linux. Code for one system is in a file that ends with `_darwin.go` or `_linux.go`.
+- Decision: The dialog client sends the same JSON description of a dialog to the window code of each system.
+- Decision: On Linux, the data stays in `~/.config/fidi`, and the logs go to `~/.local/state/fidi/fidi.log`.
+- Decision: The Linux desktop entry sets `FIDI_DESKTOP_APP=true`. Only then does the program show the menu and write its logs to a file.
+- Decision: On Linux, "Open at Login" writes `fidi.desktop` in `~/.config/autostart`. A restart starts the program again in a new session.
+- Decision: The Linux tray shows the app icon in color.
+- Decision: Until the Linux dialogs are ready, each Linux dialog shows a desktop notification and acts as canceled.
+- Why: Some people run the agents on a Linux desktop, and they want the same menu as on macOS.
+- Why: A Linux program has no app bundle, so the desktop entry must tell the program that it runs as the app.
+- Why: A Linux panel can be light or dark, and Linux has no template images. A color icon shows on both.
+- Effect: The menu code and the dialog descriptions are the same on both systems.
+- Effect: On GNOME, the tray icon shows only with the AppIndicator extension.
+- Effect: Until the Linux dialogs are ready, the setup on Linux uses the `fidi` commands in a terminal.

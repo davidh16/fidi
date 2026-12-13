@@ -150,9 +150,9 @@ func (bridgeMenu *BridgeMenu) refreshProjectMenu(menuCtx context.Context) {
 
 // addProjectFromDialogs asks for the repository folder and the Linear project, and adds the project like "project add".
 func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
-	localRepositoryPath, err := bridgeMenu.macDialogClient.ChooseFolder(menuCtx, infra.MacDialog{
+	localRepositoryPath, err := bridgeMenu.dialogClient.ChooseFolder(menuCtx, infra.Dialog{
 		Title:              "Choose the repository clone",
-		Blocks:             []infra.MacDialogBlock{infra.MacDialogText("Fidi reads the GitHub repository from its origin remote.")},
+		Blocks:             []infra.DialogBlock{infra.DialogText("Fidi reads the GitHub repository from its origin remote.")},
 		ConfirmButtonTitle: "Choose",
 	})
 	if err != nil {
@@ -160,17 +160,17 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 		return
 	}
 
-	linearProjectReference, err := bridgeMenu.macDialogClient.AskForText(
+	linearProjectReference, err := bridgeMenu.dialogClient.AskForText(
 		menuCtx,
-		infra.MacDialog{
+		infra.Dialog{
 			Title: "Add a project",
-			Blocks: []infra.MacDialogBlock{
-				infra.MacDialogItemRow("folder.fill", "Repository", localRepositoryPath),
-				infra.MacDialogText("Paste the URL of the Linear project. The agents work on its issues in this repository."),
+			Blocks: []infra.DialogBlock{
+				infra.DialogItemRow("folder.fill", "Repository", localRepositoryPath),
+				infra.DialogText("Paste the URL of the Linear project. The agents work on its issues in this repository."),
 			},
 			ConfirmButtonTitle: "Add Project",
 		},
-		infra.MacDialogTextField{Placeholder: "https://linear.app/your-team/project/…"},
+		infra.DialogTextField{Placeholder: "https://linear.app/your-team/project/…"},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The project was not added", err)
@@ -188,9 +188,9 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 
 	bridgeMenu.refreshProjectMenu(menuCtx)
 
-	addedProjectRows := []infra.MacDialogBlock{
-		infra.MacDialogItemRow("list.bullet.rectangle", "Linear project", createdProject.Name),
-		infra.MacDialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", createdProject.GithubRepository),
+	addedProjectRows := []infra.DialogBlock{
+		infra.DialogItemRow("list.bullet.rectangle", "Linear project", createdProject.Name),
+		infra.DialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", createdProject.GithubRepository),
 	}
 
 	// The project stays when the webhook fails. "relay setup" connects every project again.
@@ -198,14 +198,14 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 	if err != nil {
 		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to set the GitHub webhook of the added project")
 
-		addedProjectBlocks := []infra.MacDialogBlock{
-			infra.MacDialogSection("", addedProjectRows...),
-			infra.MacDialogText("Pull request comments do not reach the agents yet. Fix the cause, then run “fidi relay setup”."),
+		addedProjectBlocks := []infra.DialogBlock{
+			infra.DialogSection("", addedProjectRows...),
+			infra.DialogText("Pull request comments do not reach the agents yet. Fix the cause, then run “fidi relay setup”."),
 		}
 
-		bridgeMenu.showMessage(menuCtx, infra.MacDialog{
+		bridgeMenu.showMessage(menuCtx, infra.Dialog{
 			Title:  "Project added, but the GitHub webhook was not set",
-			Tone:   infra.WarningMacDialogToneEnum,
+			Tone:   infra.WarningDialogToneEnum,
 			Blocks: append(addedProjectBlocks, errorDialogBlocks(err)...),
 		})
 
@@ -213,32 +213,32 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 	}
 
 	if connectedToRelay {
-		addedProjectRows = append(addedProjectRows, infra.MacDialogStatusRow("GitHub webhook", true, "Sends to the relay"))
+		addedProjectRows = append(addedProjectRows, infra.DialogStatusRow("GitHub webhook", true, "Sends to the relay"))
 	}
 
-	bridgeMenu.showMessage(menuCtx, infra.MacDialog{
+	bridgeMenu.showMessage(menuCtx, infra.Dialog{
 		Title: "Project added",
-		Tone:  infra.SuccessMacDialogToneEnum,
-		Blocks: []infra.MacDialogBlock{
-			infra.MacDialogSection("", addedProjectRows...),
-			infra.MacDialogText("The agents now work on the issues of this project."),
+		Tone:  infra.SuccessDialogToneEnum,
+		Blocks: []infra.DialogBlock{
+			infra.DialogSection("", addedProjectRows...),
+			infra.DialogText("The agents now work on the issues of this project."),
 		},
 	})
 }
 
 // removeProjectAfterConfirmation removes the project like "project remove", when the user confirms.
 func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Context, project *projectModel.Project) {
-	if err := bridgeMenu.macDialogClient.AskForConfirmation(menuCtx, infra.MacDialog{
+	if err := bridgeMenu.dialogClient.AskForConfirmation(menuCtx, infra.Dialog{
 		Title: fmt.Sprintf("Remove “%s”?", project.Name),
-		Tone:  infra.WarningMacDialogToneEnum,
-		Blocks: []infra.MacDialogBlock{
-			infra.MacDialogSection(
+		Tone:  infra.WarningDialogToneEnum,
+		Blocks: []infra.DialogBlock{
+			infra.DialogSection(
 				"",
-				infra.MacDialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", project.GithubRepository),
-				infra.MacDialogItemRow("folder.fill", "Clone", project.LocalRepositoryPath),
+				infra.DialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", project.GithubRepository),
+				infra.DialogItemRow("folder.fill", "Clone", project.LocalRepositoryPath),
 			),
-			infra.MacDialogText("Fidi stops taking the issues of this project, and forgets their agent sessions."),
-			infra.MacDialogNote("The repository clone stays on this Mac."),
+			infra.DialogText("Fidi stops taking the issues of this project, and forgets their agent sessions."),
+			infra.DialogNote("The repository clone stays on this Mac."),
 		},
 		ConfirmButtonTitle:   "Remove",
 		ConfirmIsDestructive: true,
@@ -259,33 +259,33 @@ func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Con
 
 // showDialogError shows failureTitle and the error in a dialog. A canceled dialog shows nothing.
 func (bridgeMenu *BridgeMenu) showDialogError(menuCtx context.Context, failureTitle string, err error) {
-	if errors.Is(err, infra.ErrMacDialogCanceled) {
+	if errors.Is(err, infra.ErrDialogCanceled) {
 		return
 	}
 
 	bridgeMenu.appLogger.Warn().Err(err).Msg(failureTitle)
 
-	bridgeMenu.showMessage(menuCtx, infra.MacDialog{
+	bridgeMenu.showMessage(menuCtx, infra.Dialog{
 		Title:  failureTitle,
-		Tone:   infra.ErrorMacDialogToneEnum,
+		Tone:   infra.ErrorDialogToneEnum,
 		Blocks: errorDialogBlocks(err),
 	})
 }
 
 // showMessage shows dialog with only its confirm button, and logs a dialog that fails.
-func (bridgeMenu *BridgeMenu) showMessage(menuCtx context.Context, dialog infra.MacDialog) {
-	if err := bridgeMenu.macDialogClient.ShowMessage(menuCtx, dialog); err != nil {
+func (bridgeMenu *BridgeMenu) showMessage(menuCtx context.Context, dialog infra.Dialog) {
+	if err := bridgeMenu.dialogClient.ShowMessage(menuCtx, dialog); err != nil {
 		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
 	}
 }
 
 // errorDialogBlocks shows the text of err as a sentence, and the original error of a business error under it in small text.
-func errorDialogBlocks(err error) []infra.MacDialogBlock {
-	errorBlocks := []infra.MacDialogBlock{infra.MacDialogText(sentenceCase(err.Error()))}
+func errorDialogBlocks(err error) []infra.DialogBlock {
+	errorBlocks := []infra.DialogBlock{infra.DialogText(sentenceCase(err.Error()))}
 
 	var businessError *services.BusinessError
 	if errors.As(err, &businessError) && businessError.OriginalError != nil {
-		errorBlocks = append(errorBlocks, infra.MacDialogNote("Cause: "+businessError.OriginalError.Error()))
+		errorBlocks = append(errorBlocks, infra.DialogNote("Cause: "+businessError.OriginalError.Error()))
 	}
 
 	return errorBlocks

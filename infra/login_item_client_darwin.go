@@ -51,36 +51,19 @@ import (
 	"unsafe"
 )
 
-type MacLoginItemStatusEnum int
-
-// The values of SMAppServiceStatus of macOS.
-const (
-	NotRegisteredMacLoginItemStatusEnum    MacLoginItemStatusEnum = 0
-	EnabledMacLoginItemStatusEnum          MacLoginItemStatusEnum = 1
-	RequiresApprovalMacLoginItemStatusEnum MacLoginItemStatusEnum = 2
-	NotFoundMacLoginItemStatusEnum         MacLoginItemStatusEnum = 3
-	UnsupportedMacLoginItemStatusEnum      MacLoginItemStatusEnum = -1
-)
-
-type MacLoginItemClientInterface interface {
-	GetLoginItemStatus() MacLoginItemStatusEnum
-	SetOpenAtLogin(openAtLogin bool) error
-	OpenLoginItemSettings()
-}
-
-// MacLoginItemClient makes macOS open the running app at login, through SMAppService.
+// LoginItemClient makes macOS open the running app at login, through SMAppService.
 // It works only when the bridge runs from an app.
-type MacLoginItemClient struct{}
+type LoginItemClient struct{}
 
-func NewMacLoginItemClient() *MacLoginItemClient {
-	return &MacLoginItemClient{}
+func NewLoginItemClient() *LoginItemClient {
+	return &LoginItemClient{}
 }
 
-func (macLoginItemClient *MacLoginItemClient) GetLoginItemStatus() MacLoginItemStatusEnum {
-	return MacLoginItemStatusEnum(C.getMainAppLoginItemStatus())
+func (loginItemClient *LoginItemClient) GetLoginItemStatus() LoginItemStatusEnum {
+	return LoginItemStatusEnum(C.getMainAppLoginItemStatus())
 }
 
-func (macLoginItemClient *MacLoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
+func (loginItemClient *LoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
 	openAtLoginFlag := C.int(0)
 	if openAtLogin {
 		openAtLoginFlag = 1
@@ -96,6 +79,6 @@ func (macLoginItemClient *MacLoginItemClient) SetOpenAtLogin(openAtLogin bool) e
 }
 
 // OpenLoginItemSettings opens System Settings at General > Login Items.
-func (macLoginItemClient *MacLoginItemClient) OpenLoginItemSettings() {
+func (loginItemClient *LoginItemClient) OpenLoginItemSettings() {
 	C.openLoginItemSettings()
 }

@@ -2,7 +2,6 @@ package menubar
 
 import (
 	"context"
-	_ "embed"
 	"sync"
 	"time"
 
@@ -26,12 +25,7 @@ const maxShownAgentRuns = 10
 // The menu gives the database this long to read the issues of the runs.
 const bridgeMenuReadTimeout = 2 * time.Second
 
-// BridgeMenu shows the state of the bridge in the macOS menu bar.
-// The menu bar shows this helmet, and the number of active runs after it. It is a one-color template image.
-//
-//go:embed icons/menu_bar_helmet.png
-var menuBarHelmetIcon []byte
-
+// BridgeMenu shows the state of the bridge in the macOS menu bar, or in the tray of a Linux desktop.
 type BridgeMenu struct {
 	agentRunService       agentRunServicePackage.AgentRunServiceInterface
 	projectService        projectServicePackage.ProjectServiceInterface
@@ -40,8 +34,8 @@ type BridgeMenu struct {
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
 	githubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
 	webhookRelayClient    *infra.WebhookRelayClient
-	macDialogClient       infra.MacDialogClientInterface
-	macLoginItemClient    infra.MacLoginItemClientInterface
+	dialogClient          infra.DialogClientInterface
+	loginItemClient       infra.LoginItemClientInterface
 	appLogger             *logger.Logger
 	quitBridge            func()
 	restartBridge         func()
@@ -60,8 +54,8 @@ func NewBridgeMenu(
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
 	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
-	macDialogClient infra.MacDialogClientInterface,
-	macLoginItemClient infra.MacLoginItemClientInterface,
+	dialogClient infra.DialogClientInterface,
+	loginItemClient infra.LoginItemClientInterface,
 	appLogger *logger.Logger,
 	quitBridge func(),
 	restartBridge func(),
@@ -74,8 +68,8 @@ func NewBridgeMenu(
 		linearAppSetupService: linearAppSetupService,
 		githubWebhookService:  githubWebhookService,
 		webhookRelayClient:    webhookRelayClient,
-		macDialogClient:       macDialogClient,
-		macLoginItemClient:    macLoginItemClient,
+		dialogClient:          dialogClient,
+		loginItemClient:       loginItemClient,
 		appLogger:             appLogger,
 		quitBridge:            quitBridge,
 		restartBridge:         restartBridge,
@@ -84,7 +78,7 @@ func NewBridgeMenu(
 
 // ShowBridgeMenu builds the menu, and updates it until menuCtx ends. Call it from the onReady function of systray.Run.
 func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
-	systray.SetTemplateIcon(menuBarHelmetIcon, menuBarHelmetIcon)
+	setMenuBarIcon()
 	systray.SetTooltip("Fidi")
 
 	bridgeStatusItem := systray.AddMenuItem("Fidi: running", "")

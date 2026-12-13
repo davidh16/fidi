@@ -512,9 +512,9 @@ static NSView *makeDialogBlock(NSDictionary *dialogBlock, FidiDialogController *
 	return makeDialogSection(@{@"rows": @[dialogBlock]}, dialogController);
 }
 
-// runMacDialog shows the dialog that dialogSpecJSON describes, on the main thread, and waits until the person closes it.
+// runDialog shows the dialog that dialogSpecJSON describes, on the main thread, and waits until the person closes it.
 // It returns the result as JSON, and the caller frees it.
-static char *runMacDialog(const char *dialogSpecJSON) {
+static char *runDialog(const char *dialogSpecJSON) {
 	__block char *dialogResultJSON = NULL;
 
 	dispatch_sync(dispatch_get_main_queue(), ^{
@@ -617,8 +617,8 @@ static char *runMacDialog(const char *dialogSpecJSON) {
 	return dialogResultJSON;
 }
 
-// chooseMacFolder returns the POSIX path of the chosen folder, or NULL when the person cancels. The caller frees the path.
-static char *chooseMacFolder(const char *panelMessage, const char *chooseButtonTitle) {
+// chooseFolder returns the POSIX path of the chosen folder, or NULL when the person cancels. The caller frees the path.
+static char *chooseFolder(const char *panelMessage, const char *chooseButtonTitle) {
 	__block char *chosenFolderPath = NULL;
 
 	dispatch_sync(dispatch_get_main_queue(), ^{
@@ -647,365 +647,40 @@ import "C"
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"os/exec"
-	"strconv"
-	"strings"
 	"unsafe"
 )
 
-// The button title of a dialog that sets no ConfirmButtonTitle.
-const defaultMacDialogConfirmButtonTitle = "OK"
+const openURLProgram = "open"
 
-// ErrMacDialogCanceled is the error of a dialog that the user closed with "Cancel".
-var ErrMacDialogCanceled = errors.New("the dialog was canceled")
+// showDialogWindow shows the dialog that dialogSpecJSON describes in an AppKit window, and returns the result as JSON.
+func showDialogWindow(dialogSpecJSON string) (string, error) {
+	dialogSpecCString := C.CString(dialogSpecJSON)
+	defer C.free(unsafe.Pointer(dialogSpecCString))
 
-// MacDialogToneEnum puts a colored symbol before the title.
-type MacDialogToneEnum string
+	dialogResultCString := C.runDialog(dialogSpecCString)
+	defer C.free(unsafe.Pointer(dialogResultCString))
 
-const (
-	NeutralMacDialogToneEnum MacDialogToneEnum = ""
-	SuccessMacDialogToneEnum MacDialogToneEnum = "success"
-	WarningMacDialogToneEnum MacDialogToneEnum = "warning"
-	ErrorMacDialogToneEnum   MacDialogToneEnum = "error"
-)
-
-type MacDialogBlockKindEnum string
-
-const (
-	TextMacDialogBlockKindEnum    MacDialogBlockKindEnum = "text"
-	NoteMacDialogBlockKindEnum    MacDialogBlockKindEnum = "note"
-	StepsMacDialogBlockKindEnum   MacDialogBlockKindEnum = "steps"
-	SectionMacDialogBlockKindEnum MacDialogBlockKindEnum = "section"
-	StatusMacDialogBlockKindEnum  MacDialogBlockKindEnum = "status"
-	ItemMacDialogBlockKindEnum    MacDialogBlockKindEnum = "item"
-	CopyMacDialogBlockKindEnum    MacDialogBlockKindEnum = "copy"
-)
-
-// MacDialog is one dialog: a title, then its blocks from top to bottom, then the input and the buttons.
-type MacDialog struct {
-	Title  string
-	Tone   MacDialogToneEnum
-	Blocks []MacDialogBlock
-	// Empty means "OK".
-	ConfirmButtonTitle string
-	// ConfirmIsDestructive shows the confirm button in red, for an action that deletes something.
-	ConfirmIsDestructive bool
+	return C.GoString(dialogResultCString), nil
 }
 
-// MacDialogBlock is one part of a dialog. Its kind says which fields it uses.
-type MacDialogBlock struct {
-	Kind    MacDialogBlockKindEnum `json:"kind"`
-	Text    string                 `json:"text,omitempty"`
-	Steps   []string               `json:"steps,omitempty"`
-	Heading string                 `json:"heading,omitempty"`
-	Rows    []MacDialogBlock       `json:"rows,omitempty"`
-	Label   string                 `json:"label,omitempty"`
-	Value   string                 `json:"value,omitempty"`
-	Done    bool                   `json:"done,omitempty"`
-	// Symbol is the name of an SF Symbol before the label of an item row.
-	Symbol      string `json:"symbol,omitempty"`
-	ActionTitle string `json:"actionTitle,omitempty"`
-	ActionID    string `json:"actionID,omitempty"`
-}
+// chooseFolderInPanel shows an NSOpenPanel for folders. It returns false when the person cancels.
+func chooseFolderInPanel(panelMessage string, chooseButtonTitle string) (string, bool, error) {
+	panelMessageCString := C.CString(panelMessage)
+	defer C.free(unsafe.Pointer(panelMessageCString))
 
-// MacDialogText is a paragraph in the normal text size.
-func MacDialogText(paragraphText string) MacDialogBlock {
-	return MacDialogBlock{Kind: TextMacDialogBlockKindEnum, Text: paragraphText}
-}
+	chooseButtonTitleCString := C.CString(chooseButtonTitle)
+	defer C.free(unsafe.Pointer(chooseButtonTitleCString))
 
-// MacDialogNote is a paragraph in a smaller, grey text.
-func MacDialogNote(noteText string) MacDialogBlock {
-	return MacDialogBlock{Kind: NoteMacDialogBlockKindEnum, Text: noteText}
-}
-
-// MacDialogSteps shows each step after a number in a circle.
-func MacDialogSteps(stepTexts ...string) MacDialogBlock {
-	return MacDialogBlock{Kind: StepsMacDialogBlockKindEnum, Steps: stepTexts}
-}
-
-// MacDialogSection shows the rows in a rounded card. An empty heading shows no heading.
-func MacDialogSection(sectionHeading string, sectionRows ...MacDialogBlock) MacDialogBlock {
-	return MacDialogBlock{Kind: SectionMacDialogBlockKindEnum, Heading: sectionHeading, Rows: sectionRows}
-}
-
-// MacDialogStatusRow shows a green checkmark when done, or an empty circle. statusNote shows on the right.
-func MacDialogStatusRow(statusLabel string, done bool, statusNote string) MacDialogBlock {
-	return MacDialogBlock{Kind: StatusMacDialogBlockKindEnum, Label: statusLabel, Done: done, Value: statusNote}
-}
-
-// MacDialogActionRow is a status row with a button on the right. The button closes the dialog, and ChooseAction returns actionID.
-func MacDialogActionRow(statusLabel string, done bool, actionTitle string, actionID string) MacDialogBlock {
-	return MacDialogBlock{
-		Kind:        StatusMacDialogBlockKindEnum,
-		Label:       statusLabel,
-		Done:        done,
-		ActionTitle: actionTitle,
-		ActionID:    actionID,
-	}
-}
-
-// MacDialogItemRow shows a label on the left and itemValue on the right. symbolName is an SF Symbol, or empty.
-func MacDialogItemRow(symbolName string, itemLabel string, itemValue string) MacDialogBlock {
-	return MacDialogBlock{Kind: ItemMacDialogBlockKindEnum, Symbol: symbolName, Label: itemLabel, Value: itemValue}
-}
-
-// MacDialogCopyRow shows clipboardValue on one line, with a button that copies it to the clipboard.
-func MacDialogCopyRow(copyLabel string, clipboardValue string) MacDialogBlock {
-	return MacDialogBlock{Kind: CopyMacDialogBlockKindEnum, Label: copyLabel, Value: clipboardValue}
-}
-
-type MacDialogTextField struct {
-	InitialText string
-	Placeholder string
-}
-
-// MacDialogNumberRange is the range of a slider. The slider moves in steps of Step, and the number field takes any whole number.
-type MacDialogNumberRange struct {
-	Minimum int
-	Maximum int
-	Step    int
-	Initial int
-	// MarkedNumbers get a label under the slider.
-	MarkedNumbers []int
-}
-
-type MacDialogClientInterface interface {
-	ChooseFolder(ctx context.Context, dialog MacDialog) (string, error)
-	AskForText(ctx context.Context, dialog MacDialog, textField MacDialogTextField) (string, error)
-	AskForSecretText(ctx context.Context, dialog MacDialog, textField MacDialogTextField) (string, error)
-	AskForNumber(ctx context.Context, dialog MacDialog, numberRange MacDialogNumberRange) (int, error)
-	AskForConfirmation(ctx context.Context, dialog MacDialog) error
-	ChooseAction(ctx context.Context, dialog MacDialog) (string, error)
-	ShowMessage(ctx context.Context, dialog MacDialog) error
-	OpenURL(ctx context.Context, pageURL string) error
-	CopyToClipboard(ctx context.Context, clipboardText string) error
-}
-
-// MacDialogClient shows the dialogs of Fidi in its own native macOS window.
-// Call it only from a goroutine that is not on the main thread, because the dialogs run on the main thread.
-type MacDialogClient struct{}
-
-func NewMacDialogClient() *MacDialogClient {
-	return &MacDialogClient{}
-}
-
-// ChooseFolder returns the POSIX path of the chosen folder, with a trailing slash.
-// The panel shows the title and the text blocks of the dialog as its message.
-func (macDialogClient *MacDialogClient) ChooseFolder(ctx context.Context, dialog MacDialog) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-
-	panelMessageParts := []string{dialog.Title}
-
-	for _, dialogBlock := range dialog.Blocks {
-		if dialogBlock.Text != "" {
-			panelMessageParts = append(panelMessageParts, dialogBlock.Text)
-		}
-	}
-
-	panelMessage := C.CString(strings.Join(panelMessageParts, "\n"))
-	defer C.free(unsafe.Pointer(panelMessage))
-
-	chooseButtonTitle := C.CString(confirmButtonTitleOfMacDialog(dialog))
-	defer C.free(unsafe.Pointer(chooseButtonTitle))
-
-	chosenFolderPath := C.chooseMacFolder(panelMessage, chooseButtonTitle)
+	chosenFolderPath := C.chooseFolder(panelMessageCString, chooseButtonTitleCString)
 	if chosenFolderPath == nil {
-		return "", ErrMacDialogCanceled
+		return "", false, nil
 	}
 	defer C.free(unsafe.Pointer(chosenFolderPath))
 
-	return strings.TrimSuffix(C.GoString(chosenFolderPath), "/") + "/", nil
+	return C.GoString(chosenFolderPath), true, nil
 }
 
-// AskForText returns the trimmed text of the field.
-func (macDialogClient *MacDialogClient) AskForText(ctx context.Context, dialog MacDialog, textField MacDialogTextField) (string, error) {
-	dialogResult, err := runMacDialog(ctx, dialog, macDialogInput{
-		Kind:        "text",
-		InitialText: textField.InitialText,
-		Placeholder: textField.Placeholder,
-	}, true)
-	if err != nil {
-		return "", err
-	}
-
-	return strings.TrimSpace(dialogResult.EnteredText), nil
-}
-
-// AskForSecretText shows dots instead of the typed text, for a token or a password.
-func (macDialogClient *MacDialogClient) AskForSecretText(ctx context.Context, dialog MacDialog, textField MacDialogTextField) (string, error) {
-	dialogResult, err := runMacDialog(ctx, dialog, macDialogInput{
-		Kind:        "secret",
-		InitialText: textField.InitialText,
-		Placeholder: textField.Placeholder,
-	}, true)
-	if err != nil {
-		return "", err
-	}
-
-	return strings.TrimSpace(dialogResult.EnteredText), nil
-}
-
-// AskForNumber returns the number of the field. It can be outside the range, because the person can type any number.
-// An empty field gives 0.
-func (macDialogClient *MacDialogClient) AskForNumber(ctx context.Context, dialog MacDialog, numberRange MacDialogNumberRange) (int, error) {
-	dialogResult, err := runMacDialog(ctx, dialog, macDialogInput{
-		Kind:          "number",
-		NumberMinimum: numberRange.Minimum,
-		NumberMaximum: numberRange.Maximum,
-		NumberStep:    numberRange.Step,
-		NumberInitial: numberRange.Initial,
-		MarkedNumbers: numberRange.MarkedNumbers,
-	}, true)
-	if err != nil {
-		return 0, err
-	}
-
-	numberDigits := strings.Map(keepDigit, dialogResult.EnteredText)
-	if numberDigits == "" {
-		return 0, nil
-	}
-
-	typedNumber, err := strconv.Atoi(numberDigits)
-	if err != nil {
-		return 0, fmt.Errorf("read the typed number %q: %w", numberDigits, err)
-	}
-
-	return typedNumber, nil
-}
-
-// AskForConfirmation returns ErrMacDialogCanceled when the user does not confirm.
-func (macDialogClient *MacDialogClient) AskForConfirmation(ctx context.Context, dialog MacDialog) error {
-	_, err := runMacDialog(ctx, dialog, macDialogInput{Kind: "none"}, true)
-
-	return err
-}
-
-// ChooseAction shows the dialog with only its confirm button, and returns the action ID of the row button that the person clicked.
-// The confirm button gives an empty action ID.
-func (macDialogClient *MacDialogClient) ChooseAction(ctx context.Context, dialog MacDialog) (string, error) {
-	dialogResult, err := runMacDialog(ctx, dialog, macDialogInput{Kind: "none"}, false)
-	if err != nil {
-		return "", err
-	}
-
-	return dialogResult.ActionID, nil
-}
-
-// ShowMessage shows the dialog with only its confirm button.
-func (macDialogClient *MacDialogClient) ShowMessage(ctx context.Context, dialog MacDialog) error {
-	_, err := runMacDialog(ctx, dialog, macDialogInput{Kind: "none"}, false)
-
-	return err
-}
-
-// macDialogInput is the input under the blocks of one dialog. Kind is "none", "text", "secret" or "number".
-type macDialogInput struct {
-	Kind          string `json:"kind"`
-	InitialText   string `json:"initialText,omitempty"`
-	Placeholder   string `json:"placeholder,omitempty"`
-	NumberMinimum int    `json:"numberMinimum,omitempty"`
-	NumberMaximum int    `json:"numberMaximum,omitempty"`
-	NumberStep    int    `json:"numberStep,omitempty"`
-	NumberInitial int    `json:"numberInitial,omitempty"`
-	MarkedNumbers []int  `json:"markedNumbers,omitempty"`
-}
-
-// macDialogSpec is the JSON that the native code reads to build the dialog.
-type macDialogSpec struct {
-	Title                string            `json:"title"`
-	Tone                 MacDialogToneEnum `json:"tone"`
-	Blocks               []MacDialogBlock  `json:"blocks"`
-	ConfirmButtonTitle   string            `json:"confirmButtonTitle"`
-	ConfirmIsDestructive bool              `json:"confirmIsDestructive"`
-	ShowsCancelButton    bool              `json:"showsCancelButton"`
-	Input                macDialogInput    `json:"input"`
-}
-
-// macDialogResult is the JSON that the native code returns when the dialog closes.
-type macDialogResult struct {
-	Confirmed   bool   `json:"confirmed"`
-	ActionID    string `json:"actionID"`
-	EnteredText string `json:"enteredText"`
-}
-
-// runMacDialog shows one dialog and returns its result. A canceled dialog returns ErrMacDialogCanceled.
-// A context that ends while the dialog is open does not close the dialog.
-func runMacDialog(ctx context.Context, dialog MacDialog, dialogInput macDialogInput, showsCancelButton bool) (macDialogResult, error) {
-	if err := ctx.Err(); err != nil {
-		return macDialogResult{}, err
-	}
-
-	dialogSpecJSON, err := json.Marshal(macDialogSpec{
-		Title:                dialog.Title,
-		Tone:                 dialog.Tone,
-		Blocks:               dialog.Blocks,
-		ConfirmButtonTitle:   confirmButtonTitleOfMacDialog(dialog),
-		ConfirmIsDestructive: dialog.ConfirmIsDestructive,
-		ShowsCancelButton:    showsCancelButton,
-		Input:                dialogInput,
-	})
-	if err != nil {
-		return macDialogResult{}, fmt.Errorf("encode the dialog: %w", err)
-	}
-
-	dialogSpecCString := C.CString(string(dialogSpecJSON))
-	defer C.free(unsafe.Pointer(dialogSpecCString))
-
-	dialogResultCString := C.runMacDialog(dialogSpecCString)
-	defer C.free(unsafe.Pointer(dialogResultCString))
-
-	var dialogResult macDialogResult
-
-	if err := json.Unmarshal([]byte(C.GoString(dialogResultCString)), &dialogResult); err != nil {
-		return macDialogResult{}, fmt.Errorf("decode the dialog result: %w", err)
-	}
-
-	if !dialogResult.Confirmed {
-		return macDialogResult{}, ErrMacDialogCanceled
-	}
-
-	return dialogResult, nil
-}
-
-func confirmButtonTitleOfMacDialog(dialog MacDialog) string {
-	if dialog.ConfirmButtonTitle == "" {
-		return defaultMacDialogConfirmButtonTitle
-	}
-
-	return dialog.ConfirmButtonTitle
-}
-
-// keepDigit is a mapping for strings.Map that drops every rune that is not a digit.
-func keepDigit(textRune rune) rune {
-	if textRune >= '0' && textRune <= '9' {
-		return textRune
-	}
-
-	return -1
-}
-
-// OpenURL opens pageURL in the default browser.
-func (macDialogClient *MacDialogClient) OpenURL(ctx context.Context, pageURL string) error {
-	openCommandOutput, err := exec.CommandContext(ctx, "open", pageURL).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("open %s: %w: %s", pageURL, err, strings.TrimSpace(string(openCommandOutput)))
-	}
-
-	return nil
-}
-
-func (macDialogClient *MacDialogClient) CopyToClipboard(ctx context.Context, clipboardText string) error {
-	copyCommand := exec.CommandContext(ctx, "pbcopy")
-	copyCommand.Stdin = strings.NewReader(clipboardText)
-
-	if err := copyCommand.Run(); err != nil {
-		return fmt.Errorf("pbcopy: %w", err)
-	}
-
-	return nil
+func clipboardCopyCommand(ctx context.Context) (*exec.Cmd, error) {
+	return exec.CommandContext(ctx, "pbcopy"), nil
 }

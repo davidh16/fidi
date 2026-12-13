@@ -20,7 +20,10 @@ func TestPathSetting_Success_WhenSettingIsEmpty(t *testing.T) {
 	databasePath, err := bridge_data.PathSetting("DATABASE_PATH", "bridge.db")
 	require.NoError(t, err)
 
-	assert.Equal(t, filepath.Join("/Users/tester/Library/Application Support/fidi", "bridge.db"), databasePath)
+	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
+	require.NoError(t, err)
+
+	assert.Equal(t, filepath.Join(bridgeDataFolderPath, "bridge.db"), databasePath)
 }
 
 func TestPathSetting_Success_WhenSettingIsSet(t *testing.T) {

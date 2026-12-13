@@ -10,7 +10,7 @@ build:
 	go build -o bin/fidi .
 
 install-app:
-	./scripts/install_app.sh
+	if [ "$$(uname)" = Linux ]; then ./scripts/install_linux_app.sh; else ./scripts/install_app.sh; fi
 
 uninstall-app:
 	./scripts/uninstall_app.sh
