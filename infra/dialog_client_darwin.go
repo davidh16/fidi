@@ -349,6 +349,10 @@ static NSView *makeDialogRow(NSDictionary *rowBlock, FidiDialogController *dialo
 		actionButton.identifier = rowActionID;
 		actionButton.controlSize = NSControlSizeSmall;
 		actionButton.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+		if ([rowBlock[@"actionIsDestructive"] boolValue]) {
+			actionButton.hasDestructiveAction = YES;
+			actionButton.contentTintColor = NSColor.systemRedColor;
+		}
 		[rowStack addView:actionButton inGravity:NSStackViewGravityTrailing];
 	}
 

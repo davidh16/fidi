@@ -26,15 +26,24 @@ const GithubAPIBaseURL = "https://api.github.com"
 
 const githubRequestTimeout = 10 * time.Second
 
+// The install page of an app. On it, the person installs the app, or adds repositories to an installation.
+const githubAppInstallPageURLFormat = "https://github.com/apps/%s/installations/new"
+
 // GitHub accepts an app JWT for at most 10 minutes. The start lies in the past, for clock drift.
 const (
 	githubAppJWTBackdate = time.Minute
 	githubAppJWTLifetime = 9 * time.Minute
 )
 
+// ErrGithubAppNotInstalled means that the app has no installation that includes the repository.
+var ErrGithubAppNotInstalled = errors.New("the GitHub App is not installed on the repository")
+
 type GithubAppClientInterface interface {
 	CreateInstallationToken(ctx context.Context, githubRepository string) (*GithubInstallationToken, error)
 	GetBotIdentity(ctx context.Context) (*GithubBotIdentity, error)
+	// GetAppInstallPageURL returns the GitHub page that installs the app on more repositories.
+	GetAppInstallPageURL(ctx context.Context) (string, error)
+	IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error)
 	// SetRepositoryWebhook points the repository webhook with the same URL path at repositoryWebhook.URL, or creates one.
 	SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *GithubRepositoryWebhook) error
 }
@@ -102,6 +111,16 @@ type githubUserResponse struct {
 	Login string `json:"login"`
 }
 
+// GithubAPIError is an answer of the GitHub API with a status outside 2xx.
+type GithubAPIError struct {
+	StatusCode   int
+	ResponseBody string
+}
+
+func (githubAPIError *GithubAPIError) Error() string {
+	return fmt.Sprintf("GitHub answered %d: %s", githubAPIError.StatusCode, githubAPIError.ResponseBody)
+}
+
 // githubAPIClient sends requests to the GitHub REST API. The GitHub clients embed it.
 type githubAPIClient struct {
 	apiBaseURL string
@@ -121,6 +140,8 @@ type GithubAppClient struct {
 	appPrivateKey     *rsa.PrivateKey
 	botIdentityMutex  sync.Mutex
 	cachedBotIdentity *GithubBotIdentity
+	appSlugMutex      sync.Mutex
+	cachedAppSlug     string
 }
 
 // NewGithubAppClient reads the private key of the app from the PEM file at privateKeyPath.
@@ -164,18 +185,13 @@ func (githubAppClient *GithubAppClient) GetBotIdentity(ctx context.Context) (*Gi
 		return githubAppClient.cachedBotIdentity, nil
 	}
 
-	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	appSlug, err := githubAppClient.readAppSlug(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var app githubAppResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/app", appJWT, nil, &app); err != nil {
-		return nil, fmt.Errorf("read GitHub App %s: %w", githubAppClient.appId, err)
-	}
-
 	var botUser githubUserResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/users/"+app.Slug+"[bot]", "", nil, &botUser); err != nil {
+	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/users/"+appSlug+"[bot]", "", nil, &botUser); err != nil {
 		return nil, fmt.Errorf("read the bot user of GitHub App %s: %w", githubAppClient.appId, err)
 	}
 
@@ -185,6 +201,33 @@ func (githubAppClient *GithubAppClient) GetBotIdentity(ctx context.Context) (*Gi
 	}
 
 	return githubAppClient.cachedBotIdentity, nil
+}
+
+func (githubAppClient *GithubAppClient) IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error) {
+	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	if err != nil {
+		return false, err
+	}
+
+	_, err = githubAppClient.findRepositoryInstallationId(ctx, appJWT, githubRepository)
+	if errors.Is(err, ErrGithubAppNotInstalled) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+func (githubAppClient *GithubAppClient) GetAppInstallPageURL(ctx context.Context) (string, error) {
+	appSlug, err := githubAppClient.readAppSlug(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf(githubAppInstallPageURLFormat, appSlug), nil
 }
 
 // SetRepositoryWebhook needs the repository permission "Webhooks: write" on the app.
@@ -252,9 +295,9 @@ func (githubAppClient *GithubAppClient) createRepositoryToken(ctx context.Contex
 		return nil, err
 	}
 
-	var installation githubInstallationResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/installation", appJWT, nil, &installation); err != nil {
-		return nil, fmt.Errorf("find the installation of GitHub App %s on %s: %w", githubAppClient.appId, githubRepository, err)
+	installationId, err := githubAppClient.findRepositoryInstallationId(ctx, appJWT, githubRepository)
+	if err != nil {
+		return nil, err
 	}
 
 	repositoryNameParts := strings.Split(githubRepository, "/")
@@ -268,7 +311,7 @@ func (githubAppClient *GithubAppClient) createRepositoryToken(ctx context.Contex
 	if err := githubAppClient.doJSON(
 		ctx,
 		http.MethodPost,
-		fmt.Sprintf("/app/installations/%d/access_tokens", installation.Id),
+		fmt.Sprintf("/app/installations/%d/access_tokens", installationId),
 		appJWT,
 		accessTokenRequest,
 		&accessToken,
@@ -280,6 +323,45 @@ func (githubAppClient *GithubAppClient) createRepositoryToken(ctx context.Contex
 		Token:     accessToken.Token,
 		ExpiresAt: accessToken.ExpiresAt,
 	}, nil
+}
+
+// findRepositoryInstallationId returns ErrGithubAppNotInstalled when no installation of the app includes githubRepository.
+func (githubAppClient *GithubAppClient) findRepositoryInstallationId(ctx context.Context, appJWT string, githubRepository string) (int64, error) {
+	var installation githubInstallationResponse
+	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/installation", appJWT, nil, &installation); err != nil {
+		var githubAPIError *GithubAPIError
+		if errors.As(err, &githubAPIError) && githubAPIError.StatusCode == http.StatusNotFound {
+			return 0, fmt.Errorf("GitHub App %s on %s: %w", githubAppClient.appId, githubRepository, ErrGithubAppNotInstalled)
+		}
+
+		return 0, fmt.Errorf("find the installation of GitHub App %s on %s: %w", githubAppClient.appId, githubRepository, err)
+	}
+
+	return installation.Id, nil
+}
+
+// readAppSlug reads the slug from GitHub one time, and then returns the cached slug.
+func (githubAppClient *GithubAppClient) readAppSlug(ctx context.Context) (string, error) {
+	githubAppClient.appSlugMutex.Lock()
+	defer githubAppClient.appSlugMutex.Unlock()
+
+	if githubAppClient.cachedAppSlug != "" {
+		return githubAppClient.cachedAppSlug, nil
+	}
+
+	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	if err != nil {
+		return "", err
+	}
+
+	var app githubAppResponse
+	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/app", appJWT, nil, &app); err != nil {
+		return "", fmt.Errorf("read GitHub App %s: %w", githubAppClient.appId, err)
+	}
+
+	githubAppClient.cachedAppSlug = app.Slug
+
+	return app.Slug, nil
 }
 
 // signAppJWT makes the RS256 JWT with which the app logs in to the /app endpoints of GitHub.
@@ -350,7 +432,10 @@ func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, api
 	}
 
 	if githubResponse.StatusCode < 200 || githubResponse.StatusCode > 299 {
-		return fmt.Errorf("GitHub answered %d: %s", githubResponse.StatusCode, strings.TrimSpace(string(githubResponseBody)))
+		return &GithubAPIError{
+			StatusCode:   githubResponse.StatusCode,
+			ResponseBody: strings.TrimSpace(string(githubResponseBody)),
+		}
 	}
 
 	if responseBody == nil {

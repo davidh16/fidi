@@ -106,6 +106,7 @@ func NewCentralService(
 		centralInfra.CloudflareClient,
 		centralInfra.GithubAppClientRegistry,
 		centralRepo.ProjectReadRepo,
+		centralRepo.ProjectWriteRepo,
 		os.Getenv("GITHUB_WEBHOOK_SECRET"),
 	)
 

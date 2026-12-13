@@ -459,7 +459,7 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 		Title:              "Setup details",
 		Blocks:             setupDetailsBlocks,
 		ConfirmButtonTitle: "Done",
-	})
+	}, false)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The setup details were not shown", err)
 		return

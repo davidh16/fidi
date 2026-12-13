@@ -58,6 +58,14 @@ func (fakeGithubApp *fakeGithubAppClient) GetBotIdentity(ctx context.Context) (*
 	}, nil
 }
 
+func (fakeGithubApp *fakeGithubAppClient) GetAppInstallPageURL(ctx context.Context) (string, error) {
+	return "https://github.com/apps/claude-agent/installations/new", nil
+}
+
+func (fakeGithubApp *fakeGithubAppClient) IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error) {
+	return true, nil
+}
+
 func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *infra.GithubRepositoryWebhook) error {
 	return nil
 }

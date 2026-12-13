@@ -388,7 +388,7 @@
 ## ADR-041: The bridge sets up the relay Worker on Cloudflare by itself
 
 - Date: 2026-12-12
-- Status: accepted. ADR-048 replaces the wrangler login. ADR-051 renames the command to `fidi`.
+- Status: accepted. ADR-048 replaces the wrangler login. ADR-051 renames the command to `fidi`. ADR-060 replaces the advice after a failed webhook in `project add`.
 - Scope: `services/webhook_relay/`, `commands/webhook_relay/`, `commands/project/`, `infra/cloudflare_client.go`, `infra/wrangler_client.go`, `infra/github_app_client.go`, `relay/relay_worker_script.go`, the table `webhook_relays`, `main.go`.
 - Decision: The command `coding-agent-bridge relay setup` deploys the relay Worker of ADR-039. It needs no clicks in the Cloudflare dashboard.
 - Decision: The bridge logs in to Cloudflare through the Cloudflare CLI (wrangler 4), which it runs with npx. The login asks only for these scopes: `account:read`, `user:read`, `workers:write`, `workers_scripts:write`.
@@ -400,7 +400,7 @@
 - Decision: The bridge stores the account, the Worker address, the relay secret and the hash of the Worker code in the table `webhook_relays`. The settings `WEBHOOK_RELAY_URL` and `WEBHOOK_RELAY_SECRET` are removed.
 - Decision: GitHub sends the webhooks through a repository webhook in each project repository, not through the webhook of a GitHub App.
 - Decision: The setup sets the repository webhook of each project to the relay. It finds the webhook with the path `/api/v1/webhooks/github`, and changes its URL and secret. Its events stay the same. A repository with no such webhook gets a new one, with the events `pull_request`, `issue_comment`, `pull_request_review` and `pull_request_review_comment`.
-- Decision: `project add` sets the repository webhook of the new project too, when a relay is set up. A failed webhook does not stop `project add`. The command tells the person to run `relay setup` again.
+- Decision: `project add` sets the repository webhook of the new project too, when a relay is set up. A failed webhook does not stop `project add`. The command tells the person to run `relay setup` again. ADR-060 replaces this last rule.
 - Decision: The bridge changes a repository webhook with an installation token of a GitHub App. The token has only the permission `repository_hooks: write`. The bridge tries the GitHub App of Claude first, and then the GitHub App of Codex. One of the apps must have the repository permission "Webhooks: Read and write".
 - Decision: A failed repository does not stop the setup. The command shows the cause, and tells the person to add the permission.
 - Decision: The command shows the Linear webhook URL for each agent that has a Linear webhook secret. The person sets these URLs in Linear one time.
@@ -454,7 +454,7 @@
 ## ADR-044: The menu bar manages the projects with macOS dialogs
 
 - Date: 2026-12-12
-- Status: accepted. ADR-056 replaces its `osascript` dialogs with native dialogs.
+- Status: accepted. ADR-056 replaces its `osascript` dialogs with native dialogs. ADR-060 moves "Remove…" into the project dialog.
 - Scope: `menubar/project_menu.go`, `infra/mac_dialog_client.go`, `services/project/`, `commands/project/`.
 - Decision: The menu has a Projects submenu. It lists the projects, and it adds and removes a project like `project add` and `project remove`.
 - Decision: "Add project…" asks for the folder of the repository clone, then for the URL of the Linear project.
@@ -764,3 +764,30 @@
 - Effect: The program needs the GTK 4, libadwaita and json-glib libraries of the system.
 - Effect: A system older than Ubuntu 24.04 cannot run the release package. It can build Fidi from a clone.
 - Effect: ADR-057 and ADR-058 stay valid. Only the place of the install steps changes.
+
+## ADR-060: Fidi stores the webhook state of each project, and the project dialog finishes the setup
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `infra/github_app_client.go`, `infra/dialog_client*.go`, `services/webhook_relay/`, `repos/project/`, the table `projects`, `menubar/project_menu.go`, `commands/project/project_command.go`.
+- Decision: GitHub answers 404 when Fidi asks for the installation of an app on a repository. Fidi then returns the error `ErrGithubAppNotInstalled`.
+- Decision: When no app of an agent is installed on the repository, the webhook relay service returns a business error with the category `GITHUB_APP_NOT_INSTALLED`.
+- Decision: The column `projects.github_webhook_set` stores whether the repository webhook sends to the relay. Each attempt to set the webhook updates it: `project add`, `project connect`, the project dialog and `relay setup`.
+- Decision: When a relay is set up, the Projects menu shows ⚠ before each project with no webhook.
+- Decision: A click on a project opens the project dialog. The dialog shows the repository, the clone and the webhook state. It removes the project too.
+- Decision: The project dialog shows for the GitHub App of each agent whether it is installed on the repository. A missing app has an Install button that opens its install page. Fidi asks GitHub each time the dialog opens, and does not store the answer.
+- Decision: After an Install button, the dialog shows Check Again, which asks GitHub again. When the webhook is not set, the dialog shows Finish Setup, which sets the webhook again.
+- Decision: After `project add` in the menu, the project dialog shows the added project. The menu shows ⚠ only for a missing webhook, not for a missing app.
+- Decision: The command `fidi project connect --github-repository <owner/name>` sets the webhook again. `project add` and `project connect` print the install state of each app, and the install page of a missing app.
+- Decision: The install page of an app is `https://github.com/apps/<slug>/installations/new`. Fidi reads the slug from `GET /app` one time.
+- Decision: An error dialog does not show the general message of an internal error. It shows only the cause.
+- Why: A new repository often does not have the apps yet. Without the apps, the agents cannot push code, and the webhook is not set. The person must know which apps to install, and where.
+- Why: The person must be able to finish the setup later, without removing the project. The stored state shows which projects need it, with no GitHub request each time the menu opens.
+- Why: The webhook needs only one app. An agent needs its own app to push code, so the person must see each app. A project can use only one agent on purpose, so a missing app is not a warning.
+- Why: The person can install or remove an app on GitHub at any time. A stored install state would become wrong.
+- Why: `relay setup` needs a Cloudflare API token. A person who added a project from the menu often does not have this token.
+- Why: The general message "The server failed to process the request." does not help the person of a desktop app.
+- Effect: A project that existed before this change starts with no stored webhook. It shows ⚠ until Finish Setup, `project connect` or `relay setup` sets its webhook.
+- Effect: This entry replaces the rule of ADR-041 that `project add` tells the person to run `relay setup` again.
+- Effect: A project in the menu has no submenu. Its Remove item moved into the project dialog.
+- Effect: `GithubAppClientInterface` has the methods `GetAppInstallPageURL` and `IsAppInstalledOnRepository`. `ChooseAction` can show a Cancel button. A row button of a dialog can be red.

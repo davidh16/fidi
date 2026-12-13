@@ -75,6 +75,8 @@ type DialogBlock struct {
 	Symbol      DialogSymbolEnum    `json:"symbol,omitempty"`
 	ActionTitle string              `json:"actionTitle,omitempty"`
 	ActionID    string              `json:"actionID,omitempty"`
+	// ActionIsDestructive shows the button of the row in red, for an action that deletes something.
+	ActionIsDestructive bool `json:"actionIsDestructive,omitempty"`
 }
 
 // DialogText is a paragraph in the normal text size.
@@ -118,6 +120,17 @@ func DialogItemRow(itemSymbol DialogSymbolEnum, itemLabel string, itemValue stri
 	return DialogBlock{Kind: ItemDialogBlockKindEnum, Symbol: itemSymbol, Label: itemLabel, Value: itemValue}
 }
 
+// DialogItemActionRow is an item row with a button on the right. The button closes the dialog, and ChooseAction returns actionID.
+func DialogItemActionRow(itemSymbol DialogSymbolEnum, itemLabel string, actionTitle string, actionID string) DialogBlock {
+	return DialogBlock{
+		Kind:        ItemDialogBlockKindEnum,
+		Symbol:      itemSymbol,
+		Label:       itemLabel,
+		ActionTitle: actionTitle,
+		ActionID:    actionID,
+	}
+}
+
 // DialogCopyRow shows clipboardValue on one line, with a button that copies it to the clipboard.
 func DialogCopyRow(copyLabel string, clipboardValue string) DialogBlock {
 	return DialogBlock{Kind: CopyDialogBlockKindEnum, Label: copyLabel, Value: clipboardValue}
@@ -144,7 +157,7 @@ type DialogClientInterface interface {
 	AskForSecretText(ctx context.Context, dialog Dialog, textField DialogTextField) (string, error)
 	AskForNumber(ctx context.Context, dialog Dialog, numberRange DialogNumberRange) (int, error)
 	AskForConfirmation(ctx context.Context, dialog Dialog) error
-	ChooseAction(ctx context.Context, dialog Dialog) (string, error)
+	ChooseAction(ctx context.Context, dialog Dialog, showsCancelButton bool) (string, error)
 	ShowMessage(ctx context.Context, dialog Dialog) error
 	OpenURL(ctx context.Context, pageURL string) error
 	CopyToClipboard(ctx context.Context, clipboardText string) error
@@ -248,10 +261,10 @@ func (dialogClient *DialogClient) AskForConfirmation(ctx context.Context, dialog
 	return err
 }
 
-// ChooseAction shows the dialog with only its confirm button, and returns the action ID of the row button that the person clicked.
-// The confirm button gives an empty action ID.
-func (dialogClient *DialogClient) ChooseAction(ctx context.Context, dialog Dialog) (string, error) {
-	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{Kind: "none"}, false)
+// ChooseAction shows the dialog, and returns the action ID of the row button that the person clicked.
+// The confirm button gives an empty action ID. The cancel button gives ErrDialogCanceled.
+func (dialogClient *DialogClient) ChooseAction(ctx context.Context, dialog Dialog, showsCancelButton bool) (string, error) {
+	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{Kind: "none"}, showsCancelButton)
 	if err != nil {
 		return "", err
 	}

@@ -153,8 +153,44 @@ func TestGithubAppClient_Failure_WhenAppIsNotInstalled(t *testing.T) {
 
 	_, err = githubAppClient.CreateInstallationToken(context.Background(), "davidh16/political-spotlight")
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "404")
+	assert.ErrorIs(t, err, infra.ErrGithubAppNotInstalled)
+}
+
+func TestGithubAppClient_Success_WhenInstallStateIsRead(t *testing.T) {
+	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
+	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	githubServer := newFakeGithubServer(t, fakeAPI)
+
+	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
+	require.NoError(t, err)
+
+	appInstalled, err := githubAppClient.IsAppInstalledOnRepository(context.Background(), "davidh16/political-spotlight")
+	require.NoError(t, err)
+	assert.True(t, appInstalled)
+
+	fakeAPI.installationNotFound = true
+
+	appInstalled, err = githubAppClient.IsAppInstalledOnRepository(context.Background(), "davidh16/political-spotlight")
+	require.NoError(t, err)
+	assert.False(t, appInstalled)
+}
+
+func TestGithubAppClient_Success_WhenInstallPageURLIsRead(t *testing.T) {
+	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
+	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	githubServer := newFakeGithubServer(t, fakeAPI)
+
+	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
+	require.NoError(t, err)
+
+	appInstallPageURL, err := githubAppClient.GetAppInstallPageURL(context.Background())
+	require.NoError(t, err)
+
+	_, err = githubAppClient.GetBotIdentity(context.Background())
+	require.NoError(t, err)
+
+	assert.Equal(t, "https://github.com/apps/claude-agent/installations/new", appInstallPageURL)
+	assert.Equal(t, int32(1), fakeAPI.appRequestCount.Load())
 }
 
 func TestGithubAppClient_Success_WhenBotIdentityIsReadOnce(t *testing.T) {

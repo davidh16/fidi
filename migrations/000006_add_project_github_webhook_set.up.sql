@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN github_webhook_set BOOLEAN NOT NULL DEFAULT FALSE;

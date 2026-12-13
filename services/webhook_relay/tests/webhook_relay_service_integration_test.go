@@ -5,6 +5,7 @@ package tests
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
 	"github.com/davidh16/fidi/relay"
 	"github.com/davidh16/fidi/services"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -90,6 +92,8 @@ func (fakeCloudflare *fakeCloudflareClient) EnableWorkerOnWorkersSubdomain(ctx c
 type fakeGithubAppClient struct {
 	repositoryWebhookErr           error
 	repositoryWebhooksByRepository map[string]*infra.GithubRepositoryWebhook
+	appInstallPageURL              string
+	appNotInstalled                bool
 }
 
 func (fakeGithubApp *fakeGithubAppClient) CreateInstallationToken(ctx context.Context, githubRepository string) (*infra.GithubInstallationToken, error) {
@@ -98,6 +102,14 @@ func (fakeGithubApp *fakeGithubAppClient) CreateInstallationToken(ctx context.Co
 
 func (fakeGithubApp *fakeGithubAppClient) GetBotIdentity(ctx context.Context) (*infra.GithubBotIdentity, error) {
 	return nil, errors.New("not used")
+}
+
+func (fakeGithubApp *fakeGithubAppClient) GetAppInstallPageURL(ctx context.Context) (string, error) {
+	return fakeGithubApp.appInstallPageURL, nil
+}
+
+func (fakeGithubApp *fakeGithubAppClient) IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error) {
+	return !fakeGithubApp.appNotInstalled, nil
 }
 
 func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *infra.GithubRepositoryWebhook) error {
@@ -141,6 +153,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 			agentSessionModel.CodexAgentKindEnum:  codexGithubApp,
 		}),
 		testDependencies.CentralRepo.ProjectReadRepo,
+		testDependencies.CentralRepo.ProjectWriteRepo,
 		"github-webhook-secret",
 	)
 
@@ -248,6 +261,7 @@ func TestSetUpWebhookRelay_Success_WhenOnlyCodexAppHasWebhookPermission(t *testi
 
 	assert.Equal(t, []string{"davidh16/political-spotlight"}, setUpResult.ConnectedGithubRepositories)
 	assert.Contains(t, testSetup.codexGithubApp.repositoryWebhooksByRepository, "davidh16/political-spotlight")
+	assert.True(t, testSetup.storedProject(t, "davidh16/political-spotlight").GithubWebhookSet)
 }
 
 func TestSetUpWebhookRelay_Success_WhenNoAppHasWebhookPermission(t *testing.T) {
@@ -263,21 +277,78 @@ func TestSetUpWebhookRelay_Success_WhenNoAppHasWebhookPermission(t *testing.T) {
 	require.Error(t, repositoryWebhookErr)
 	assert.Contains(t, repositoryWebhookErr.Error(), "GitHub App of Claude: GitHub answered 403")
 	assert.Contains(t, repositoryWebhookErr.Error(), "GitHub App of Codex: GitHub answered 403")
+	assert.False(t, testSetup.storedProject(t, "davidh16/political-spotlight").GithubWebhookSet)
 }
 
 func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsSetUp(t *testing.T) {
 	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
 	setUpTestWebhookRelay(t, testSetup)
+	createTestProject(t, testSetup, "davidh16/new-repository")
 
 	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/new-repository")
 
 	require.NoError(t, err)
 	assert.True(t, connectedToRelay)
+	assert.True(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
 	assert.Equal(
 		t,
 		"https://coding-agent-bridge-relay.david.workers.dev/api/v1/webhooks/github",
 		testSetup.claudeGithubApp.repositoryWebhooksByRepository["davidh16/new-repository"].URL,
 	)
+}
+
+func TestConnectGithubRepositoryToRelay_Failure_WhenNoAppIsInstalled(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	setUpTestWebhookRelay(t, testSetup)
+	createTestProject(t, testSetup, "davidh16/new-repository")
+	testSetup.claudeGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 1 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
+	testSetup.codexGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 2 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/new-repository")
+
+	assert.False(t, connectedToRelay)
+	assert.ErrorIs(t, err, infra.ErrGithubAppNotInstalled)
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.GithubAppNotInstalledErrCategory, businessError.ErrorCategory)
+	assert.Equal(t, "The GitHub apps of the agents are not installed on davidh16/new-repository.", businessError.Message)
+	assert.False(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
+}
+
+func TestConnectGithubRepositoryToRelay_Failure_WhenProjectIsUnknown(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	setUpTestWebhookRelay(t, testSetup)
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/unknown-repository")
+
+	assert.False(t, connectedToRelay)
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.ProjectNotFoundErrCategory, businessError.ErrorCategory)
+	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+}
+
+func TestGetGithubAppInstallStates_Success_WhenOnlyCodexAppIsInstalled(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+	testSetup.claudeGithubApp.appInstallPageURL = "https://github.com/apps/claude-agent/installations/new"
+	testSetup.claudeGithubApp.appNotInstalled = true
+	testSetup.codexGithubApp.appInstallPageURL = "https://github.com/apps/codex-agent/installations/new"
+
+	githubAppInstallStatesByAgentKind, err := testSetup.webhookRelayService.GetGithubAppInstallStates(context.Background(), "davidh16/new-repository")
+
+	require.NoError(t, err)
+	assert.Equal(t, map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState{
+		agentSessionModel.ClaudeAgentKindEnum: {
+			Installed:      false,
+			InstallPageURL: "https://github.com/apps/claude-agent/installations/new",
+		},
+		agentSessionModel.CodexAgentKindEnum: {
+			Installed:      true,
+			InstallPageURL: "https://github.com/apps/codex-agent/installations/new",
+		},
+	}, githubAppInstallStatesByAgentKind)
 }
 
 func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsNotSetUp(t *testing.T) {
@@ -344,6 +415,16 @@ func markStoredWorkerCodeAsOld(t *testing.T, testSetup *webhookRelayTestSetup) {
 	webhookRelay := testSetup.storedWebhookRelay(t)
 	webhookRelay.WorkerScriptHash = "old-hash"
 	require.NoError(t, testSetup.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), webhookRelay))
+}
+
+func (testSetup *webhookRelayTestSetup) storedProject(t *testing.T, githubRepository string) *projectModel.Project {
+	t.Helper()
+
+	storedProject, err := testSetup.testDependencies.CentralRepo.ProjectReadRepo.GetProjectByGithubRepository(context.Background(), githubRepository)
+	require.NoError(t, err)
+	require.NotNil(t, storedProject)
+
+	return storedProject
 }
 
 func createTestProject(t *testing.T, testSetup *webhookRelayTestSetup, githubRepository string) {

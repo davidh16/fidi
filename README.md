@@ -118,7 +118,7 @@ Do the setup from the menu bar, in this order. Each step opens a dialog that tel
 2. **Setup > Set up Linear app for claude…** (and for codex). Fidi opens Linear, and puts the webhook URL on the clipboard. Create the app, and paste the client ID and the two secrets.
 3. **Setup > Set up GitHub app for claude…** (and for codex). Fidi opens GitHub with the settings of the app filled in. Create the app, then install it on your repositories.
 4. **Setup > Allowed GitHub logins…** Enter the GitHub usernames whose pull request comments reach the agents, for example `your-login, teammate`.
-5. **Projects > Add project…** Link a Linear project to a clone of its repository on this computer.
+5. **Projects > Add project…** Link a Linear project to a clone of its repository on this computer. The GitHub apps of the agents must be installed on the repository. If they are not, Fidi shows their install pages.
 6. Optional: **Setup > Context handoff limit for claude…** (and for codex). The default is 250000 tokens. Use a lower limit, such as 150000, for a model with a context window of 200000 tokens.
 
 **Setup > Show setup details…** shows the relay addresses and the apps that are set up.
@@ -138,6 +138,8 @@ The menu shows:
 - each run that works or waits, with its issue and its agent;
 - the last usage of each agent subscription;
 - the projects, and the Setup items.
+
+Click a project to see it, or to remove it. The project shows which GitHub apps are installed on its repository, and installs a missing app. A project with ⚠ has no GitHub webhook yet, so pull request comments do not reach the agents. Click it, install the GitHub apps, and click **Finish Setup**. In a terminal, `fidi project connect --github-repository <owner/name>` does the same.
 
 The number next to the helmet is the number of active runs.
 

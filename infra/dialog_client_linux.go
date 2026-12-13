@@ -434,6 +434,9 @@ static GtkWidget *makeDialogRow(JsonObject *rowBlock, GtkDialogState *dialogStat
 		GtkWidget *actionButton = gtk_button_new_with_label(rowActionTitle);
 		gtk_widget_set_valign(actionButton, GTK_ALIGN_CENTER);
 		g_object_set_data_full(G_OBJECT(actionButton), "fidi-action-id", g_strdup(jsonText(rowBlock, "actionID")), g_free);
+		if (json_object_get_boolean_member_with_default(rowBlock, "actionIsDestructive", FALSE)) {
+			gtk_widget_add_css_class(actionButton, "fidi-destructive");
+		}
 		g_signal_connect(actionButton, "clicked", G_CALLBACK(chooseRowAction), dialogState);
 		adw_action_row_add_suffix(ADW_ACTION_ROW(dialogRow), actionButton);
 	}

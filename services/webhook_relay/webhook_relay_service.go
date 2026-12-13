@@ -60,8 +60,12 @@ type WebhookRelayServiceInterface interface {
 	PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error)
 	// GetWebhookRelayAddresses returns the addresses of the stored relay, or nil when no relay is set up.
 	GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error)
-	// ConnectGithubRepositoryToRelay points the webhook of githubRepository at the relay. It returns false when no relay is set up.
+	// ConnectGithubRepositoryToRelay points the webhook of the project of githubRepository at the relay, and stores whether it worked.
+	// It returns false when no relay is set up.
+	// It returns a business error with infra.ErrGithubAppNotInstalled when no GitHub App of an agent is installed on githubRepository.
 	ConnectGithubRepositoryToRelay(ctx context.Context, githubRepository string) (bool, error)
+	// GetGithubAppInstallStates asks GitHub whether the app of each agent that has one is installed on githubRepository.
+	GetGithubAppInstallStates(ctx context.Context, githubRepository string) (map[agentSessionModel.AgentKindEnum]*GithubAppInstallState, error)
 }
 
 type WebhookRelayService struct {
@@ -72,6 +76,7 @@ type WebhookRelayService struct {
 	cloudflareClient        infra.CloudflareClientInterface
 	githubAppClientRegistry *infra.GithubAppClientRegistry
 	projectReadRepo         projectRepo.ProjectReadRepoInterface
+	projectWriteRepo        projectRepo.ProjectWriteRepoInterface
 	githubWebhookSecret     string
 }
 
@@ -84,6 +89,7 @@ func NewWebhookRelayService(
 	cloudflareClient infra.CloudflareClientInterface,
 	githubAppClientRegistry *infra.GithubAppClientRegistry,
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
+	projectWriteRepo projectRepo.ProjectWriteRepoInterface,
 	githubWebhookSecret string,
 ) *WebhookRelayService {
 	return &WebhookRelayService{
@@ -94,6 +100,7 @@ func NewWebhookRelayService(
 		cloudflareClient:        cloudflareClient,
 		githubAppClientRegistry: githubAppClientRegistry,
 		projectReadRepo:         projectReadRepo,
+		projectWriteRepo:        projectWriteRepo,
 		githubWebhookSecret:     githubWebhookSecret,
 	}
 }
@@ -148,8 +155,14 @@ func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Co
 
 	// A failed repository keeps its old webhook. The person sees it in the result, and the other repositories still work.
 	for _, project := range projects {
-		if err := webhookRelayService.setGithubRepositoryWebhook(ctx, project.GithubRepository, setUpResult.GithubWebhookURL); err != nil {
-			setUpResult.GithubWebhookErrorsByRepository[project.GithubRepository] = err
+		githubWebhookErr := webhookRelayService.setGithubRepositoryWebhook(ctx, project.GithubRepository, setUpResult.GithubWebhookURL)
+
+		if err := webhookRelayService.projectWriteRepo.UpdateProjectGithubWebhookSet(ctx, project.GithubRepository, githubWebhookErr == nil); err != nil {
+			return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+		}
+
+		if githubWebhookErr != nil {
+			setUpResult.GithubWebhookErrorsByRepository[project.GithubRepository] = githubWebhookErr
 			continue
 		}
 
@@ -203,11 +216,57 @@ func (webhookRelayService *WebhookRelayService) ConnectGithubRepositoryToRelay(c
 		return false, nil
 	}
 
-	if err := webhookRelayService.setGithubRepositoryWebhook(ctx, githubRepository, webhookRelay.WorkerURL+githubWebhookPath); err != nil {
-		return false, services.Internal(sentinel_errors.GithubRepositoryWebhookFailedErrCategory, err)
+	project, err := webhookRelayService.projectReadRepo.GetProjectByGithubRepository(ctx, githubRepository)
+	if err != nil {
+		return false, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if project == nil {
+		return false, services.NotFound(sentinel_errors.ProjectNotFoundErrCategory, sentinel_errors.ProjectNotFoundErrMessage, nil)
+	}
+
+	githubWebhookErr := webhookRelayService.setGithubRepositoryWebhook(ctx, project.GithubRepository, webhookRelay.WorkerURL+githubWebhookPath)
+
+	if err := webhookRelayService.projectWriteRepo.UpdateProjectGithubWebhookSet(ctx, project.GithubRepository, githubWebhookErr == nil); err != nil {
+		return false, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if errors.Is(githubWebhookErr, infra.ErrGithubAppNotInstalled) {
+		return false, services.BadRequest(
+			sentinel_errors.GithubAppNotInstalledErrCategory,
+			fmt.Sprintf(sentinel_errors.GithubAppNotInstalledErrMessageFormat, project.GithubRepository),
+			githubWebhookErr,
+		)
+	}
+
+	if githubWebhookErr != nil {
+		return false, services.Internal(sentinel_errors.GithubRepositoryWebhookFailedErrCategory, githubWebhookErr)
 	}
 
 	return true, nil
+}
+
+func (webhookRelayService *WebhookRelayService) GetGithubAppInstallStates(ctx context.Context, githubRepository string) (map[agentSessionModel.AgentKindEnum]*GithubAppInstallState, error) {
+	githubAppInstallStatesByAgentKind := map[agentSessionModel.AgentKindEnum]*GithubAppInstallState{}
+
+	for githubAppAgentKind, githubAppClient := range webhookRelayService.githubAppClientRegistry.GithubAppClientsByAgentKind() {
+		githubAppInstallPageURL, err := githubAppClient.GetAppInstallPageURL(ctx)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.GithubAppInstallStateFailedErrCategory, fmt.Errorf("GitHub App of %s: %w", githubAppAgentKind, err))
+		}
+
+		githubAppInstalled, err := githubAppClient.IsAppInstalledOnRepository(ctx, githubRepository)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.GithubAppInstallStateFailedErrCategory, fmt.Errorf("GitHub App of %s: %w", githubAppAgentKind, err))
+		}
+
+		githubAppInstallStatesByAgentKind[githubAppAgentKind] = &GithubAppInstallState{
+			Installed:      githubAppInstalled,
+			InstallPageURL: githubAppInstallPageURL,
+		}
+	}
+
+	return githubAppInstallStatesByAgentKind, nil
 }
 
 // setGithubRepositoryWebhook tries the GitHub App of each agent in a fixed order, because only one app needs the webhook permission.

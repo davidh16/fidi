@@ -11,6 +11,7 @@ import (
 type ProjectWriteRepoInterface interface {
 	CreateProject(ctx context.Context, project *projectModel.Project) error
 	DeleteProjectByGithubRepository(ctx context.Context, githubRepository string) (int64, error)
+	UpdateProjectGithubWebhookSet(ctx context.Context, githubRepository string, githubWebhookSet bool) error
 }
 
 type ProjectWriteRepo struct {
@@ -34,4 +35,11 @@ func (projectWriteRepo *ProjectWriteRepo) DeleteProjectByGithubRepository(ctx co
 		Delete(&projectModel.Project{})
 
 	return deleteResult.RowsAffected, deleteResult.Error
+}
+
+func (projectWriteRepo *ProjectWriteRepo) UpdateProjectGithubWebhookSet(ctx context.Context, githubRepository string, githubWebhookSet bool) error {
+	return projectWriteRepo.database.WithContext(ctx).
+		Model(&projectModel.Project{}).
+		Where("github_repository = ?", githubRepository).
+		Update("github_webhook_set", githubWebhookSet).Error
 }

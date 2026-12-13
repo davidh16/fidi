@@ -21,3 +21,9 @@ type SetUpWebhookRelayResult struct {
 	ConnectedGithubRepositories     []string
 	GithubWebhookErrorsByRepository map[string]error
 }
+
+// GithubAppInstallState says whether the GitHub App of one agent is installed on a repository, and where to install it.
+type GithubAppInstallState struct {
+	Installed      bool
+	InstallPageURL string
+}
