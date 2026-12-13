@@ -1,0 +1,35 @@
+# Builds Fidi.app and publishes it as a GitHub Release when a tag such as v0.1.0 is pushed.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run the tests
+        run: go test -race -tags=integration ./...
+
+      - name: Build the app
+        run: |
+          app_version="${GITHUB_REF_NAME#v}"
+          ./scripts/build_app.sh "$app_version" dist/Fidi.app
+          ditto -c -k --keepParent dist/Fidi.app dist/Fidi.zip
+          (cd dist && shasum -a 256 Fidi.zip > Fidi.zip.sha256)
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/Fidi.zip dist/Fidi.zip.sha256 --title "Fidi $GITHUB_REF_NAME" --generate-notes

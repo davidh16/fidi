@@ -638,3 +638,24 @@
 - Why: macOS shows a template image in black or white to match the menu bar, as it does for its own icons.
 - Why: With the made files in the repo, a build needs no drawing tool.
 - Effect: A change to an icon needs a new PNG or `.icns` file, made from the changed SVG.
+
+## ADR-054: A GitHub Release holds a universal app, and a curl script installs it
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `scripts/build_app.sh`, `scripts/install_app.sh`, `scripts/install.sh`, `.github/workflows/release.yml`.
+- Decision: `build_app.sh` builds `Fidi.app` with one universal program for Apple Silicon and Intel Macs. Both `install_app.sh` and the release use it.
+- Decision: The app has an ad-hoc signature. Apple does not notarize it.
+- Decision: A tag that starts with `v`, such as `v0.1.0`, starts the release workflow. The workflow runs the tests on macOS, builds the app, and publishes `Fidi.zip` and its SHA-256 checksum as a GitHub Release.
+- Decision: The version in `Info.plist` is the tag without the `v`. A local build has the version `0.0.0-dev`.
+- Decision: `install.sh` downloads the latest release, checks the checksum, stops a running Fidi, and puts the app in `~/Applications`. Then it opens the app.
+- Decision: `install.sh` warns when git, gh, claude or codex is missing. It does not install them.
+- Decision: Only `install_app.sh` moves the data of the old name of ADR-051. `install.sh` does not.
+- Why: The person must be able to install Fidi on any Mac without Go and without the repo.
+- Why: The menu and SQLite use C code, so Go cannot build both chip types in one step. Each chip type gets its own build, and `lipo` joins them.
+- Why: macOS on Apple Silicon runs no unsigned code. Notarization needs a paid Apple Developer account.
+- Why: curl does not mark a downloaded file with the quarantine flag of macOS. So macOS opens the app without a warning, although Apple did not notarize it.
+- Why: A damaged or changed download must not replace a working app.
+- Why: Only the first installs had the old name, and those installs used `install_app.sh`.
+- Effect: A download from a browser gets the quarantine flag. macOS then blocks the app until the person allows it in System Settings.
+- Effect: The repo must be public, because `install.sh` downloads the release without a login.

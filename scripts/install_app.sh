@@ -3,7 +3,6 @@
 set -euo pipefail
 
 app_name="Fidi"
-bundle_identifier="com.github.davidh16.fidi"
 repo_path="$(cd "$(dirname "$0")/.." && pwd)"
 app_path="$HOME/Applications/$app_name.app"
 data_path="$HOME/Library/Application Support/fidi"
@@ -56,31 +55,7 @@ if [[ -f "$old_log_path" && ! -e "$HOME/Library/Logs/fidi.log" ]]; then
 fi
 
 echo "Building $app_path."
-rm -rf "$app_path"
-mkdir -p "$app_path/Contents/MacOS" "$app_path/Contents/Resources"
-cp "$repo_path/assets/Fidi.icns" "$app_path/Contents/Resources/Fidi.icns"
-(cd "$repo_path" && go build -o "$app_executable_path" .)
-
-# LSUIElement hides the Dock icon, so the app shows only in the menu bar.
-cat >"$app_path/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleName</key><string>$app_name</string>
-	<key>CFBundleDisplayName</key><string>$app_name</string>
-	<key>CFBundleIdentifier</key><string>$bundle_identifier</string>
-	<key>CFBundleExecutable</key><string>fidi</string>
-	<key>CFBundleIconFile</key><string>Fidi</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>LSMinimumSystemVersion</key><string>13.0</string>
-	<key>LSUIElement</key><true/>
-</dict>
-</plist>
-PLIST
-
-codesign --force --sign - "$app_path"
+"$repo_path/scripts/build_app.sh" "0.0.0-dev" "$app_path"
 
 mkdir -p "$data_path"
 
