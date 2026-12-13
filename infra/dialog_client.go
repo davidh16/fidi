@@ -38,6 +38,19 @@ const (
 	CopyDialogBlockKindEnum    DialogBlockKindEnum = "copy"
 )
 
+// DialogSymbolEnum names an icon before the label of an item row. Each system draws it with its own icon.
+type DialogSymbolEnum string
+
+const (
+	NoDialogSymbolEnum      DialogSymbolEnum = ""
+	PersonDialogSymbolEnum  DialogSymbolEnum = "person"
+	PeopleDialogSymbolEnum  DialogSymbolEnum = "people"
+	AppDialogSymbolEnum     DialogSymbolEnum = "app"
+	FolderDialogSymbolEnum  DialogSymbolEnum = "folder"
+	ProjectDialogSymbolEnum DialogSymbolEnum = "project"
+	CodeDialogSymbolEnum    DialogSymbolEnum = "code"
+)
+
 // Dialog is one dialog: a title, then its blocks from top to bottom, then the input and the buttons.
 type Dialog struct {
 	Title  string
@@ -51,18 +64,17 @@ type Dialog struct {
 
 // DialogBlock is one part of a dialog. Its kind says which fields it uses.
 type DialogBlock struct {
-	Kind    DialogBlockKindEnum `json:"kind"`
-	Text    string              `json:"text,omitempty"`
-	Steps   []string            `json:"steps,omitempty"`
-	Heading string              `json:"heading,omitempty"`
-	Rows    []DialogBlock       `json:"rows,omitempty"`
-	Label   string              `json:"label,omitempty"`
-	Value   string              `json:"value,omitempty"`
-	Done    bool                `json:"done,omitempty"`
-	// Symbol is the name of an SF Symbol before the label of an item row.
-	Symbol      string `json:"symbol,omitempty"`
-	ActionTitle string `json:"actionTitle,omitempty"`
-	ActionID    string `json:"actionID,omitempty"`
+	Kind        DialogBlockKindEnum `json:"kind"`
+	Text        string              `json:"text,omitempty"`
+	Steps       []string            `json:"steps,omitempty"`
+	Heading     string              `json:"heading,omitempty"`
+	Rows        []DialogBlock       `json:"rows,omitempty"`
+	Label       string              `json:"label,omitempty"`
+	Value       string              `json:"value,omitempty"`
+	Done        bool                `json:"done,omitempty"`
+	Symbol      DialogSymbolEnum    `json:"symbol,omitempty"`
+	ActionTitle string              `json:"actionTitle,omitempty"`
+	ActionID    string              `json:"actionID,omitempty"`
 }
 
 // DialogText is a paragraph in the normal text size.
@@ -101,9 +113,9 @@ func DialogActionRow(statusLabel string, done bool, actionTitle string, actionID
 	}
 }
 
-// DialogItemRow shows a label on the left and itemValue on the right. symbolName is an SF Symbol, or empty.
-func DialogItemRow(symbolName string, itemLabel string, itemValue string) DialogBlock {
-	return DialogBlock{Kind: ItemDialogBlockKindEnum, Symbol: symbolName, Label: itemLabel, Value: itemValue}
+// DialogItemRow shows a label on the left and itemValue on the right, with the icon of itemSymbol before the label.
+func DialogItemRow(itemSymbol DialogSymbolEnum, itemLabel string, itemValue string) DialogBlock {
+	return DialogBlock{Kind: ItemDialogBlockKindEnum, Symbol: itemSymbol, Label: itemLabel, Value: itemValue}
 }
 
 // DialogCopyRow shows clipboardValue on one line, with a button that copies it to the clipboard.

@@ -6,11 +6,11 @@ import (
 	"fyne.io/systray"
 )
 
-// The tray shows the app icon in color, because a Linux panel can be light or dark and has no template images.
+// The tray shows the helmet in white, because the top bar of Ubuntu and GNOME is dark, and Linux has no template images.
 //
-//go:embed icons/fidi_app_icon.png
-var fidiAppIcon []byte
+//go:embed icons/menu_bar_helmet_white.png
+var menuBarWhiteHelmetIcon []byte
 
 func setMenuBarIcon() {
-	systray.SetIcon(fidiAppIcon)
+	systray.SetIcon(menuBarWhiteHelmetIcon)
 }

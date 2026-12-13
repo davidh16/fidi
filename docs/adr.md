@@ -710,7 +710,7 @@
 ## ADR-057: Fidi runs on Linux with its tray menu
 
 - Date: 2026-12-13
-- Status: accepted
+- Status: accepted. ADR-058 replaces the decisions on the tray icon and on the Linux dialogs.
 - Scope: `bridge_data/`, `infra/`, `menubar/`, `main.go`, `scripts/install_linux_app.sh`.
 - Decision: Fidi builds for macOS and Linux. Code for one system is in a file that ends with `_darwin.go` or `_linux.go`.
 - Decision: The dialog client sends the same JSON description of a dialog to the window code of each system.
@@ -725,3 +725,24 @@
 - Effect: The menu code and the dialog descriptions are the same on both systems.
 - Effect: On GNOME, the tray icon shows only with the AppIndicator extension.
 - Effect: Until the Linux dialogs are ready, the setup on Linux uses the `fidi` commands in a terminal.
+
+## ADR-058: The Linux dialogs use GTK 4 and libadwaita
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `infra/dialog_client_linux.go`, `menubar/menu_bar_icon_linux.go`, `infra/login_item_client_linux.go`, `scripts/install_linux_app.sh`.
+- Decision: On Linux, the dialogs are GTK 4 windows with libadwaita widgets. They show the same blocks as the macOS dialogs.
+- Decision: The C code reads the JSON description of the dialog with json-glib, and writes the result with json-glib.
+- Decision: One thread runs all GTK calls. Fidi starts it at the first dialog.
+- Decision: The Go code sends neutral icon names. Each system maps them to its own icons.
+- Decision: The Linux tray shows the helmet in white.
+- Decision: The desktop entries give the full path of a PNG icon, and set `StartupWMClass=fidi`.
+- Why: GTK 4 and libadwaita are the toolkit of GNOME, the desktop of Ubuntu. The dialogs then look like the other apps of the desktop.
+- Why: GTK must run all its calls on the thread that started it. Go can run a goroutine on one fixed thread.
+- Why: macOS has SF Symbols, and Linux has icon themes. The names of one do not exist in the other.
+- Why: The top bar of Ubuntu and GNOME is dark, so a white helmet shows well. A full color icon was too large for the bar.
+- Why: The app grid did not show the icon when the entry gave only its name. A full path does not need the icon cache.
+- Why: The dialog windows set the program name `fidi`. `StartupWMClass` connects them to the entry, so they show the Fidi icon.
+- Effect: The Linux build needs cgo, and the headers of GTK 4, libadwaita and json-glib. The install script checks for them.
+- Effect: Without a graphical desktop, a dialog returns an error.
+- Effect: On a light top bar, the white helmet is hard to see.

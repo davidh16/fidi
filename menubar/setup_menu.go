@@ -236,7 +236,7 @@ func (bridgeMenu *BridgeMenu) editAllowedGithubLogins(menuCtx context.Context) {
 		var loginRows []infra.DialogBlock
 
 		for _, savedGithubLogin := range savedGithubLogins {
-			loginRows = append(loginRows, infra.DialogItemRow("person.fill", savedGithubLogin, ""))
+			loginRows = append(loginRows, infra.DialogItemRow(infra.PersonDialogSymbolEnum, savedGithubLogin, ""))
 		}
 
 		savedLoginsDialog.Blocks = []infra.DialogBlock{
@@ -285,7 +285,7 @@ func (bridgeMenu *BridgeMenu) setUpGithubApp(menuCtx context.Context, agentKind 
 		Title: fmt.Sprintf("GitHub app for %s created", agentDisplayName(agentKind)),
 		Tone:  infra.SuccessDialogToneEnum,
 		Blocks: []infra.DialogBlock{
-			infra.DialogItemRow("app.badge", "GitHub app", githubAppSetupResult.AppSlug),
+			infra.DialogItemRow(infra.AppDialogSymbolEnum, "GitHub app", githubAppSetupResult.AppSlug),
 			infra.DialogText(fmt.Sprintf("In the browser, choose the repositories that %s can work on.", agentDisplayName(agentKind))),
 			infra.DialogNote(bridgeRestartMessage()),
 		},
@@ -435,7 +435,7 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 		}
 
 		agentRows = append(agentRows, infra.DialogItemRow(
-			"",
+			infra.NoDialogSymbolEnum,
 			"Context handoff limit",
 			formatTokenCount(contextHandoffTokensByAgentKind[agentKind])+" tokens",
 		))
@@ -452,7 +452,7 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 
 	setupDetailsBlocks = append(setupDetailsBlocks, infra.DialogSection(
 		"Pull request comments",
-		infra.DialogItemRow("person.2.fill", "Allowed logins", allowedGithubLoginsText),
+		infra.DialogItemRow(infra.PeopleDialogSymbolEnum, "Allowed logins", allowedGithubLoginsText),
 	))
 
 	chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(menuCtx, infra.Dialog{

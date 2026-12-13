@@ -54,10 +54,11 @@ Type=Application
 Name=Fidi
 Comment=Runs coding agents on Linear issues
 Exec=env FIDI_DESKTOP_APP=true %q
-Icon=fidi
+Icon=%s
+StartupWMClass=fidi
 Terminal=false
 X-GNOME-Autostart-enabled=true
-`, executablePath)
+`, executablePath, installedAppIconPath())
 
 	if err := os.MkdirAll(filepath.Dir(autostartEntryPath), 0o700); err != nil {
 		return fmt.Errorf("create the autostart folder: %w", err)
@@ -72,6 +73,17 @@ X-GNOME-Autostart-enabled=true
 
 // OpenLoginItemSettings does nothing, because Linux needs no approval for an autostart entry.
 func (loginItemClient *LoginItemClient) OpenLoginItemSettings() {}
+
+// installedAppIconPath returns the icon that scripts/install_linux_app.sh installs.
+func installedAppIconPath() string {
+	dataHomePath := os.Getenv("XDG_DATA_HOME")
+	if dataHomePath == "" {
+		userHomePath, _ := os.UserHomeDir()
+		dataHomePath = filepath.Join(userHomePath, ".local", "share")
+	}
+
+	return filepath.Join(dataHomePath, "icons", "hicolor", "256x256", "apps", "fidi.png")
+}
 
 func autostartEntryPath() (string, error) {
 	userConfigPath, err := os.UserConfigDir()

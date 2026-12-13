@@ -165,7 +165,7 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 		infra.Dialog{
 			Title: "Add a project",
 			Blocks: []infra.DialogBlock{
-				infra.DialogItemRow("folder.fill", "Repository", localRepositoryPath),
+				infra.DialogItemRow(infra.FolderDialogSymbolEnum, "Repository", localRepositoryPath),
 				infra.DialogText("Paste the URL of the Linear project. The agents work on its issues in this repository."),
 			},
 			ConfirmButtonTitle: "Add Project",
@@ -189,8 +189,8 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 	bridgeMenu.refreshProjectMenu(menuCtx)
 
 	addedProjectRows := []infra.DialogBlock{
-		infra.DialogItemRow("list.bullet.rectangle", "Linear project", createdProject.Name),
-		infra.DialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", createdProject.GithubRepository),
+		infra.DialogItemRow(infra.ProjectDialogSymbolEnum, "Linear project", createdProject.Name),
+		infra.DialogItemRow(infra.CodeDialogSymbolEnum, "GitHub repository", createdProject.GithubRepository),
 	}
 
 	// The project stays when the webhook fails. "relay setup" connects every project again.
@@ -234,8 +234,8 @@ func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Con
 		Blocks: []infra.DialogBlock{
 			infra.DialogSection(
 				"",
-				infra.DialogItemRow("chevron.left.forwardslash.chevron.right", "GitHub repository", project.GithubRepository),
-				infra.DialogItemRow("folder.fill", "Clone", project.LocalRepositoryPath),
+				infra.DialogItemRow(infra.CodeDialogSymbolEnum, "GitHub repository", project.GithubRepository),
+				infra.DialogItemRow(infra.FolderDialogSymbolEnum, "Clone", project.LocalRepositoryPath),
 			),
 			infra.DialogText("Fidi stops taking the issues of this project, and forgets their agent sessions."),
 			infra.DialogNote("The repository clone stays on this Mac."),

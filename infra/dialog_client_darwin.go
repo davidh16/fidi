@@ -36,6 +36,20 @@ static NSImage *dialogSymbolImage(NSString *symbolName, CGFloat pointSize, NSFon
 	return [symbolImage imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pointSize weight:symbolWeight]];
 }
 
+// The SF Symbol of each neutral symbol name that Go sends.
+static NSString *sfSymbolNameOfDialogSymbol(NSString *dialogSymbol) {
+	NSDictionary<NSString *, NSString *> *sfSymbolNamesByDialogSymbol = @{
+		@"person": @"person.fill",
+		@"people": @"person.2.fill",
+		@"app": @"app.badge",
+		@"folder": @"folder.fill",
+		@"project": @"list.bullet.rectangle",
+		@"code": @"chevron.left.forwardslash.chevron.right",
+	};
+
+	return sfSymbolNamesByDialogSymbol[dialogSymbol] ?: @"circle";
+}
+
 static NSImageView *makeDialogSymbolView(NSString *symbolName, CGFloat pointSize, NSColor *symbolColor) {
 	NSImageView *symbolView = [NSImageView imageViewWithImage:dialogSymbolImage(symbolName, pointSize, NSFontWeightMedium)];
 	symbolView.contentTintColor = symbolColor;
@@ -301,7 +315,7 @@ static NSView *makeDialogRow(NSDictionary *rowBlock, FidiDialogController *dialo
 			: makeDialogSymbolView(@"circle", 15, NSColor.tertiaryLabelColor);
 		[rowStack addView:statusSymbolView inGravity:NSStackViewGravityLeading];
 	} else if (rowSymbolName.length > 0) {
-		NSImageView *itemSymbolView = makeDialogSymbolView(rowSymbolName, 13, NSColor.secondaryLabelColor);
+		NSImageView *itemSymbolView = makeDialogSymbolView(sfSymbolNameOfDialogSymbol(rowSymbolName), 13, NSColor.secondaryLabelColor);
 		[itemSymbolView.widthAnchor constraintEqualToConstant:20].active = YES;
 		[rowStack addView:itemSymbolView inGravity:NSStackViewGravityLeading];
 	}
