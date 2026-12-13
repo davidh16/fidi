@@ -280,6 +280,7 @@ func main() {
 			centralService.WebhookRelayService,
 			centralService.GithubAppSetupService,
 			centralService.LinearAppSetupService,
+			centralService.GithubWebhookService,
 			webhookRelayClient,
 			infra.NewMacDialogClient(),
 			infra.NewMacLoginItemClient(),

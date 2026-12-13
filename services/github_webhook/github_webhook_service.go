@@ -4,11 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
+	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/logger"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	pullRequestModel "github.com/davidh16/fidi/models/pull_request"
@@ -37,13 +42,22 @@ Work on the comments, and push your changes to the branch of the pull request. W
 
 const pullRequestCommentSeparator = "\n\n---\n\n"
 
+const allowedGithubLoginsSettingName = "GITHUB_ALLOWED_LOGINS"
+
+const maxGithubLoginLength = 39
+
 // Matches a Linear issue identifier such as "ENG-123" inside a branch name.
 var linearIssueIdentifierPattern = regexp.MustCompile(`[A-Za-z][A-Za-z0-9]*-[0-9]+`)
+
+// Matches a lowercase GitHub login: letters and digits, with single hyphens between them.
+var githubLoginPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 type GithubWebhookServiceInterface interface {
 	RegisterPullRequest(ctx context.Context, input *RegisterPullRequestInput) error
 	RoutePullRequestComment(ctx context.Context, input *RoutePullRequestCommentInput) error
 	HandOverCollectedPullRequestComments()
+	GetAllowedGithubLogins() []string
+	SaveAllowedGithubLogins(input *SaveAllowedGithubLoginsInput) ([]string, error)
 }
 
 type GithubWebhookService struct {
@@ -59,8 +73,9 @@ type GithubWebhookService struct {
 	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
 	agentRunService          agentRunServicePackage.AgentRunServiceInterface
 	// Empty lets no comment reach an agent.
-	allowedCommentLogins map[string]struct{}
-	commentCollector     *pullRequestCommentCollector
+	allowedCommentLogins      map[string]struct{}
+	allowedCommentLoginsMutex sync.RWMutex
+	commentCollector          *pullRequestCommentCollector
 }
 
 func NewGithubWebhookService(
@@ -80,11 +95,8 @@ func NewGithubWebhookService(
 	allowedCommentLogins := map[string]struct{}{}
 
 	// GITHUB_ALLOWED_LOGINS is a comma-separated list of GitHub logins, such as "davidh16,octocat".
-	for _, allowedCommentLogin := range strings.Split(os.Getenv("GITHUB_ALLOWED_LOGINS"), ",") {
-		allowedCommentLogin = strings.ToLower(strings.TrimSpace(allowedCommentLogin))
-		if allowedCommentLogin != "" {
-			allowedCommentLogins[allowedCommentLogin] = struct{}{}
-		}
+	for _, allowedCommentLogin := range splitGithubLogins(os.Getenv(allowedGithubLoginsSettingName)) {
+		allowedCommentLogins[allowedCommentLogin] = struct{}{}
 	}
 
 	return &GithubWebhookService{
@@ -215,7 +227,9 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 		)
 	}
 
+	githubWebhookService.allowedCommentLoginsMutex.RLock()
 	_, senderIsAllowed := githubWebhookService.allowedCommentLogins[strings.ToLower(input.SenderLogin)]
+	githubWebhookService.allowedCommentLoginsMutex.RUnlock()
 
 	if input.SenderIsBot || !senderIsAllowed || strings.TrimSpace(input.CommentBody) == "" {
 		githubWebhookService.appLogger.Info().
@@ -341,4 +355,56 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 // HandOverCollectedPullRequestComments sends the comments that wait for more comments to the agents now. The bridge calls it when it stops.
 func (githubWebhookService *GithubWebhookService) HandOverCollectedPullRequestComments() {
 	githubWebhookService.commentCollector.collectAllCommentsNow()
+}
+
+// GetAllowedGithubLogins returns the logins whose pull request comments reach the agents, in alphabetical order.
+func (githubWebhookService *GithubWebhookService) GetAllowedGithubLogins() []string {
+	githubWebhookService.allowedCommentLoginsMutex.RLock()
+	defer githubWebhookService.allowedCommentLoginsMutex.RUnlock()
+
+	return slices.Sorted(maps.Keys(githubWebhookService.allowedCommentLogins))
+}
+
+// SaveAllowedGithubLogins replaces the allowed logins at once, and saves them for the next start.
+// It returns the saved logins in alphabetical order. An empty text lets no comment reach an agent.
+func (githubWebhookService *GithubWebhookService) SaveAllowedGithubLogins(input *SaveAllowedGithubLoginsInput) ([]string, error) {
+	allowedCommentLogins := map[string]struct{}{}
+
+	for _, allowedCommentLogin := range splitGithubLogins(input.AllowedGithubLoginsText) {
+		if len(allowedCommentLogin) > maxGithubLoginLength || !githubLoginPattern.MatchString(allowedCommentLogin) {
+			return nil, services.BadRequest(
+				sentinel_errors.InvalidGithubLoginErrCategory,
+				sentinel_errors.InvalidGithubLoginErrMessage,
+				fmt.Errorf("login %q", allowedCommentLogin),
+			)
+		}
+
+		allowedCommentLogins[allowedCommentLogin] = struct{}{}
+	}
+
+	savedGithubLogins := slices.Sorted(maps.Keys(allowedCommentLogins))
+	allowedGithubLoginsSetting := strings.Join(savedGithubLogins, ",")
+
+	if err := bridge_data.SaveBridgeSettings(map[string]string{allowedGithubLoginsSettingName: allowedGithubLoginsSetting}); err != nil {
+		return nil, services.Internal(sentinel_errors.AllowedGithubLoginsStorageFailedErrCategory, err)
+	}
+
+	if err := os.Setenv(allowedGithubLoginsSettingName, allowedGithubLoginsSetting); err != nil {
+		return nil, services.Internal(sentinel_errors.AllowedGithubLoginsStorageFailedErrCategory, err)
+	}
+
+	githubWebhookService.allowedCommentLoginsMutex.Lock()
+	githubWebhookService.allowedCommentLogins = allowedCommentLogins
+	githubWebhookService.allowedCommentLoginsMutex.Unlock()
+
+	githubWebhookService.appLogger.Info().Strs("allowed_github_logins", savedGithubLogins).Msg("allowed GitHub logins saved")
+
+	return savedGithubLogins, nil
+}
+
+// splitGithubLogins returns the lowercase logins in loginsText, which separates them with commas or spaces.
+func splitGithubLogins(loginsText string) []string {
+	return strings.FieldsFunc(strings.ToLower(loginsText), func(loginsTextRune rune) bool {
+		return loginsTextRune == ',' || unicode.IsSpace(loginsTextRune)
+	})
 }

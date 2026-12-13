@@ -22,3 +22,8 @@ type RoutePullRequestCommentInput struct {
 	// ReviewState is set for a review, for example "changes_requested".
 	ReviewState string
 }
+
+// SaveAllowedGithubLoginsInput holds the logins as the person typed them, separated by commas or spaces.
+type SaveAllowedGithubLoginsInput struct {
+	AllowedGithubLoginsText string
+}

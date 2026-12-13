@@ -282,7 +282,7 @@
 ## ADR-032: Pull request comments of allowed people go to the main session
 
 - Date: 2026-12-12
-- Status: accepted. The loss of waiting comments at a restart in Effect is replaced by ADR-035.
+- Status: accepted. The loss of waiting comments at a restart in Effect is replaced by ADR-035. ADR-052 lets the menu change the allowed logins.
 - Scope: `services/github_webhook/`, `controllers/github_webhook/`.
 - Decision: A comment, a line comment or a review on a pull request goes to the main agent session of the issue of the pull request. The bridge continues the CLI session of that agent session, through the queue of the issue. Only the logins in `GITHUB_ALLOWED_LOGINS` reach an agent. The bridge ignores comments of bots and comments with no text. The bridge waits 10 seconds after the last comment on a pull request. Then it sends all the comments of that time to the agent as one message. The agent answers a question on the pull request with `gh pr comment`, and its final message goes to Linear.
 - Why: An agent runs with full permissions, so a stranger's comment on a public repository must not control it. Bot comments include the comments of the agents and of the Linear integration, and an agent must not answer itself. A review with line comments arrives as several webhooks, and the agent must see the whole review before it starts.
@@ -606,3 +606,20 @@
 - Why: The Linear webhook URL of an app made on the Linear page cannot change. A new Worker name gives a new URL.
 - Effect: macOS ties "Open at Login" to the bundle ID. After the rename, the person chooses "Open at Login" again.
 - Effect: The GitHub repository must have the name `davidh16/fidi`, so that `go install` finds the module.
+
+## ADR-052: The menu changes the allowed GitHub logins
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `services/github_webhook/`, `menubar/setup_menu.go`, `infra/mac_dialog_client.go`, `.env.example`.
+- Decision: The Setup menu has "Allowed GitHub logins…". A dialog shows the current logins of ADR-032, and the person edits them.
+- Decision: Commas or spaces separate the logins. The bridge stores them in lowercase, without duplicates, and in alphabetical order.
+- Decision: The bridge refuses a login that GitHub does not allow: other characters than letters, digits and single hyphens, a hyphen at the start or the end, or more than 39 characters. Then it saves nothing.
+- Decision: An empty list is allowed. The menu asks the person to confirm it first.
+- Decision: The bridge saves the list in `settings.env` and uses it at once, with no restart.
+- Decision: `.env.example` leaves `GITHUB_ALLOWED_LOGINS` empty.
+- Why: The person must be able to add a teammate without a text editor.
+- Why: A typing error in a login would let no comment of that person reach an agent, and nothing would show the error.
+- Why: A restart stops the running agents for a while, and a change to the list does not need one.
+- Why: A value in `.env` wins over `settings.env` at the next start, so a placeholder in `.env` would undo the change of the menu.
+- Effect: When `.env` sets `GITHUB_ALLOWED_LOGINS`, the change of the menu works only until the next start.

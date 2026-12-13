@@ -11,6 +11,7 @@ import (
 	"github.com/davidh16/fidi/logger"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
@@ -31,6 +32,7 @@ type BridgeMenu struct {
 	webhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
+	githubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
 	webhookRelayClient    *infra.WebhookRelayClient
 	macDialogClient       infra.MacDialogClientInterface
 	macLoginItemClient    infra.MacLoginItemClientInterface
@@ -38,7 +40,7 @@ type BridgeMenu struct {
 	quitBridge            func()
 	restartBridge         func()
 	projectMenu           *projectMenu
-	// setupDialogMutex is held while the dialogs of the relay setup are open. A click while it is held does nothing.
+	// setupDialogMutex is held while the dialogs of a setup are open. A click while it is held does nothing.
 	setupDialogMutex sync.Mutex
 }
 
@@ -50,6 +52,7 @@ func NewBridgeMenu(
 	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
+	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
 	macDialogClient infra.MacDialogClientInterface,
 	macLoginItemClient infra.MacLoginItemClientInterface,
@@ -63,6 +66,7 @@ func NewBridgeMenu(
 		webhookRelayService:   webhookRelayService,
 		githubAppSetupService: githubAppSetupService,
 		linearAppSetupService: linearAppSetupService,
+		githubWebhookService:  githubWebhookService,
 		webhookRelayClient:    webhookRelayClient,
 		macDialogClient:       macDialogClient,
 		macLoginItemClient:    macLoginItemClient,

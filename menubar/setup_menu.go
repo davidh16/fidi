@@ -13,6 +13,7 @@ import (
 	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
+	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
@@ -108,6 +109,73 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 				go bridgeMenu.setUpGithubApp(menuCtx, agentKind)
 			}
 		}()
+	}
+
+	setupItem.AddSeparator()
+
+	allowedGithubLoginsItem := setupItem.AddSubMenuItem(
+		"Allowed GitHub logins…",
+		"Choose the people whose pull request comments reach the agents.",
+	)
+
+	go func() {
+		for {
+			select {
+			case <-menuCtx.Done():
+				return
+			case <-allowedGithubLoginsItem.ClickedCh:
+			}
+
+			go bridgeMenu.editAllowedGithubLogins(menuCtx)
+		}
+	}()
+}
+
+// editAllowedGithubLogins shows the allowed GitHub logins in a dialog, and saves the edited list.
+func (bridgeMenu *BridgeMenu) editAllowedGithubLogins(menuCtx context.Context) {
+	if !bridgeMenu.setupDialogMutex.TryLock() {
+		return
+	}
+	defer bridgeMenu.setupDialogMutex.Unlock()
+
+	currentGithubLogins := bridgeMenu.githubWebhookService.GetAllowedGithubLogins()
+
+	allowedGithubLoginsText, err := bridgeMenu.macDialogClient.AskForText(
+		menuCtx,
+		"Pull request comments of these GitHub logins reach the agents. Separate the logins with commas.",
+		strings.Join(currentGithubLogins, ", "),
+	)
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The allowed GitHub logins were not saved.", err)
+		return
+	}
+
+	if strings.TrimSpace(allowedGithubLoginsText) == "" {
+		if err := bridgeMenu.macDialogClient.AskForConfirmation(
+			menuCtx,
+			"With no logins, no pull request comment reaches an agent. Save an empty list?",
+			"Save",
+		); err != nil {
+			bridgeMenu.showDialogError(menuCtx, "The allowed GitHub logins were not saved.", err)
+			return
+		}
+	}
+
+	savedGithubLogins, err := bridgeMenu.githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
+		AllowedGithubLoginsText: allowedGithubLoginsText,
+	})
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The allowed GitHub logins were not saved.", err)
+		return
+	}
+
+	savedLoginsMessage := "Saved. No pull request comment reaches an agent now."
+	if len(savedGithubLogins) > 0 {
+		savedLoginsMessage = "Saved. Pull request comments of these logins reach the agents now:\n\n" + strings.Join(savedGithubLogins, ", ")
+	}
+
+	if err := bridgeMenu.macDialogClient.ShowMessage(menuCtx, savedLoginsMessage); err != nil {
+		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
 	}
 }
 
@@ -317,7 +385,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 		return
 	}
 
-	linearClientID, err := bridgeMenu.macDialogClient.AskForText(menuCtx, fmt.Sprintf("Paste the client ID of the Linear app for %s:", agentKind))
+	linearClientID, err := bridgeMenu.macDialogClient.AskForText(menuCtx, fmt.Sprintf("Paste the client ID of the Linear app for %s:", agentKind), "")
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up.", err)
 		return

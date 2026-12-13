@@ -4,15 +4,20 @@ package tests
 
 import (
 	"context"
+	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
+	"github.com/davidh16/fidi/services"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
+	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +36,8 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 	t.Helper()
 
 	t.Setenv("GITHUB_ALLOWED_LOGINS", " DavidH16 , octocat")
+	// SaveAllowedGithubLogins writes the settings file in the data folder under HOME.
+	t.Setenv("HOME", t.TempDir())
 
 	fakeAgentRunService := &infrastructure.FakeAgentRunService{}
 
@@ -270,4 +277,81 @@ func TestDeleteProjectByGithubRepository_Success_WhenIssuesAndSessionsAreDeleted
 	assert.Equal(t, int64(1), deletedProjectCount)
 	assert.Equal(t, int64(0), issueCount)
 	assert.Equal(t, int64(0), agentSessionCount)
+}
+
+func readSavedAllowedGithubLogins(t *testing.T) string {
+	t.Helper()
+
+	bridgeSettingsFilePath := filepath.Join(os.Getenv("HOME"), "Library/Application Support/fidi/settings.env")
+
+	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
+	require.NoError(t, err)
+
+	return savedSettingValuesByName["GITHUB_ALLOWED_LOGINS"]
+}
+
+func TestGetAllowedGithubLogins_Success_WhenSettingHasSpacesAndCapitals(t *testing.T) {
+	githubWebhookService, _ := newGithubWebhookTestService(t)
+
+	assert.Equal(t, []string{"davidh16", "octocat"}, githubWebhookService.GetAllowedGithubLogins())
+}
+
+func TestSaveAllowedGithubLogins_Success_WhenNewLoginCommentsAtOnce(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	savedGithubLogins, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
+		AllowedGithubLoginsText: "Octocat, new-person  davidh16,\noctocat",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"davidh16", "new-person", "octocat"}, savedGithubLogins)
+	assert.Equal(t, savedGithubLogins, githubWebhookService.GetAllowedGithubLogins())
+	assert.Equal(t, "davidh16,new-person,octocat", readSavedAllowedGithubLogins(t))
+	assert.Equal(t, "davidh16,new-person,octocat", os.Getenv("GITHUB_ALLOWED_LOGINS"))
+
+	registerTestPullRequest(t, githubWebhookService)
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "New-Person", "Add a test.")))
+
+	require.Eventually(t, func() bool {
+		return len(fakeAgentRunService.StartedRuns()) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func TestSaveAllowedGithubLogins_Success_WhenTextIsEmpty(t *testing.T) {
+	githubWebhookService, _, fakeAgentRunService := newGithubWebhookTestServiceWithAgentRuns(t)
+	ctx := context.Background()
+
+	savedGithubLogins, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
+		AllowedGithubLoginsText: " , ",
+	})
+
+	require.NoError(t, err)
+	assert.Empty(t, savedGithubLogins)
+	assert.Empty(t, githubWebhookService.GetAllowedGithubLogins())
+	assert.Equal(t, "", readSavedAllowedGithubLogins(t))
+
+	registerTestPullRequest(t, githubWebhookService)
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "davidh16", "Rename the function.")))
+
+	time.Sleep(3 * testCommentCollectionWait)
+
+	assert.Empty(t, fakeAgentRunService.StartedRuns())
+}
+
+func TestSaveAllowedGithubLogins_Failure_WhenLoginIsInvalid(t *testing.T) {
+	for _, invalidGithubLogin := range []string{"-david", "david-", "da--vid", "da_vid", "david@example.com", "a234567890123456789012345678901234567890"} {
+		t.Run(invalidGithubLogin, func(t *testing.T) {
+			githubWebhookService, _ := newGithubWebhookTestService(t)
+
+			_, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
+				AllowedGithubLoginsText: "octocat, " + invalidGithubLogin,
+			})
+
+			var businessError *services.BusinessError
+			require.ErrorAs(t, err, &businessError)
+			assert.Equal(t, http.StatusBadRequest, businessError.Status)
+			assert.Equal(t, []string{"davidh16", "octocat"}, githubWebhookService.GetAllowedGithubLogins())
+		})
+	}
 }

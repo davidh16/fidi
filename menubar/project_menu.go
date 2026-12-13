@@ -155,7 +155,7 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 		return
 	}
 
-	linearProjectReference, err := bridgeMenu.macDialogClient.AskForText(menuCtx, "Paste the URL of the Linear project.")
+	linearProjectReference, err := bridgeMenu.macDialogClient.AskForText(menuCtx, "Paste the URL of the Linear project.", "")
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The project was not added.", err)
 		return

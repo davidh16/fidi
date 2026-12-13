@@ -17,7 +17,7 @@ var ErrMacDialogCanceled = errors.New("the dialog was canceled")
 
 type MacDialogClientInterface interface {
 	ChooseFolder(ctx context.Context, dialogPrompt string) (string, error)
-	AskForText(ctx context.Context, dialogPrompt string) (string, error)
+	AskForText(ctx context.Context, dialogPrompt string, initialAnswer string) (string, error)
 	AskForSecretText(ctx context.Context, dialogPrompt string) (string, error)
 	AskForConfirmation(ctx context.Context, dialogPrompt string, confirmButtonTitle string) error
 	ShowMessage(ctx context.Context, dialogMessage string) error
@@ -37,12 +37,14 @@ func (macDialogClient *MacDialogClient) ChooseFolder(ctx context.Context, dialog
 	return runAppleScript(ctx, `POSIX path of (choose folder with prompt (item 1 of argv))`, dialogPrompt)
 }
 
-func (macDialogClient *MacDialogClient) AskForText(ctx context.Context, dialogPrompt string) (string, error) {
+// AskForText shows initialAnswer in the text field, ready to edit.
+func (macDialogClient *MacDialogClient) AskForText(ctx context.Context, dialogPrompt string, initialAnswer string) (string, error) {
 	return runAppleScript(
 		ctx,
-		`text returned of (display dialog (item 1 of argv) default answer "" with title (item 2 of argv))`,
+		`text returned of (display dialog (item 1 of argv) default answer (item 3 of argv) with title (item 2 of argv))`,
 		dialogPrompt,
 		macDialogTitle,
+		initialAnswer,
 	)
 }
 
