@@ -74,3 +74,13 @@ func TestBuildBridgeMenuTitles_Success_WhenRelayConnects(t *testing.T) {
 
 	assert.Equal(t, "Webhook relay: connecting…", bridgeMenuTitles.WebhookRelayTitle)
 }
+
+func TestBuildBridgeMenuTitles_Success_WhenRelayRefusesComputer(t *testing.T) {
+	bridgeMenuTitles := menubar.BuildBridgeMenuTitles(&menubar.BridgeMenuState{
+		WebhookRelayState:         menubar.RefusedWebhookRelayStateEnum,
+		WebhookRelayRefusalReason: `Another computer has the name "mac". Choose another name.`,
+		ReadAt:                    testMenuReadAt,
+	})
+
+	assert.Equal(t, `⚠ Webhook relay refused this computer: Another computer has the name "mac". Choose another name.`, bridgeMenuTitles.WebhookRelayTitle)
+}

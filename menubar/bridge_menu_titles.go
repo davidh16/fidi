@@ -19,6 +19,7 @@ const (
 	NotSetUpWebhookRelayStateEnum   WebhookRelayStateEnum = "not_set_up"
 	ConnectingWebhookRelayStateEnum WebhookRelayStateEnum = "connecting"
 	ConnectedWebhookRelayStateEnum  WebhookRelayStateEnum = "connected"
+	RefusedWebhookRelayStateEnum    WebhookRelayStateEnum = "refused"
 )
 
 // BridgeMenuState is what the menu shows, read at one moment.
@@ -26,7 +27,9 @@ type BridgeMenuState struct {
 	AgentRunStatuses             []agentRunServicePackage.AgentRunStatus
 	LatestAgentUsagesByAgentKind map[agentSessionModel.AgentKindEnum]infra.AgentUsage
 	WebhookRelayState            WebhookRelayStateEnum
-	ReadAt                       time.Time
+	// WebhookRelayRefusalReason is the text of the relay when WebhookRelayState is refused.
+	WebhookRelayRefusalReason string
+	ReadAt                    time.Time
 }
 
 // BridgeMenuTitles holds the text of each part of the menu.
@@ -70,6 +73,8 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 		bridgeMenuTitles.WebhookRelayTitle = "Webhook relay: connected"
 	case ConnectingWebhookRelayStateEnum:
 		bridgeMenuTitles.WebhookRelayTitle = "Webhook relay: connecting…"
+	case RefusedWebhookRelayStateEnum:
+		bridgeMenuTitles.WebhookRelayTitle = "⚠ Webhook relay refused this computer: " + bridgeMenuState.WebhookRelayRefusalReason
 	default:
 		bridgeMenuTitles.WebhookRelayTitle = "Webhook relay: not set up"
 	}

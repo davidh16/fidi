@@ -9,8 +9,8 @@ type WebhookRelay struct {
 	// WorkerURL is the https address of the Worker, with no path.
 	WorkerURL   string `gorm:"column:worker_url;type:text;not null"`
 	RelaySecret string `gorm:"column:relay_secret;type:text;not null"`
-	// WorkerScriptHash is the SHA-256 of the deployed Worker code.
-	WorkerScriptHash string    `gorm:"column:worker_script_hash;type:text;not null"`
+	// WorkerDeployHash is the SHA-256 of the deployed Worker code and its secrets.
+	WorkerDeployHash string    `gorm:"column:worker_deploy_hash;type:text;not null"`
 	CreatedAt        time.Time `gorm:"column:created_at;not null"`
 	UpdatedAt        time.Time `gorm:"column:updated_at;not null"`
 }

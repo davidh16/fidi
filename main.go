@@ -202,7 +202,37 @@ func main() {
 
 	var webhookRelayClient *infra.WebhookRelayClient
 	if webhookRelay != nil {
-		webhookRelayClient = infra.NewWebhookRelayClient(webhookRelay.WorkerURL, webhookRelay.RelaySecret, appLogger)
+		computerIdentity, err := bridge_data.LoadComputerIdentity()
+		if err != nil {
+			appLogger.Fatal().Err(err).Msg("failed to read the identity of this computer")
+		}
+
+		listComputerProjects := func(ctx context.Context) ([]infra.ComputerProject, error) {
+			projects, err := centralService.ProjectService.ListProjects(ctx)
+			if err != nil {
+				return nil, err
+			}
+
+			computerProjects := make([]infra.ComputerProject, 0, len(projects))
+
+			for _, project := range projects {
+				computerProjects = append(computerProjects, infra.ComputerProject{
+					LinearProjectUuid: project.LinearProjectUuid,
+					GithubRepository:  project.GithubRepository,
+				})
+			}
+
+			return computerProjects, nil
+		}
+
+		webhookRelayClient = infra.NewWebhookRelayClient(
+			webhookRelay.WorkerURL,
+			webhookRelay.RelaySecret,
+			computerIdentity.ComputerId,
+			computerIdentity.ComputerName,
+			listComputerProjects,
+			appLogger,
+		)
 	}
 
 	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {

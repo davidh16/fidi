@@ -2,6 +2,8 @@ package webhook_relay
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -50,13 +52,24 @@ const (
 	githubWebhookPath       = "/api/v1/webhooks/github"
 )
 
+// The relay gets the Linear app of each agent as Worker secrets with the names of the settings.
+// It writes the Computer labels with the client, and checks the webhooks with the webhook secret.
+var linearAppWorkerSecretSettingNames = []string{
+	"LINEAR_CLAUDE_CLIENT_ID",
+	"LINEAR_CLAUDE_CLIENT_SECRET",
+	"LINEAR_CLAUDE_WEBHOOK_SECRET",
+	"LINEAR_CODEX_CLIENT_ID",
+	"LINEAR_CODEX_CLIENT_SECRET",
+	"LINEAR_CODEX_WEBHOOK_SECRET",
+}
+
 // A new repository webhook sends the events that the GitHub webhook controller handles.
 var githubRepositoryWebhookEvents = []string{"pull_request", "issue_comment", "pull_request_review", "pull_request_review_comment"}
 
 type WebhookRelayServiceInterface interface {
 	// SetUpWebhookRelay deploys the relay Worker, stores it, and points the GitHub Apps at it.
 	SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error)
-	// PrepareWebhookRelay returns the stored relay, or nil. It deploys the Worker again when its code changed.
+	// PrepareWebhookRelay returns the stored relay, or nil. It deploys the Worker again when its code or its secrets changed.
 	PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error)
 	// GetWebhookRelayAddresses returns the addresses of the stored relay, or nil when no relay is set up.
 	GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error)
@@ -182,26 +195,26 @@ func (webhookRelayService *WebhookRelayService) PrepareWebhookRelay(ctx context.
 		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
 	}
 
-	if webhookRelay == nil || webhookRelay.WorkerScriptHash == relay.WebhookRelayWorkerScriptHash() {
+	if webhookRelay == nil || webhookRelay.WorkerDeployHash == webhookRelayWorkerDeployHash(webhookRelayWorkerSecretBindings(webhookRelay)) {
 		return webhookRelay, nil
 	}
 
-	// The old Worker still relays the webhooks, so a failed update only delays the new code.
+	// The old Worker still relays the webhooks, so a failed update only delays the new code and secrets.
 	cloudflareAPIToken := os.Getenv(cloudflareAPITokenSettingName)
 	if cloudflareAPIToken == "" {
-		webhookRelayService.appLogger.Warn().Msg("the webhook relay has new code, but the bridge has no Cloudflare API token; set up the relay again")
+		webhookRelayService.appLogger.Warn().Msg("the webhook relay has new code or secrets, but the bridge has no Cloudflare API token; set up the relay again")
 		return webhookRelay, nil
 	}
 
 	if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareAPIToken, webhookRelay); err != nil {
 		webhookRelayService.appLogger.Warn().
 			Err(err).
-			Msg("failed to deploy the new code of the webhook relay, the old code stays")
+			Msg("failed to deploy the new code and secrets of the webhook relay, the old ones stay")
 
 		return webhookRelay, nil
 	}
 
-	webhookRelayService.appLogger.Info().Msg("new code of the webhook relay deployed")
+	webhookRelayService.appLogger.Info().Msg("new code and secrets of the webhook relay deployed")
 
 	return webhookRelay, nil
 }
@@ -341,21 +354,17 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
 	}
 
+	workerSecretBindings := webhookRelayWorkerSecretBindings(webhookRelay)
+	workerObjectBinding := infra.CloudflareWorkerBinding{
+		Type:      "durable_object_namespace",
+		Name:      webhookRelayObjectBindingName,
+		ClassName: webhookRelayObjectClassName,
+	}
+
 	workerMetadata := infra.CloudflareWorkerMetadata{
 		MainModule:        relay.WebhookRelayWorkerModuleName,
 		CompatibilityDate: webhookRelayCompatibilityDate,
-		Bindings: []infra.CloudflareWorkerBinding{
-			{
-				Type:      "durable_object_namespace",
-				Name:      webhookRelayObjectBindingName,
-				ClassName: webhookRelayObjectClassName,
-			},
-			{
-				Type: "secret_text",
-				Name: webhookRelaySecretBindingName,
-				Text: webhookRelay.RelaySecret,
-			},
-		},
+		Bindings:          append([]infra.CloudflareWorkerBinding{workerObjectBinding}, workerSecretBindings...),
 	}
 
 	// The migration creates the Durable Object class once. A Worker with the tag has the class already.
@@ -380,7 +389,7 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 	}
 
 	webhookRelay.WorkerURL = fmt.Sprintf("https://%s.%s.workers.dev", webhookRelayWorkerName, workersSubdomain)
-	webhookRelay.WorkerScriptHash = relay.WebhookRelayWorkerScriptHash()
+	webhookRelay.WorkerDeployHash = webhookRelayWorkerDeployHash(workerSecretBindings)
 
 	if err := webhookRelayService.webhookRelayWriteRepo.SaveWebhookRelay(ctx, webhookRelay); err != nil {
 		return services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
@@ -417,4 +426,42 @@ func buildWebhookRelayAddresses(workerURL string) WebhookRelayAddresses {
 	}
 
 	return webhookRelayAddresses
+}
+
+// webhookRelayWorkerSecretBindings returns the relay secret, and each Linear app setting that has a value.
+func webhookRelayWorkerSecretBindings(webhookRelay *webhookRelayModel.WebhookRelay) []infra.CloudflareWorkerBinding {
+	workerSecretBindings := []infra.CloudflareWorkerBinding{
+		{
+			Type: "secret_text",
+			Name: webhookRelaySecretBindingName,
+			Text: webhookRelay.RelaySecret,
+		},
+	}
+
+	for _, linearAppSettingName := range linearAppWorkerSecretSettingNames {
+		linearAppSettingValue := os.Getenv(linearAppSettingName)
+		if linearAppSettingValue == "" {
+			continue
+		}
+
+		workerSecretBindings = append(workerSecretBindings, infra.CloudflareWorkerBinding{
+			Type: "secret_text",
+			Name: linearAppSettingName,
+			Text: linearAppSettingValue,
+		})
+	}
+
+	return workerSecretBindings
+}
+
+// webhookRelayWorkerDeployHash changes with each change of the Worker code or of a Worker secret.
+func webhookRelayWorkerDeployHash(workerSecretBindings []infra.CloudflareWorkerBinding) string {
+	deployHasher := sha256.New()
+	deployHasher.Write([]byte(relay.WebhookRelayWorkerScriptHash()))
+
+	for _, workerSecretBinding := range workerSecretBindings {
+		fmt.Fprintf(deployHasher, "\n%s=%s", workerSecretBinding.Name, workerSecretBinding.Text)
+	}
+
+	return hex.EncodeToString(deployHasher.Sum(nil))
 }

@@ -21,16 +21,35 @@ import (
 
 const testWebhookRelaySecret = "relay-test-secret"
 
+const (
+	testComputerId   = "computer-mac"
+	testComputerName = "mac"
+)
+
+var (
+	firstTestProject = infra.ComputerProject{
+		LinearProjectUuid: "linear-project-1",
+		GithubRepository:  "davidh16/fidi",
+	}
+	secondTestProject = infra.ComputerProject{
+		LinearProjectUuid: "linear-project-2",
+		GithubRepository:  "davidh16/other",
+	}
+)
+
 // fakeWebhookRelay accepts the bridge, sends the queued webhooks on each connection, and collects the acks.
 type fakeWebhookRelay struct {
-	server            *httptest.Server
-	webhooksToSend    []map[string]any
-	ackedWebhookIds   chan int64
-	connectionCount   chan int
-	closeAfterSending bool
+	server               *httptest.Server
+	webhooksToSend       []map[string]any
+	ackedWebhookIds      chan int64
+	computerProjectLists chan []infra.ComputerProject
+	connectionCount      chan int
+	closeAfterSending    bool
+	// refusalStatus is zero when the relay accepts the computer.
+	refusalStatus int
 
 	mutex                   sync.Mutex
-	authorizationHeaders    []string
+	connectHeaders          []http.Header
 	acceptedConnectionCount int
 }
 
@@ -38,10 +57,11 @@ func newFakeWebhookRelay(t *testing.T, webhooksToSend []map[string]any, closeAft
 	t.Helper()
 
 	webhookRelay := &fakeWebhookRelay{
-		webhooksToSend:    webhooksToSend,
-		ackedWebhookIds:   make(chan int64, 10),
-		connectionCount:   make(chan int, 10),
-		closeAfterSending: closeAfterSending,
+		webhooksToSend:       webhooksToSend,
+		ackedWebhookIds:      make(chan int64, 10),
+		computerProjectLists: make(chan []infra.ComputerProject, 10),
+		connectionCount:      make(chan int, 10),
+		closeAfterSending:    closeAfterSending,
 	}
 
 	webhookRelay.server = httptest.NewServer(http.HandlerFunc(webhookRelay.acceptBridge))
@@ -52,13 +72,18 @@ func newFakeWebhookRelay(t *testing.T, webhooksToSend []map[string]any, closeAft
 
 func (webhookRelay *fakeWebhookRelay) acceptBridge(responseWriter http.ResponseWriter, connectRequest *http.Request) {
 	webhookRelay.mutex.Lock()
-	webhookRelay.authorizationHeaders = append(webhookRelay.authorizationHeaders, connectRequest.Header.Get("Authorization"))
+	webhookRelay.connectHeaders = append(webhookRelay.connectHeaders, connectRequest.Header.Clone())
 	webhookRelay.acceptedConnectionCount++
 	acceptedConnectionCount := webhookRelay.acceptedConnectionCount
 	webhookRelay.mutex.Unlock()
 
 	if connectRequest.URL.Path != "/relay/connect" {
 		http.NotFound(responseWriter, connectRequest)
+		return
+	}
+
+	if webhookRelay.refusalStatus != 0 {
+		http.Error(responseWriter, "This computer was removed from the relay.", webhookRelay.refusalStatus)
 		return
 	}
 
@@ -77,20 +102,18 @@ func (webhookRelay *fakeWebhookRelay) acceptBridge(responseWriter http.ResponseW
 		}
 	}
 
-	for range webhookRelay.webhooksToSend {
+	ackedWebhookCount := 0
+
+	for ackedWebhookCount < len(webhookRelay.webhooksToSend) {
 		readCtx, cancelRead := context.WithTimeout(connectRequest.Context(), 300*time.Millisecond)
-		_, ackMessage, err := bridgeConnection.Read(readCtx)
+		_, bridgeMessage, err := bridgeConnection.Read(readCtx)
 		cancelRead()
 		if err != nil {
 			break
 		}
 
-		var webhookAck struct {
-			Type string `json:"type"`
-			Id   int64  `json:"id"`
-		}
-		if json.Unmarshal(ackMessage, &webhookAck) == nil && webhookAck.Type == "ack" {
-			webhookRelay.ackedWebhookIds <- webhookAck.Id
+		if webhookRelay.collectBridgeMessage(bridgeMessage) {
+			ackedWebhookCount++
 		}
 	}
 
@@ -99,7 +122,36 @@ func (webhookRelay *fakeWebhookRelay) acceptBridge(responseWriter http.ResponseW
 		return
 	}
 
-	<-connectRequest.Context().Done()
+	for {
+		_, bridgeMessage, err := bridgeConnection.Read(connectRequest.Context())
+		if err != nil {
+			return
+		}
+
+		webhookRelay.collectBridgeMessage(bridgeMessage)
+	}
+}
+
+// collectBridgeMessage passes an ack or a project list to its channel, and returns true for an ack.
+func (webhookRelay *fakeWebhookRelay) collectBridgeMessage(bridgeMessage []byte) bool {
+	var parsedBridgeMessage struct {
+		Type     string                  `json:"type"`
+		Id       int64                   `json:"id"`
+		Projects []infra.ComputerProject `json:"projects"`
+	}
+	if json.Unmarshal(bridgeMessage, &parsedBridgeMessage) != nil {
+		return false
+	}
+
+	switch parsedBridgeMessage.Type {
+	case "ack":
+		webhookRelay.ackedWebhookIds <- parsedBridgeMessage.Id
+		return true
+	case "projects":
+		webhookRelay.computerProjectLists <- parsedBridgeMessage.Projects
+	}
+
+	return false
 }
 
 type receivedWebhookRequest struct {
@@ -119,6 +171,25 @@ func relayedTestWebhook(webhookId int64, webhookPath string, webhookBody string,
 		"bodyBase64":   base64.StdEncoding.EncodeToString([]byte(webhookBody)),
 		"receivedAtMs": receivedAt.UnixMilli(),
 	}
+}
+
+// newTestWebhookRelayClient makes a client for this computer, which has computerProjects.
+func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, computerProjects []infra.ComputerProject) *infra.WebhookRelayClient {
+	t.Helper()
+
+	t.Setenv("LOG_LEVEL", "error")
+	listComputerProjects := func(ctx context.Context) ([]infra.ComputerProject, error) {
+		return computerProjects, nil
+	}
+
+	return infra.NewWebhookRelayClient(
+		webhookRelay.server.URL,
+		testWebhookRelaySecret,
+		testComputerId,
+		testComputerName,
+		listComputerProjects,
+		logger.NewLogger(),
+	)
 }
 
 // runTestWebhookRelay runs the relay client until the test ends, and answers each webhook with responseStatus.
@@ -141,8 +212,7 @@ func runTestWebhookRelay(t *testing.T, webhookRelay *fakeWebhookRelay, responseS
 		responseWriter.WriteHeader(responseStatus)
 	})
 
-	t.Setenv("LOG_LEVEL", "error")
-	webhookRelayClient := infra.NewWebhookRelayClient(webhookRelay.server.URL, testWebhookRelaySecret, logger.NewLogger())
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, []infra.ComputerProject{secondTestProject, firstTestProject})
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
 	relayStopped := make(chan struct{})
@@ -178,9 +248,13 @@ func TestWebhookRelayClient_Success_WhenRelayedWebhookReachesHandler(t *testing.
 
 	assert.Equal(t, int64(7), <-webhookRelay.ackedWebhookIds)
 
+	assert.Equal(t, []infra.ComputerProject{firstTestProject, secondTestProject}, <-webhookRelay.computerProjectLists)
+
 	webhookRelay.mutex.Lock()
 	defer webhookRelay.mutex.Unlock()
-	assert.Equal(t, "Bearer "+testWebhookRelaySecret, webhookRelay.authorizationHeaders[0])
+	assert.Equal(t, "Bearer "+testWebhookRelaySecret, webhookRelay.connectHeaders[0].Get("Authorization"))
+	assert.Equal(t, testComputerId, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Id"))
+	assert.Equal(t, testComputerName, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Name"))
 }
 
 func TestWebhookRelayClient_Success_WhenRefusedWebhookIsConfirmed(t *testing.T) {
@@ -228,7 +302,7 @@ func TestWebhookRelayClient_Success_WhenRelayClosesConnection(t *testing.T) {
 
 func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayClient := infra.NewWebhookRelayClient(webhookRelay.server.URL, testWebhookRelaySecret, logger.NewLogger())
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
 	relayStopped := make(chan struct{})
@@ -253,4 +327,51 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	}
 
 	assert.False(t, webhookRelayClient.IsConnected())
+}
+
+func TestWebhookRelayClient_Failure_WhenRelayRefusesComputer(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelay.refusalStatus = http.StatusForbidden
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
+
+	relayStopped := make(chan struct{})
+
+	go func() {
+		defer close(relayStopped)
+
+		webhookRelayClient.RunWebhookRelay(context.Background(), http.NotFoundHandler())
+	}()
+
+	select {
+	case <-relayStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay client did not stop after the refusal")
+	}
+
+	relayRefusal := webhookRelayClient.RelayRefusal()
+	require.NotNil(t, relayRefusal)
+	assert.Equal(t, http.StatusForbidden, relayRefusal.StatusCode)
+	assert.Equal(t, "This computer was removed from the relay.", relayRefusal.RefusalReason)
+	assert.False(t, webhookRelayClient.IsConnected())
+}
+
+func TestWebhookRelayClient_Success_WhenEmptyProjectListIsSent(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
+
+	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := make(chan struct{})
+
+	go func() {
+		defer close(relayStopped)
+
+		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
+	}()
+
+	t.Cleanup(func() {
+		stopWebhookRelay()
+		<-relayStopped
+	})
+
+	assert.Equal(t, []infra.ComputerProject{}, <-webhookRelay.computerProjectLists)
 }

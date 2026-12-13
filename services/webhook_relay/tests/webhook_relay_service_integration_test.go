@@ -137,6 +137,9 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
+	for _, linearAppSettingName := range testLinearAppSettingNames {
+		t.Setenv(linearAppSettingName, "")
+	}
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 	claudeGithubApp := &fakeGithubAppClient{repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{}}
@@ -213,9 +216,19 @@ func TestSetUpWebhookRelay_Success_WhenAccountIsNew(t *testing.T) {
 	assert.Equal(t, workerURL, webhookRelay.WorkerURL)
 	assert.Equal(t, "account-1", webhookRelay.CloudflareAccountId)
 	assert.Regexp(t, regexp.MustCompile(`^[0-9a-f]{64}$`), webhookRelay.RelaySecret)
-	assert.Equal(t, relay.WebhookRelayWorkerScriptHash(), webhookRelay.WorkerScriptHash)
-	assert.Equal(t, "secret_text", workerUpload.Metadata.Bindings[1].Type)
-	assert.Equal(t, webhookRelay.RelaySecret, workerUpload.Metadata.Bindings[1].Text)
+	assert.Regexp(t, regexp.MustCompile(`^[0-9a-f]{64}$`), webhookRelay.WorkerDeployHash)
+	assert.Equal(t, []infra.CloudflareWorkerBinding{
+		{
+			Type:      "durable_object_namespace",
+			Name:      "WEBHOOK_RELAY",
+			ClassName: "WebhookRelay",
+		},
+		{
+			Type: "secret_text",
+			Name: "RELAY_SECRET",
+			Text: webhookRelay.RelaySecret,
+		},
+	}, workerUpload.Metadata.Bindings)
 
 	assert.Equal(t, workerURL+"/api/v1/webhooks/github", setUpResult.GithubWebhookURL)
 }
@@ -385,14 +398,56 @@ func TestPrepareWebhookRelay_Success_WhenWorkerCodeIsCurrent(t *testing.T) {
 func TestPrepareWebhookRelay_Success_WhenWorkerCodeChanged(t *testing.T) {
 	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
 	setUpTestWebhookRelay(t, testSetup)
+	currentDeployHash := testSetup.storedWebhookRelay(t).WorkerDeployHash
 	markStoredWorkerCodeAsOld(t, testSetup)
 
 	webhookRelay, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
 
 	require.NoError(t, err)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
-	assert.Equal(t, relay.WebhookRelayWorkerScriptHash(), webhookRelay.WorkerScriptHash)
-	assert.Equal(t, relay.WebhookRelayWorkerScriptHash(), testSetup.storedWebhookRelay(t).WorkerScriptHash)
+	assert.Equal(t, currentDeployHash, webhookRelay.WorkerDeployHash)
+	assert.Equal(t, currentDeployHash, testSetup.storedWebhookRelay(t).WorkerDeployHash)
+}
+
+func TestPrepareWebhookRelay_Success_WhenLinearAppSecretChanged(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "claude-client-id")
+	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "claude-client-secret")
+	setUpTestWebhookRelay(t, testSetup)
+	firstDeployHash := testSetup.storedWebhookRelay(t).WorkerDeployHash
+
+	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "new-claude-client-secret")
+	t.Setenv("LINEAR_CODEX_WEBHOOK_SECRET", "codex-webhook-secret")
+
+	_, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
+	assert.NotEqual(t, firstDeployHash, testSetup.storedWebhookRelay(t).WorkerDeployHash)
+
+	newWorkerBindings := testSetup.fakeCloudflare.workerUploads[1].Metadata.Bindings
+	assert.Equal(t, []infra.CloudflareWorkerBinding{
+		{
+			Type: "secret_text",
+			Name: "LINEAR_CLAUDE_CLIENT_ID",
+			Text: "claude-client-id",
+		},
+		{
+			Type: "secret_text",
+			Name: "LINEAR_CLAUDE_CLIENT_SECRET",
+			Text: "new-claude-client-secret",
+		},
+		{
+			Type: "secret_text",
+			Name: "LINEAR_CODEX_WEBHOOK_SECRET",
+			Text: "codex-webhook-secret",
+		},
+	}, newWorkerBindings[2:])
+
+	_, err = testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
+
+	require.NoError(t, err)
+	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
 }
 
 func TestPrepareWebhookRelay_Success_WhenUpdateFailsOldWorkerStays(t *testing.T) {
@@ -406,14 +461,23 @@ func TestPrepareWebhookRelay_Success_WhenUpdateFailsOldWorkerStays(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, "https://coding-agent-bridge-relay.david.workers.dev", webhookRelay.WorkerURL)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 1)
-	assert.Equal(t, "old-hash", testSetup.storedWebhookRelay(t).WorkerScriptHash)
+	assert.Equal(t, "old-hash", testSetup.storedWebhookRelay(t).WorkerDeployHash)
+}
+
+var testLinearAppSettingNames = []string{
+	"LINEAR_CLAUDE_CLIENT_ID",
+	"LINEAR_CLAUDE_CLIENT_SECRET",
+	"LINEAR_CLAUDE_WEBHOOK_SECRET",
+	"LINEAR_CODEX_CLIENT_ID",
+	"LINEAR_CODEX_CLIENT_SECRET",
+	"LINEAR_CODEX_WEBHOOK_SECRET",
 }
 
 func markStoredWorkerCodeAsOld(t *testing.T, testSetup *webhookRelayTestSetup) {
 	t.Helper()
 
 	webhookRelay := testSetup.storedWebhookRelay(t)
-	webhookRelay.WorkerScriptHash = "old-hash"
+	webhookRelay.WorkerDeployHash = "old-hash"
 	require.NoError(t, testSetup.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), webhookRelay))
 }
 

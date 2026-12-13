@@ -353,7 +353,7 @@
 ## ADR-039: A Cloudflare Worker keeps the webhooks until the bridge collects them
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-061 replaces the rule of one connection. ADR-062 gives the Worker the Linear secrets.
 - Scope: `relay/`.
 - Decision: Linear and GitHub send their webhooks to a Cloudflare Worker on a fixed `workers.dev` address. The Worker uses the same paths as the bridge.
 - Decision: The Worker stores each webhook in one SQLite Durable Object. It keeps the exact body bytes, the headers and the time of arrival. Then it answers 200.
@@ -791,3 +791,86 @@
 - Effect: This entry replaces the rule of ADR-041 that `project add` tells the person to run `relay setup` again.
 - Effect: A project in the menu has no submenu. Its Remove item moved into the project dialog.
 - Effect: `GithubAppClientInterface` has the methods `GetAppInstallPageURL` and `IsAppInstalledOnRepository`. `ChooseAction` can show a Cancel button. A row button of a dialog can be red.
+
+## ADR-061: The relay keeps a registry of the computers that run Fidi
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`, `infra/webhook_relay_client.go`, `bridge_data/computer_identity.go`, `main.go`, `menubar/bridge_menu*.go`.
+- Decision: Each computer has a random computer ID and a computer name. Fidi makes them at the first start and stores them in `settings.env` as `FIDI_COMPUTER_ID` and `FIDI_COMPUTER_NAME`.
+- Decision: The default computer name comes from the hostname. It has only lowercase letters, digits and single dashes, and at most 40 characters.
+- Decision: Fidi sends the ID and the name in the headers `X-Fidi-Computer-Id` and `X-Fidi-Computer-Name` when it connects to the relay.
+- Decision: The relay stores each computer in the table `computers`. A new connection of a computer closes only the old connection of the same computer.
+- Decision: The relay refuses a connection with no valid ID or name (400), a removed computer (403), and a name that another ID has (409). The table `removed_computers` holds the removed IDs.
+- Decision: After a refusal, Fidi stops reconnecting. The menu shows the text of the relay.
+- Decision: After each connect, Fidi sends `{"type":"projects","projects":[...]}`. Each project has its Linear project ID and its GitHub repository. Fidi reads its projects every 30 seconds, and sends the list again when it changed.
+- Why: The person wants to run Fidi on more than one computer, with the same Linear and GitHub apps. The relay must know which computers exist and which projects each has. Issue #2 describes the full design.
+- Why: The ID identifies a computer. It is random, so two computers cannot get the same ID. An export of the settings must not copy it.
+- Why: The computer name becomes the name of a Linear label in a later step. Two computers with one name would give one label for two owners.
+- Why: A refused connection gets the same answer again. More attempts only fill the log.
+- Why: The command `fidi project add` runs in a separate process. The periodic read also sees the projects that it adds.
+- Effect: A Fidi version without a computer ID cannot connect to this relay.
+- Effect: ADR-063 says which computers get each webhook.
+
+## ADR-062: The relay writes the Computer labels to Linear with the client of an agent app
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`, `services/webhook_relay/`, the column `webhook_relays.worker_deploy_hash`.
+- Decision: Fidi uploads the client ID, the client secret and the webhook secret of each Linear agent app as Worker secrets. The secrets have the names of the settings, for example `LINEAR_CLAUDE_CLIENT_ID`. Fidi uploads only the settings that have a value.
+- Decision: The column `worker_deploy_hash` holds the SHA-256 of the Worker code and of each Worker secret. At each start, Fidi deploys the Worker again when the hash changed.
+- Decision: The relay gets a Linear token with the `client_credentials` grant. It uses the Claude app, or the Codex app when the Claude app is not set. It asks for the same scopes as Fidi.
+- Decision: The relay stores the token in the Durable Object. It asks for a new token one hour before the token expires, and after a 401 answer.
+- Decision: The relay keeps a workspace label group "Computer" of the type `singleSelect`. The group has one label for each computer, with the name of the computer.
+- Decision: Each connection of a computer starts a Durable Object alarm. The alarm finds the group and its labels again, and creates or renames the missing labels. It stores the label ID of each computer.
+- Decision: When a label with the name of the computer exists, the relay uses it. A label that a person deleted comes back at the next connection.
+- Why: In the next steps, the relay writes to Linear itself. It asks which computer owns an issue, also when no computer is on. Linear requires an activity within 10 seconds after a new agent session.
+- Why: The relay needs the webhook secrets to check that a Linear webhook is real before it acts on it.
+- Why: Linear keeps several tokens of an app valid when they have the same scopes. A token with other scopes replaces the tokens of the app, so the token of Fidi would stop working.
+- Why: A token is valid for 30 days, and Linear keeps at most 1,000 tokens of an app. A new token for each request would push out the token of Fidi, and would add time.
+- Why: A `singleSelect` group allows one label of the group on an issue. So an issue has at most one owner computer.
+- Why: Cloudflare runs a failed alarm again. A slow or failed Linear request does not block the connection of the computer.
+- Why: A setting change takes effect at the next start. The hash makes the next start upload the new secrets.
+- Effect: The first start after this change deploys the Worker again, because the stored hash covers only the code. This needs the stored Cloudflare API token.
+- Effect: Fidi stores a hash of the secrets, and not the secrets, in this column.
+
+## ADR-063: The relay sends each webhook only to the computers that need it
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`.
+- Decision: When a webhook arrives, the relay writes its recipient computers into the table `webhook_recipients`. It sends the webhook only to these computers.
+- Decision: A GitHub webhook goes to each computer that has a project with the repository of the webhook. The comparison ignores case.
+- Decision: A Linear webhook goes to each registered computer when the relay has no webhook secret for its agent. ADR-064 routes the signed Linear webhooks.
+- Decision: The relay does not store a webhook with no recipient. It still answers 200.
+- Decision: An ack removes only the computer that sent it. The relay deletes the webhook when no recipient is left.
+- Decision: A computer that connects gets only the stored webhooks that it did not confirm yet.
+- Why: Each computer must get the webhooks of its own work, also when it was offline. One ack must not delete a webhook that another computer still needs.
+- Why: Fidi ignores a pull request whose branch names no issue that it knows. So a computer that has the repository, but not the agent run, does nothing with the webhook.
+- Why: A webhook with no recipient would stay for 7 days, and no computer would collect it.
+- Effect: A webhook that arrives before the first computer registered is lost.
+
+## ADR-064: The relay decides the owner computer of each issue, and sends its agent sessions only to the owner
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`.
+- Decision: The relay checks the `Linear-Signature` header of each Linear webhook with the webhook secret of the agent. It refuses a wrong signature with 401.
+- Decision: When an agent session is created, the relay stores the webhook, and answers 200. A Durable Object alarm then decides the owner computer of the issue.
+- Decision: The owner rules are in this order. First, the computer whose label the issue has. Second, the only computer that has the project of the issue. Third, the answer of the person to a question in the agent session.
+- Decision: When no computer has the project, every computer is a candidate.
+- Decision: The question is an elicitation with the signal `select`. It has one option for each candidate computer. The next message of the person is the answer. No computer gets that message.
+- Decision: An answer that names no computer gets the question again. A stop before the answer deletes the waiting session and its webhooks.
+- Decision: The relay stores the owner of each issue in the table `issue_owners`. All later webhooks of the session go only to the owner.
+- Decision: The relay sends the waiting webhooks to the owner first. Then it adds the label of the owner to the issue, and removes the other labels of the group.
+- Decision: When the owner is offline, the relay posts a thought: "Waiting for <computer> to connect. The work starts then."
+- Decision: The relay posts in a session with the Linear app of the agent of that session. It keeps one token for each app in the table `linear_access_tokens`.
+- Decision: A session that started before this change has no row in `agent_sessions`. Its webhooks go to every computer.
+- Why: Several computers can have the same project. Exactly one computer must work on an issue.
+- Why: A label is visible in Linear, and the person can change it. The answer to the question sets the label, so the relay asks only one time for each issue.
+- Why: Linear refuses an activity in a session from another app. So the relay needs the token of each agent app.
+- Why: The relay acts on the body of a webhook. Without the signature check, anybody who knows the address could start work on a computer.
+- Why: The owner must post an activity within 10 seconds after a new session. So the webhooks go to the owner before the slower label requests.
+- Effect: When the label request fails after the owner is stored, the relay only logs the failure. The next session of the issue then uses the rules again.
+- Effect: The relay keeps a row for each owned session. A row of a session that waits for its owner is deleted after 7 days.
+

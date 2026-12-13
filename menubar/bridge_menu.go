@@ -181,6 +181,12 @@ func (bridgeMenu *BridgeMenu) readBridgeMenuState(menuCtx context.Context) *Brid
 		if bridgeMenu.webhookRelayClient.IsConnected() {
 			bridgeMenuState.WebhookRelayState = ConnectedWebhookRelayStateEnum
 		}
+
+		relayRefusal := bridgeMenu.webhookRelayClient.RelayRefusal()
+		if relayRefusal != nil {
+			bridgeMenuState.WebhookRelayState = RefusedWebhookRelayStateEnum
+			bridgeMenuState.WebhookRelayRefusalReason = relayRefusal.RefusalReason
+		}
 	}
 
 	readCtx, cancelRead := context.WithTimeout(menuCtx, bridgeMenuReadTimeout)
