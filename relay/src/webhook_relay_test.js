@@ -825,3 +825,204 @@ test("the relay adds the new column to the webhook table of an older relay", asy
   assert.deepEqual(relayedWebhookActions(macBridgeSocket), ["created"]);
 });
 
+
+function issueChangedWebhook() {
+  return { type: "Issue", action: "update", data: { id: linearIssueUuid } };
+}
+
+function relayedPaths(bridgeSocket) {
+  return bridgeSocket.sentWebhooks().map((relayedWebhook) => relayedWebhook.path);
+}
+
+function relayedMessageBody(bridgeSocket, messagePath) {
+  const relayedMessage = bridgeSocket.sentWebhooks().find((relayedWebhook) => relayedWebhook.path === messagePath);
+
+  return JSON.parse(Buffer.from(relayedMessage.bodyBase64, "base64").toString("utf8"));
+}
+
+function sendHandover(bridgeSocket, handoffDocument) {
+  return webhookRelay.webSocketMessage(bridgeSocket, JSON.stringify({ type: "handover", issueUuid: linearIssueUuid, handoffDocument }));
+}
+
+function storedIssueOwner() {
+  return durableObjectContext.storage.sql.exec("SELECT computer_id FROM issue_owners WHERE issue_uuid = ?", linearIssueUuid).one()?.computer_id;
+}
+
+// connectComputersWithMacOwner connects both computers, and makes the mac the owner of the issue with one agent session.
+// The mac confirms the webhook of the session.
+async function connectComputersWithMacOwner() {
+  const ownerTestComputers = await connectOwnerTestComputers([fidiProject], [fidiProject]);
+  fakeLinear.issuesByUuid.set(linearIssueUuid, { projectUuid: "linear-project-1", labelUuids: [fakeLinear.labelUuidOfComputer("mac")] });
+  await postSignedLinearWebhook(sessionCreatedWebhook());
+  await webhookRelay.alarm();
+  await confirmRelayedWebhooks(ownerTestComputers.macBridgeSocket);
+
+  return ownerTestComputers;
+}
+
+async function confirmRelayedWebhooks(bridgeSocket) {
+  for (const relayedWebhook of bridgeSocket.sentWebhooks()) {
+    await webhookRelay.webSocketMessage(bridgeSocket, JSON.stringify({ type: "ack", id: relayedWebhook.id }));
+  }
+}
+
+function changeIssueLabelTo(computerName) {
+  fakeLinear.issuesByUuid.get(linearIssueUuid).labelUuids = [fakeLinear.labelUuidOfComputer(computerName)];
+}
+
+const issueHandoverRequestPath = "/api/v1/relay/issue-handover-request";
+const issueHandoverPath = "/api/v1/relay/issue-handover";
+
+test("a new Computer label moves the issue with the handoff of the old computer", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  assert.deepEqual(relayedMessageBody(macBridgeSocket, issueHandoverRequestPath), { issueUuid: linearIssueUuid });
+  assert.deepEqual(fakeLinear.postedActivities.map((postedActivity) => postedActivity.content.body), ["This issue moves from mac to linux-test."]);
+
+  await postSignedLinearWebhook(sessionPromptedWebhook("Also fix the README."));
+  assert.deepEqual(relayedWebhookActions(macBridgeSocket).filter(Boolean), ["created"]);
+  assert.deepEqual(relayedPaths(linuxBridgeSocket).filter((relayedPath) => relayedPath.includes("relay")), []);
+
+  await sendHandover(macBridgeSocket, "The tests pass. The README is next.");
+
+  assert.deepEqual(relayedPaths(linuxBridgeSocket).slice(-2), [issueHandoverPath, "/api/v1/webhooks/linear/claude"]);
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), {
+    issueUuid: linearIssueUuid,
+    handoffDocument: "The tests pass. The README is next.",
+  });
+  assert.equal(storedIssueOwner(), "computer-linux");
+  assert.equal(fakeLinear.postedActivities[1].content.body, "linux-test works on this issue now. It starts from the handoff of the old computer.");
+
+  await postSignedLinearWebhook(sessionPromptedWebhook("Thanks."));
+  assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentActivity.content.body, "Thanks.");
+});
+
+test("the label that the relay adds itself does not move the issue", async () => {
+  const { macBridgeSocket } = await connectComputersWithMacOwner();
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  assert.deepEqual(relayedPaths(macBridgeSocket).filter((relayedPath) => relayedPath === issueHandoverRequestPath), []);
+  assert.equal(storedIssueOwner(), "computer-mac");
+});
+
+test("an issue without a Computer label keeps its owner", async () => {
+  await connectComputersWithMacOwner();
+  fakeLinear.issuesByUuid.get(linearIssueUuid).labelUuids = [];
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  assert.equal(storedIssueOwner(), "computer-mac");
+});
+
+test("an offline old computer gets the request later, and the issue moves at once", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  macBridgeSocket.close(1000, "the mac sleeps");
+  changeIssueLabelTo("linux-test");
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  assert.equal(storedIssueOwner(), "computer-linux");
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issueUuid: linearIssueUuid, handoffDocument: "" });
+
+  const { bridgeSocket: newMacBridgeSocket } = await connectBridge(undefined, macComputer);
+  assert.deepEqual(relayedPaths(newMacBridgeSocket), [issueHandoverRequestPath]);
+});
+
+test("the move ends without a handoff when the old computer does not answer in time", async () => {
+  const { linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  const issueMoveEnd = durableObjectContext.storage.sql.exec("SELECT ends_at_ms FROM issue_moves").one().ends_at_ms;
+  assert.equal(durableObjectContext.alarmTimes.at(-1), issueMoveEnd);
+  assert.equal(storedIssueOwner(), "computer-mac");
+
+  durableObjectContext.storage.sql.exec("UPDATE issue_moves SET ends_at_ms = ?", Date.now() - 1);
+  await webhookRelay.alarm();
+
+  assert.equal(storedIssueOwner(), "computer-linux");
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath).handoffDocument, "");
+});
+
+test("a webhook that the old computer did not confirm goes to the new computer after the handoff", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  await postSignedLinearWebhook(sessionPromptedWebhook("Not confirmed yet."));
+  changeIssueLabelTo("linux-test");
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+  await sendHandover(macBridgeSocket, "handoff");
+
+  assert.deepEqual(relayedPaths(linuxBridgeSocket).slice(-2), [issueHandoverPath, "/api/v1/webhooks/linear/claude"]);
+  assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentActivity.content.body, "Not confirmed yet.");
+
+  const { bridgeSocket: newMacBridgeSocket } = await connectBridge(undefined, macComputer);
+  assert.ok(!relayedBodies(newMacBridgeSocket).some((relayedBody) => relayedBody.includes("Not confirmed yet.")));
+});
+
+test("a new session during the move waits, and goes to the new computer", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  const newSessionWebhook = sessionCreatedWebhook();
+  newSessionWebhook.agentSession.id = "agent-session-2";
+  await postSignedLinearWebhook(newSessionWebhook);
+  await webhookRelay.alarm();
+  assert.deepEqual(relayedWebhookActions(linuxBridgeSocket).filter(Boolean), []);
+
+  await sendHandover(macBridgeSocket, "handoff");
+
+  assert.deepEqual(relayedPaths(linuxBridgeSocket).slice(-2), [issueHandoverPath, "/api/v1/webhooks/linear/claude"]);
+  assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentSession.id, "agent-session-2");
+});
+
+test("a handover from another computer than the old owner changes nothing", async () => {
+  const { linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  await sendHandover(linuxBridgeSocket, "a handoff from the wrong computer");
+
+  assert.equal(storedIssueOwner(), "computer-mac");
+});
+
+test("an Issue webhook of the Codex app also moves the issue, and both copies make one move", async () => {
+  const { macBridgeSocket } = await connectComputersWithMacOwner();
+  workerEnv.LINEAR_CODEX_WEBHOOK_SECRET = "codex-webhook-secret";
+  changeIssueLabelTo("linux-test");
+
+  await postSignedLinearWebhook(issueChangedWebhook());
+  const issueWebhookBody = JSON.stringify(issueChangedWebhook());
+  await postWebhook("/api/v1/webhooks/linear/codex", issueWebhookBody, {
+    "Linear-Signature": createHmac("sha256", "codex-webhook-secret").update(issueWebhookBody).digest("hex"),
+  });
+  await webhookRelay.alarm();
+
+  assert.deepEqual(relayedPaths(macBridgeSocket).filter((relayedPath) => relayedPath === issueHandoverRequestPath), [issueHandoverRequestPath]);
+});
+
+test("a stop during the move waits, and goes to the new computer", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  await postSignedLinearWebhook(sessionPromptedWebhook("", "stop"));
+  await sendHandover(macBridgeSocket, "handoff");
+
+  assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentActivity.signal, "stop");
+  assert.equal(storedIssueOwner(), "computer-linux");
+});
+

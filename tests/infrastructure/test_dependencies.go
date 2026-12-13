@@ -100,6 +100,10 @@ func (fakeAgentRunService *FakeAgentRunService) StoppedRuns() []agentRunServiceP
 	return append([]agentRunServicePackage.StopAgentRunsInput{}, fakeAgentRunService.stoppedRuns...)
 }
 
+func (fakeAgentRunService *FakeAgentRunService) HandOverIssue(input *agentRunServicePackage.HandOverIssueInput) (string, error) {
+	return "", nil
+}
+
 func (fakeAgentRunService *FakeAgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {
 	return nil
 }

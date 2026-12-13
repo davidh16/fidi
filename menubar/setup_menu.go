@@ -527,7 +527,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 				"Callback URL, if Linear asks for one: http://localhost",
 				"Turn on client credentials.",
 				"Turn on webhooks, and paste the webhook URL. It is on the clipboard.",
-				"Select “Agent session events”, then create the app.",
+				"Select “Agent session events” and “Issues”, then create the app.",
 			),
 			infra.DialogCopyRow("Webhook URL", linearWebhookURL),
 			infra.DialogNote("Keep the page of the app open. Only a workspace admin can install the app."),

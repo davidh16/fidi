@@ -34,6 +34,10 @@ func NewRouter(
 		centralMiddleware.GithubWebhookSignature,
 	)
 
+	relayMessageRoutes := v1.Group("/relay", centralMiddleware.WebhookBodyLimit, centralMiddleware.RelayMessageOrigin)
+	relayMessageRoutes.POST("/issue-handover-request", centralController.RelayMessageController.ReceiveIssueHandoverRequest)
+	relayMessageRoutes.POST("/issue-handover", centralController.RelayMessageController.ReceiveIssueHandover)
+
 	// The setup pages open in the browser of the person on this Mac. The unguessable setup state protects them.
 	setupRoutes := echoRouter.Group("/setup")
 	setupRoutes.GET("/github-app/callback", centralController.GithubAppSetupController.FinishGithubAppSetup)

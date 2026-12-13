@@ -1047,3 +1047,72 @@ func TestStartAgentRun_Success_WhenSavedLimitIsAboveContext(t *testing.T) {
 	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(ctx))
 	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
 }
+
+func TestHandOverIssue_Success_WhenRunsStopAndAgentWritesHandoff(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 3),
+		releaseRun:       make(chan struct{}),
+		finalMessage:     "The parser is done. The tests are open.",
+	})
+	require.NoError(t, testSetup.testDependencies.CentralRepo.IssueWriteRepo.SetMainAgentSession(context.Background(), "issue-1", "agent-session-1"))
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCLI.agentRunRequests
+	startTestFollowUpRun(t, testSetup)
+
+	handoffDocuments := make(chan string, 1)
+
+	go func() {
+		handoffDocument, err := testSetup.agentRunService.HandOverIssue(&agentRunServicePackage.HandOverIssueInput{IssueUuid: "issue-1"})
+		assert.NoError(t, err)
+
+		handoffDocuments <- handoffDocument
+	}()
+
+	stopReply := waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	assert.Equal(t, "I stopped the work, because this issue moves to another computer.", stopReply.ActivityContent.Body)
+
+	handoffRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+	close(testSetup.fakeAgentCLI.releaseRun)
+
+	assert.Equal(t, "The parser is done. The tests are open.", <-handoffDocuments)
+	assert.Equal(t, "cli-session-1", handoffRequest.ResumeCliSessionId)
+	assert.Contains(t, handoffRequest.Prompt, "push the branch to origin")
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+	assert.Equal(t, 1, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
+}
+
+func TestHandOverIssue_Success_WhenIssueHasNoCliSession(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+	require.NoError(t, testSetup.testDependencies.CentralRepo.IssueWriteRepo.SetMainAgentSession(context.Background(), "issue-1", "agent-session-1"))
+
+	handoffDocument, err := testSetup.agentRunService.HandOverIssue(&agentRunServicePackage.HandOverIssueInput{IssueUuid: "issue-1"})
+	require.NoError(t, err)
+
+	assert.Empty(t, handoffDocument)
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
+}
+
+func TestStartAgentRun_Success_WhenNewWorktreeStartsFromPushedBranch(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	project, err := testSetup.testDependencies.CentralRepo.ProjectReadRepo.GetProjectByUuid(context.Background(), "project-1")
+	require.NoError(t, err)
+
+	otherComputerClonePath := filepath.Join(t.TempDir(), "other-computer-clone")
+	originRepositoryURL := runTestGit(t, "-C", project.LocalRepositoryPath, "remote", "get-url", "origin")
+	runTestGit(t, "clone", "-q", originRepositoryURL, otherComputerClonePath)
+	runTestGit(t, "-C", otherComputerClonePath, "checkout", "-q", "-b", "per-28")
+	require.NoError(t, os.WriteFile(filepath.Join(otherComputerClonePath, "parser.go"), []byte("package parser\n"), 0o600))
+	runTestGit(t, "-C", otherComputerClonePath, "add", ".")
+	runTestGit(t, "-C", otherComputerClonePath, "commit", "-q", "-m", "Work in progress")
+	runTestGit(t, "-C", otherComputerClonePath, "push", "-q", "origin", "per-28")
+
+	startTestAgentRun(t, testSetup)
+
+	agentRunRequest := <-testSetup.fakeAgentCLI.agentRunRequests
+
+	assert.FileExists(t, filepath.Join(agentRunRequest.WorkingDirectory, "parser.go"))
+	assert.Empty(t, runTestGit(t, "-C", agentRunRequest.WorkingDirectory, "config", "--get", "--default", "", "branch.per-28.merge"))
+}

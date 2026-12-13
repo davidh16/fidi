@@ -28,6 +28,10 @@ type StopAgentRunsInput struct {
 	IssueUuid              string                          `validate:"required"`
 }
 
+type HandOverIssueInput struct {
+	IssueUuid string `validate:"required"`
+}
+
 type AgentRunStateEnum string
 
 const (

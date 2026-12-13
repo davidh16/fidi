@@ -16,6 +16,7 @@ type CentralMiddleware struct {
 	WebhookBodyLimit       echo.MiddlewareFunc
 	LinearWebhookSignature echo.MiddlewareFunc
 	GithubWebhookSignature echo.MiddlewareFunc
+	RelayMessageOrigin     echo.MiddlewareFunc
 }
 
 func NewCentralMiddleware(appLogger *logger.Logger) (*CentralMiddleware, error) {
@@ -35,5 +36,6 @@ func NewCentralMiddleware(appLogger *logger.Logger) (*CentralMiddleware, error) 
 		WebhookBodyLimit:       middleware.BodyLimit(maxWebhookBodySize),
 		LinearWebhookSignature: linearWebhookSignature,
 		GithubWebhookSignature: githubWebhookSignature,
+		RelayMessageOrigin:     NewRelayMessageOriginMiddleware(),
 	}, nil
 }

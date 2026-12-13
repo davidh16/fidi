@@ -75,6 +75,19 @@ const agentRunStoppedMessage = "I stopped the work, as you asked. Write a new me
 
 const noAgentRunToStopMessage = "No work was running or waiting in this session, so there was nothing to stop."
 
+const issueMovedAwayMessage = "I stopped the work, because this issue moves to another computer."
+
+// The bridge checks at this interval whether the stopped runs of a moving issue have ended.
+const issueRunsStopCheckInterval = 100 * time.Millisecond
+
+// The relay waits 10 minutes for the handoff of a moving issue. The agent gets this part of that time.
+const issueMoveHandoffTimeout = 8 * time.Minute
+
+// The agent receives this prompt in the CLI session of the main agent session when the issue moves to another computer.
+const issueMoveHandoffPrompt = `This issue moves to another computer now, and another session continues your work there. First commit all changes in the worktree as work in progress, and push the branch to origin.
+Then write a handoff document for the new session. Include the goal, what is done, what is still open, the decisions and their reasons, the important files, and the state of the branch and the pull request.
+Your final message is the handoff document, and nothing else.`
+
 const contextHandoffStartedMessageFormat = "My context has %d tokens, so I write a handoff and continue in a fresh session."
 
 const contextHandoffFinishedMessage = "I continue in a fresh session. It starts from my handoff."
@@ -131,6 +144,9 @@ Your final message is posted to the Linear issue. Summarize what you did, and gi
 type AgentRunServiceInterface interface {
 	StartAgentRun(input *StartAgentRunInput) error
 	StopAgentRuns(input *StopAgentRunsInput) error
+	// HandOverIssue stops every run of the issue. The agent of the main session then commits and pushes the work, and writes a handoff.
+	// It returns the handoff, or "" when the issue has no CLI session.
+	HandOverIssue(input *HandOverIssueInput) (string, error)
 	ContinuePendingAgentRuns(ctx context.Context) error
 	WaitForAgentRuns(ctx context.Context) error
 	// ListAgentRunStatuses returns the runs that work or wait now, sorted by issue.
@@ -177,10 +193,11 @@ type queuedAgentRun struct {
 	// continuesInterruptedRun is set when the bridge stopped during this run before.
 	continuesInterruptedRun bool
 	// notBefore is the time at which the usage limit of the agent resets. Zero means at once.
-	// notBefore, cancelAgentRun and stoppedByPerson are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
-	notBefore       time.Time
-	cancelAgentRun  context.CancelFunc
-	stoppedByPerson bool
+	// notBefore, cancelAgentRun and stopReply are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
+	notBefore      time.Time
+	cancelAgentRun context.CancelFunc
+	// stopReply is the reply of a run that the person or an issue move stopped. Empty means the run was not stopped.
+	stopReply string
 }
 
 // NewAgentRunService reads WORKTREES_PATH (empty means the worktrees folder in the data folder), AGENT_RUN_TIMEOUT and the CONTEXT_HANDOFF_<AGENT>_TOKENS settings. Agent runs stop when runContext ends.
@@ -331,7 +348,7 @@ func (agentRunService *AgentRunService) StopAgentRuns(input *StopAgentRunsInput)
 	activeRunIsStopped := activeAgentRun != nil && activeAgentRun.input.AgentSessionUuid == input.AgentSessionUuid && activeAgentRun.cancelAgentRun != nil
 
 	if activeRunIsStopped {
-		activeAgentRun.stoppedByPerson = true
+		activeAgentRun.stopReply = agentRunStoppedMessage
 		activeAgentRun.cancelAgentRun()
 	}
 
@@ -385,6 +402,102 @@ func (agentRunService *AgentRunService) StopAgentRuns(input *StopAgentRunsInput)
 	})
 
 	return nil
+}
+
+func (agentRunService *AgentRunService) HandOverIssue(input *HandOverIssueInput) (string, error) {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return "", services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	agentRunService.agentRunQueueMutex.Lock()
+
+	activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid]
+	if activeAgentRun != nil && activeAgentRun.cancelAgentRun != nil {
+		activeAgentRun.stopReply = issueMovedAwayMessage
+		activeAgentRun.cancelAgentRun()
+	}
+
+	removedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]
+
+	if issueHasActiveRun {
+		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = nil
+	}
+
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	for _, removedAgentRun := range removedAgentRuns {
+		agentRunService.deletePendingAgentRunOrLogFailure(removedAgentRun)
+	}
+
+	handoffCtx, cancelHandoff := context.WithTimeout(agentRunService.runContext, issueMoveHandoffTimeout)
+	defer cancelHandoff()
+
+	if err := agentRunService.waitUntilIssueRunsEnd(handoffCtx, input.IssueUuid); err != nil {
+		return "", err
+	}
+
+	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(handoffCtx, input.IssueUuid)
+	if err != nil {
+		return "", fmt.Errorf("read the issue: %w", err)
+	}
+
+	if issue.MainAgentSessionUuid == nil {
+		return "", nil
+	}
+
+	mainAgentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(handoffCtx, *issue.MainAgentSessionUuid)
+	if err != nil {
+		return "", fmt.Errorf("read the main agent session: %w", err)
+	}
+
+	if mainAgentSession == nil || mainAgentSession.CliSessionId == nil {
+		return "", nil
+	}
+
+	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &StartAgentRunInput{
+		AgentSessionUuid:       mainAgentSession.Uuid,
+		AgentKind:              mainAgentSession.AgentKind,
+		LinearAgentSessionUuid: mainAgentSession.LinearAgentSessionUuid,
+		IssueUuid:              issue.Uuid,
+		Prompt:                 issueMoveHandoffPrompt,
+		ResumeCliSession:       true,
+	}, false)
+	if err != nil {
+		return "", fmt.Errorf("write the handoff of the moving issue: %w", err)
+	}
+
+	agentRunService.appLogger.Info().
+		Str("issue_identifier", issue.Identifier).
+		Int("removed_waiting_runs", len(removedAgentRuns)).
+		Msg("issue handed over to another computer")
+
+	return handoffResult.FinalMessage, nil
+}
+
+// waitUntilIssueRunsEnd returns when the issue has no active run, or an error when ctx ends first.
+func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Context, issueUuid string) error {
+	stopCheckTicker := time.NewTicker(issueRunsStopCheckInterval)
+	defer stopCheckTicker.Stop()
+
+	for {
+		agentRunService.agentRunQueueMutex.Lock()
+		_, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[issueUuid]
+		agentRunService.agentRunQueueMutex.Unlock()
+
+		if !issueHasActiveRun {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the runs of the moving issue did not stop: %w", ctx.Err())
+		case <-stopCheckTicker.C:
+		}
+	}
 }
 
 // ContinuePendingAgentRuns starts the stored runs again, in the order in which they came. Call it once, before the server starts.
@@ -537,11 +650,13 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 		usageLimitResetTimer.Stop()
 
 		if stoppableAgentRunCtx.Err() != nil {
-			if agentRunService.endActiveAgentRun(agentRun) {
+			stopReply := agentRunService.endActiveAgentRun(agentRun)
+
+			if stopReply != "" {
 				agentRunService.deletePendingAgentRunOrLogFailure(agentRun)
 				agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
 					Type: infra.ResponseLinearAgentActivityTypeEnum,
-					Body: agentRunStoppedMessage,
+					Body: stopReply,
 				})
 			}
 
@@ -586,9 +701,9 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	defer cancelAgentRunTimeout()
 
 	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input, true)
-	runIsStoppedByPerson := agentRunService.endActiveAgentRun(agentRun)
+	stopReply := agentRunService.endActiveAgentRun(agentRun)
 
-	if err != nil && agentRunService.runContext.Err() != nil && !runIsStoppedByPerson {
+	if err != nil && agentRunService.runContext.Err() != nil && stopReply == "" {
 		agentRunService.appLogger.Info().
 			Str("agent_session_uuid", input.AgentSessionUuid).
 			Msg("agent run stopped by the shutdown of the bridge")
@@ -602,17 +717,17 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	}
 
 	var usageLimitError *infra.AgentUsageLimitError
-	if err != nil && !runIsStoppedByPerson && errors.As(err, &usageLimitError) {
+	if err != nil && stopReply == "" && errors.As(err, &usageLimitError) {
 		agentRunService.waitForUsageLimitReset(agentRun, usageLimitError)
 		return true
 	}
 
 	agentRunService.deletePendingAgentRunOrLogFailure(agentRun)
 
-	if err != nil && runIsStoppedByPerson {
+	if err != nil && stopReply != "" {
 		agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
 			Type: infra.ResponseLinearAgentActivityTypeEnum,
-			Body: agentRunStoppedMessage,
+			Body: stopReply,
 		})
 
 		return false
@@ -793,14 +908,14 @@ func (agentRunService *AgentRunService) storeLatestAgentUsage(agentKind agentSes
 	agentRunService.latestAgentUsagesByAgentKind[agentKind] = agentUsage
 }
 
-// endActiveAgentRun removes the run from the active runs. It returns true when the person stopped the run.
-func (agentRunService *AgentRunService) endActiveAgentRun(agentRun *queuedAgentRun) bool {
+// endActiveAgentRun removes the run from the active runs. It returns the stop reply of the run, or "" when nothing stopped it.
+func (agentRunService *AgentRunService) endActiveAgentRun(agentRun *queuedAgentRun) string {
 	agentRunService.agentRunQueueMutex.Lock()
 	defer agentRunService.agentRunQueueMutex.Unlock()
 
 	delete(agentRunService.activeAgentRunsByIssueUuid, agentRun.input.IssueUuid)
 
-	return agentRun.stoppedByPerson
+	return agentRun.stopReply
 }
 
 func (agentRunService *AgentRunService) deletePendingAgentRunOrLogFailure(agentRun *queuedAgentRun) {
@@ -1038,8 +1153,19 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 			project.LocalRepositoryPath,
 			"rev-parse", "--verify", "--quiet", "refs/heads/"+branchName,
 		)
+		_, pushedBranchLookupErr := agentRunService.gitClient.RunGitCommand(
+			agentRunCtx,
+			project.LocalRepositoryPath,
+			"rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branchName,
+		)
 
-		worktreeAddArgs := []string{"worktree", "add", "--no-track", "-b", branchName, worktreePath, "origin/HEAD"}
+		// The new branch starts from the pushed branch of the issue, when another computer pushed one, and else from the default branch.
+		worktreeStartPoint := "origin/HEAD"
+		if pushedBranchLookupErr == nil {
+			worktreeStartPoint = "origin/" + branchName
+		}
+
+		worktreeAddArgs := []string{"worktree", "add", "--no-track", "-b", branchName, worktreePath, worktreeStartPoint}
 		if branchLookupErr == nil {
 			worktreeAddArgs = []string{"worktree", "add", worktreePath, branchName}
 		}

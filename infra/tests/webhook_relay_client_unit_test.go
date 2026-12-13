@@ -43,6 +43,7 @@ type fakeWebhookRelay struct {
 	webhooksToSend       []map[string]any
 	ackedWebhookIds      chan int64
 	computerProjectLists chan []infra.ComputerProject
+	handoverMessages     chan issueHandoverTestMessage
 	connectionCount      chan int
 	closeAfterSending    bool
 	// refusalStatus is zero when the relay accepts the computer.
@@ -60,6 +61,7 @@ func newFakeWebhookRelay(t *testing.T, webhooksToSend []map[string]any, closeAft
 		webhooksToSend:       webhooksToSend,
 		ackedWebhookIds:      make(chan int64, 10),
 		computerProjectLists: make(chan []infra.ComputerProject, 10),
+		handoverMessages:     make(chan issueHandoverTestMessage, 10),
 		connectionCount:      make(chan int, 10),
 		closeAfterSending:    closeAfterSending,
 	}
@@ -132,12 +134,14 @@ func (webhookRelay *fakeWebhookRelay) acceptBridge(responseWriter http.ResponseW
 	}
 }
 
-// collectBridgeMessage passes an ack or a project list to its channel, and returns true for an ack.
+// collectBridgeMessage passes an ack, a project list or a handover to its channel, and returns true for an ack.
 func (webhookRelay *fakeWebhookRelay) collectBridgeMessage(bridgeMessage []byte) bool {
 	var parsedBridgeMessage struct {
-		Type     string                  `json:"type"`
-		Id       int64                   `json:"id"`
-		Projects []infra.ComputerProject `json:"projects"`
+		Type            string                  `json:"type"`
+		Id              int64                   `json:"id"`
+		Projects        []infra.ComputerProject `json:"projects"`
+		IssueUuid       string                  `json:"issueUuid"`
+		HandoffDocument string                  `json:"handoffDocument"`
 	}
 	if json.Unmarshal(bridgeMessage, &parsedBridgeMessage) != nil {
 		return false
@@ -149,9 +153,19 @@ func (webhookRelay *fakeWebhookRelay) collectBridgeMessage(bridgeMessage []byte)
 		return true
 	case "projects":
 		webhookRelay.computerProjectLists <- parsedBridgeMessage.Projects
+	case "handover":
+		webhookRelay.handoverMessages <- issueHandoverTestMessage{
+			issueUuid:       parsedBridgeMessage.IssueUuid,
+			handoffDocument: parsedBridgeMessage.HandoffDocument,
+		}
 	}
 
 	return false
+}
+
+type issueHandoverTestMessage struct {
+	issueUuid       string
+	handoffDocument string
 }
 
 type receivedWebhookRequest struct {
@@ -174,7 +188,7 @@ func relayedTestWebhook(webhookId int64, webhookPath string, webhookBody string,
 }
 
 // newTestWebhookRelayClient makes a client for this computer, which has computerProjects.
-func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, computerProjects []infra.ComputerProject) *infra.WebhookRelayClient {
+func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, computerProjects []infra.ComputerProject, webhookRelayOutbox *infra.WebhookRelayOutbox) *infra.WebhookRelayClient {
 	t.Helper()
 
 	t.Setenv("LOG_LEVEL", "error")
@@ -188,6 +202,7 @@ func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, com
 		testComputerId,
 		testComputerName,
 		listComputerProjects,
+		webhookRelayOutbox,
 		logger.NewLogger(),
 	)
 }
@@ -212,7 +227,7 @@ func runTestWebhookRelay(t *testing.T, webhookRelay *fakeWebhookRelay, responseS
 		responseWriter.WriteHeader(responseStatus)
 	})
 
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, []infra.ComputerProject{secondTestProject, firstTestProject})
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, []infra.ComputerProject{secondTestProject, firstTestProject}, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
 	relayStopped := make(chan struct{})
@@ -302,7 +317,7 @@ func TestWebhookRelayClient_Success_WhenRelayClosesConnection(t *testing.T) {
 
 func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
 	relayStopped := make(chan struct{})
@@ -332,7 +347,7 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 func TestWebhookRelayClient_Failure_WhenRelayRefusesComputer(t *testing.T) {
 	webhookRelay := newFakeWebhookRelay(t, nil, false)
 	webhookRelay.refusalStatus = http.StatusForbidden
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
 	relayStopped := make(chan struct{})
 
@@ -357,7 +372,7 @@ func TestWebhookRelayClient_Failure_WhenRelayRefusesComputer(t *testing.T) {
 
 func TestWebhookRelayClient_Success_WhenEmptyProjectListIsSent(t *testing.T) {
 	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
 	relayStopped := make(chan struct{})
@@ -374,4 +389,31 @@ func TestWebhookRelayClient_Success_WhenEmptyProjectListIsSent(t *testing.T) {
 	})
 
 	assert.Equal(t, []infra.ComputerProject{}, <-webhookRelay.computerProjectLists)
+}
+
+func TestWebhookRelayClient_Success_WhenOutboxMessageIsSentAfterConnect(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelayOutbox := infra.NewWebhookRelayOutbox()
+	require.NoError(t, webhookRelayOutbox.SendIssueHandover("linear-issue-1", "The tests pass."))
+
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, webhookRelayOutbox)
+
+	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := make(chan struct{})
+
+	go func() {
+		defer close(relayStopped)
+
+		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
+	}()
+
+	t.Cleanup(func() {
+		stopWebhookRelay()
+		<-relayStopped
+	})
+
+	assert.Equal(t, issueHandoverTestMessage{
+		issueUuid:       "linear-issue-1",
+		handoffDocument: "The tests pass.",
+	}, <-webhookRelay.handoverMessages)
 }

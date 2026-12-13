@@ -231,6 +231,7 @@ func main() {
 			computerIdentity.ComputerId,
 			computerIdentity.ComputerName,
 			listComputerProjects,
+			centralInfra.WebhookRelayOutbox,
 			appLogger,
 		)
 	}

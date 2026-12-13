@@ -18,4 +18,8 @@ type RouteAgentSessionPromptInput struct {
 	LinearAgentSessionUuid string                          `validate:"required"`
 	PromptBody             string
 	Signal                 string
+	// The issue fields are empty when the agent session has no issue.
+	LinearIssueUuid string
+	IssueIdentifier string
+	IssueTitle      string
 }

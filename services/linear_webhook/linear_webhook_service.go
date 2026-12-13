@@ -16,6 +16,7 @@ import (
 	agentSessionRepo "github.com/davidh16/fidi/repos/agent_session"
 	issueRepo "github.com/davidh16/fidi/repos/issue"
 	projectRepo "github.com/davidh16/fidi/repos/project"
+	receivedIssueHandoffRepo "github.com/davidh16/fidi/repos/received_issue_handoff"
 	webhookDeliveryRepo "github.com/davidh16/fidi/repos/webhook_delivery"
 	"github.com/davidh16/fidi/services"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
@@ -37,6 +38,9 @@ const (
 // The verbs take the agent kind that wrote the handoff, and the handoff document.
 const delegatedHandoffPromptFormat = "\n\nThe %s agent worked on this issue before you, and it stopped near its usage limit. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
 
+// The verb takes the handoff document that the agent on the old computer wrote.
+const movedIssueHandoffPromptFormat = "\n\nThis issue moved to this computer from another computer. The agent there stopped and pushed its work to the branch of the issue. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
+
 const linearFollowUpPromptFormat = "The person wrote this new message in the Linear agent session:\n\n%s"
 
 // Linear sets this signal on a prompt when the person asks the agent to stop.
@@ -48,19 +52,21 @@ type LinearWebhookServiceInterface interface {
 }
 
 type LinearWebhookService struct {
-	inputValidator           *validator.Validator
-	appLogger                *logger.Logger
-	unitOfWork               repos.UnitOfWorkInterface
-	webhookDeliveryReadRepo  webhookDeliveryRepo.WebhookDeliveryReadRepoInterface
-	webhookDeliveryWriteRepo webhookDeliveryRepo.WebhookDeliveryWriteRepoInterface
-	projectReadRepo          projectRepo.ProjectReadRepoInterface
-	issueReadRepo            issueRepo.IssueReadRepoInterface
-	issueWriteRepo           issueRepo.IssueWriteRepoInterface
-	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
-	agentSessionWriteRepo    agentSessionRepo.AgentSessionWriteRepoInterface
-	linearReadClient         infra.LinearClientInterface
-	linearClientRegistry     *infra.LinearClientRegistry
-	agentRunService          agentRunServicePackage.AgentRunServiceInterface
+	inputValidator                *validator.Validator
+	appLogger                     *logger.Logger
+	unitOfWork                    repos.UnitOfWorkInterface
+	webhookDeliveryReadRepo       webhookDeliveryRepo.WebhookDeliveryReadRepoInterface
+	webhookDeliveryWriteRepo      webhookDeliveryRepo.WebhookDeliveryWriteRepoInterface
+	projectReadRepo               projectRepo.ProjectReadRepoInterface
+	issueReadRepo                 issueRepo.IssueReadRepoInterface
+	issueWriteRepo                issueRepo.IssueWriteRepoInterface
+	agentSessionReadRepo          agentSessionRepo.AgentSessionReadRepoInterface
+	agentSessionWriteRepo         agentSessionRepo.AgentSessionWriteRepoInterface
+	receivedIssueHandoffReadRepo  receivedIssueHandoffRepo.ReceivedIssueHandoffReadRepoInterface
+	receivedIssueHandoffWriteRepo receivedIssueHandoffRepo.ReceivedIssueHandoffWriteRepoInterface
+	linearReadClient              infra.LinearClientInterface
+	linearClientRegistry          *infra.LinearClientRegistry
+	agentRunService               agentRunServicePackage.AgentRunServiceInterface
 }
 
 func NewLinearWebhookService(
@@ -74,24 +80,28 @@ func NewLinearWebhookService(
 	issueWriteRepo issueRepo.IssueWriteRepoInterface,
 	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
 	agentSessionWriteRepo agentSessionRepo.AgentSessionWriteRepoInterface,
+	receivedIssueHandoffReadRepo receivedIssueHandoffRepo.ReceivedIssueHandoffReadRepoInterface,
+	receivedIssueHandoffWriteRepo receivedIssueHandoffRepo.ReceivedIssueHandoffWriteRepoInterface,
 	linearReadClient infra.LinearClientInterface,
 	linearClientRegistry *infra.LinearClientRegistry,
 	agentRunService agentRunServicePackage.AgentRunServiceInterface,
 ) *LinearWebhookService {
 	return &LinearWebhookService{
-		inputValidator:           inputValidator,
-		appLogger:                appLogger,
-		unitOfWork:               unitOfWork,
-		webhookDeliveryReadRepo:  webhookDeliveryReadRepo,
-		webhookDeliveryWriteRepo: webhookDeliveryWriteRepo,
-		projectReadRepo:          projectReadRepo,
-		issueReadRepo:            issueReadRepo,
-		issueWriteRepo:           issueWriteRepo,
-		agentSessionReadRepo:     agentSessionReadRepo,
-		agentSessionWriteRepo:    agentSessionWriteRepo,
-		linearReadClient:         linearReadClient,
-		linearClientRegistry:     linearClientRegistry,
-		agentRunService:          agentRunService,
+		inputValidator:                inputValidator,
+		appLogger:                     appLogger,
+		unitOfWork:                    unitOfWork,
+		webhookDeliveryReadRepo:       webhookDeliveryReadRepo,
+		webhookDeliveryWriteRepo:      webhookDeliveryWriteRepo,
+		projectReadRepo:               projectReadRepo,
+		issueReadRepo:                 issueReadRepo,
+		issueWriteRepo:                issueWriteRepo,
+		agentSessionReadRepo:          agentSessionReadRepo,
+		agentSessionWriteRepo:         agentSessionWriteRepo,
+		receivedIssueHandoffReadRepo:  receivedIssueHandoffReadRepo,
+		receivedIssueHandoffWriteRepo: receivedIssueHandoffWriteRepo,
+		linearReadClient:              linearReadClient,
+		linearClientRegistry:          linearClientRegistry,
+		agentRunService:               agentRunService,
 	}
 }
 
@@ -277,6 +287,15 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		agentRunPrompt += fmt.Sprintf(delegatedHandoffPromptFormat, *existingIssue.HandoffAgentKind, *existingIssue.HandoffDocument)
 	}
 
+	receivedIssueHandoff, err := linearWebhookService.receivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, input.LinearIssueUuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+	}
+
+	if receivedIssueHandoff != nil {
+		agentRunPrompt += fmt.Sprintf(movedIssueHandoffPromptFormat, receivedIssueHandoff.HandoffDocument)
+	}
+
 	err = linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       newAgentSession.Uuid,
 		AgentKind:              input.AgentKind,
@@ -301,10 +320,22 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			Msg("agent session takes over the handoff of the other agent")
 	}
 
+	// The handoff of the old computer is used once, so a later session does not get an old handoff.
+	if receivedIssueHandoff != nil {
+		if err := linearWebhookService.receivedIssueHandoffWriteRepo.DeleteReceivedIssueHandoff(ctx, input.LinearIssueUuid); err != nil {
+			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+		}
+
+		linearWebhookService.appLogger.Info().
+			Str("issue_identifier", input.IssueIdentifier).
+			Msg("agent session takes over the handoff of the old computer")
+	}
+
 	return nil
 }
 
 // RouteAgentSessionPrompt continues the CLI session of the agent session in which the person wrote.
+// A message with text in an agent session that this computer does not know registers that session.
 func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx context.Context, input *RouteAgentSessionPromptInput) error {
 	if err := linearWebhookService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -314,7 +345,34 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		)
 	}
 
-	err := linearWebhookService.webhookDeliveryWriteRepo.CreateWebhookDelivery(ctx, &webhookDeliveryModel.WebhookDelivery{
+	agentSession, err := linearWebhookService.agentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, input.LinearAgentSessionUuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+	}
+
+	sessionMovedHere := agentSession == nil &&
+		input.LinearIssueUuid != "" &&
+		input.Signal != linearStopSignal &&
+		strings.TrimSpace(input.PromptBody) != ""
+
+	if sessionMovedHere {
+		linearWebhookService.appLogger.Info().
+			Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
+			Str("issue_identifier", input.IssueIdentifier).
+			Msg("linear prompt is for an agent session of another computer, so the bridge registers the session")
+
+		return linearWebhookService.RegisterAgentSession(ctx, &RegisterAgentSessionInput{
+			AgentKind:              input.AgentKind,
+			DeliveryUuid:           input.DeliveryUuid,
+			LinearAgentSessionUuid: input.LinearAgentSessionUuid,
+			LinearIssueUuid:        input.LinearIssueUuid,
+			IssueIdentifier:        input.IssueIdentifier,
+			IssueTitle:             input.IssueTitle,
+			PromptContext:          fmt.Sprintf(linearFollowUpPromptFormat, input.PromptBody),
+		})
+	}
+
+	err = linearWebhookService.webhookDeliveryWriteRepo.CreateWebhookDelivery(ctx, &webhookDeliveryModel.WebhookDelivery{
 		Provider:     webhookDeliveryModel.LinearWebhookProviderEnum,
 		DeliveryUuid: input.DeliveryUuid,
 		ReceivedAt:   time.Now(),
@@ -324,11 +382,6 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		return nil
 	}
 
-	if err != nil {
-		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
-	}
-
-	agentSession, err := linearWebhookService.agentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, input.LinearAgentSessionUuid)
 	if err != nil {
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 	}

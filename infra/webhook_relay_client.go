@@ -100,13 +100,14 @@ type WebhookRelayClient struct {
 	computerId           string
 	computerName         string
 	listComputerProjects ListComputerProjects
+	webhookRelayOutbox   *WebhookRelayOutbox
 	appLogger            *logger.Logger
 	relayConnected       atomic.Bool
 	relayRefusal         atomic.Pointer[WebhookRelayRefusalError]
 }
 
 // NewWebhookRelayClient takes the https address of the relay Worker, and the ID and the name of this computer.
-func NewWebhookRelayClient(relayURL string, relaySecret string, computerId string, computerName string, listComputerProjects ListComputerProjects, appLogger *logger.Logger) *WebhookRelayClient {
+func NewWebhookRelayClient(relayURL string, relaySecret string, computerId string, computerName string, listComputerProjects ListComputerProjects, webhookRelayOutbox *WebhookRelayOutbox, appLogger *logger.Logger) *WebhookRelayClient {
 	relayConnectURL := strings.TrimSuffix(relayURL, "/") + webhookRelayConnectPath
 	relayConnectURL = strings.Replace(relayConnectURL, "https://", "wss://", 1)
 	relayConnectURL = strings.Replace(relayConnectURL, "http://", "ws://", 1)
@@ -117,6 +118,7 @@ func NewWebhookRelayClient(relayURL string, relaySecret string, computerId strin
 		computerId:           computerId,
 		computerName:         computerName,
 		listComputerProjects: listComputerProjects,
+		webhookRelayOutbox:   webhookRelayOutbox,
 		appLogger:            appLogger,
 	}
 }
@@ -226,6 +228,7 @@ func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context
 
 	go webhookRelayClient.pingRelay(connectionCtx, relayConnection, &lastPongAtUnixNano)
 	go webhookRelayClient.sendComputerProjectList(connectionCtx, relayConnection)
+	go webhookRelayClient.sendOutboxMessages(connectionCtx, relayConnection)
 
 	for {
 		messageType, relayMessage, err := relayConnection.Read(connectionCtx)
@@ -290,6 +293,27 @@ func (webhookRelayClient *WebhookRelayClient) pingRelay(connectionCtx context.Co
 		}
 
 		if err := relayConnection.Write(connectionCtx, websocket.MessageText, []byte(webhookRelayPingMessage)); err != nil {
+			return
+		}
+	}
+}
+
+// sendOutboxMessages sends the waiting messages of the outbox while the connection is open. A message that fails goes back to the outbox.
+func (webhookRelayClient *WebhookRelayClient) sendOutboxMessages(connectionCtx context.Context, relayConnection *websocket.Conn) {
+	for {
+		var outboxMessage []byte
+
+		select {
+		case <-connectionCtx.Done():
+			return
+		case outboxMessage = <-webhookRelayClient.webhookRelayOutbox.waitingMessages:
+		}
+
+		if err := relayConnection.Write(connectionCtx, websocket.MessageText, outboxMessage); err != nil {
+			if !webhookRelayClient.webhookRelayOutbox.addWaitingMessage(outboxMessage) {
+				webhookRelayClient.appLogger.Error().Err(err).Msg("message for the webhook relay dropped, the outbox is full")
+			}
+
 			return
 		}
 	}

@@ -115,7 +115,7 @@ Fidi needs a graphical desktop. On a server with no desktop, the menu and the di
 Do the setup from the menu bar, in this order. Each step opens a dialog that tells you what to do.
 
 1. **Setup > Set up webhook relay…** Fidi opens Cloudflare with the necessary permissions filled in. Create the token and paste it. Fidi then deploys the relay Worker by itself.
-2. **Setup > Set up Linear app for claude…** (and for codex). Fidi opens Linear, and puts the webhook URL on the clipboard. Create the app, and paste the client ID and the two secrets.
+2. **Setup > Set up Linear app for claude…** (and for codex). Fidi opens Linear, and puts the webhook URL on the clipboard. In the webhook settings, select “Agent session events” and “Issues”. Create the app, and paste the client ID and the two secrets.
 3. **Setup > Set up GitHub app for claude…** (and for codex). Fidi opens GitHub with the settings of the app filled in. Create the app, then install it on your repositories.
 4. **Setup > Allowed GitHub logins…** Enter the GitHub usernames whose pull request comments reach the agents, for example `your-login, teammate`.
 5. **Projects > Add project…** Link a Linear project to a clone of its repository on this computer. The GitHub apps of the agents must be installed on the repository. If they are not, Fidi shows their install pages.
@@ -131,6 +131,7 @@ To start Fidi at each login, choose **Open at Login** in the menu.
 - **Answer a question:** reply in the agent session in Linear.
 - **Review:** comment on the pull request.
 - **Stop:** stop the agent session in Linear.
+- **Move to another computer:** set the Computer label of the issue to that computer. The agent on the old computer pushes its work and writes a handoff. The agent on the new computer continues from it.
 
 The menu shows:
 

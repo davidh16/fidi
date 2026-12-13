@@ -874,3 +874,53 @@
 - Effect: When the label request fails after the owner is stored, the relay only logs the failure. The next session of the issue then uses the rules again.
 - Effect: The relay keeps a row for each owned session. A row of a session that waits for its owner is deleted after 7 days.
 
+
+## ADR-065: A new Computer label moves the issue to another computer, with a handoff
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`.
+- Decision: The relay reads Issue webhooks from both Linear apps. It sends them to no computer. Each one puts the issue in the table `issue_label_checks`.
+- Decision: The alarm reads the labels of each checked issue from Linear. When the Computer label names another computer than the owner, the move starts.
+- Decision: An issue with no owner or with no Computer label does not change.
+- Decision: At the start of a move, the relay stores a request for the old computer on the path `/api/v1/relay/issue-handover-request`. The sessions of the issue get the state `moving`. Their webhooks wait, also a stop.
+- Decision: The old computer stops the work, and answers with a `handover` message that holds a handoff document. Only an answer from the old computer counts.
+- Decision: The move ends at the answer, after 10 minutes, or at once when the old computer is offline. The relay then stores the new owner.
+- Decision: At the end, the new computer gets the handoff on the path `/api/v1/relay/issue-handover`. Then it gets the webhooks of the issue that the old computer did not confirm, and then the waiting webhooks. Each of these webhooks gets a new ID after the ID of the handoff.
+- Decision: When the label changes again during a move, only the new computer of the move changes.
+- Decision: The relay posts a thought at the start and at the end of a move, in the newest session of the issue.
+- Why: The person moves an issue with the label, because the label is visible in Linear.
+- Why: Linear sends an Issue webhook for each change of an issue. Some of these webhooks arrive before the relay adds its own label. So an issue without a label keeps its owner.
+- Why: The relay reads the labels from Linear, because the documentation of Linear does not list the fields of an Issue webhook.
+- Why: The new computer must continue from the work of the old computer. The handoff and the pushed branch hold that work.
+- Why: A computer that is offline cannot answer. It gets the request when it connects, so it does not continue a run of an issue that moved away.
+- Why: The bridge handles the webhooks in the order of their IDs, also after a new connection. The new IDs put the handoff first.
+- Effect: Linear must send Issue webhooks. The person turns on the category "Issues" in the webhook settings of one Linear app.
+- Effect: The bridge handles the two relay paths. ADR-066 tells how.
+
+## ADR-066: The bridge stops a moving issue, sends a handoff, and continues a moved issue
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `services/issue_move/`, `services/agent_run/`, `services/linear_webhook/`, `controllers/relay_message/`, `middlewares/relay_message_origin_middleware.go`, `infra/webhook_relay_outbox.go`.
+- Decision: The paths `/api/v1/relay/issue-handover-request` and `/api/v1/relay/issue-handover` accept only the requests that the relay client hands to the router. Other requests get "not found".
+- Decision: At a handover request, the bridge answers at once. The hand-over continues in the background.
+- Decision: The hand-over stops the active run of the issue, and removes its waiting runs. The stopped session gets the reply "I stopped the work, because this issue moves to another computer."
+- Decision: Then the agent of the main session continues its CLI session. It commits all changes as work in progress, pushes the branch, and writes a handoff document. It has 8 minutes for this.
+- Decision: The bridge sends the handoff to the relay in a `handover` message. An issue that this computer does not know gets an empty handoff at once. A failed hand-over also sends an empty handoff.
+- Decision: The messages for the relay wait in an outbox of at most 64 messages. The relay client sends them while it has a connection. A failed send puts the message back.
+- Decision: On the new computer, a handoff goes into the table `received_issue_handoffs`, one row for each Linear issue. The next session of the issue gets it in its prompt once, and then the row is deleted.
+- Decision: When the issue has a local branch, the new computer fetches origin and moves that branch to the pushed branch. It does only a fast-forward. A failure is logged, and the move continues.
+- Decision: A new worktree starts from `origin/<branch>` when that branch exists, and else from the default branch.
+- Decision: A message in an agent session that this computer does not know registers that session, when it has an issue and a text. A stop in such a session does nothing.
+- Why: Only the relay can tell that an issue moves. A request from the internet must not stop work or add a handoff.
+- Why: The relay client handles one message at a time, and it must keep reading pings. A hand-over can take minutes.
+- Why: The agent pushes with the credentials of its GitHub app. The bridge itself has no credentials for the repository, so the agent must push.
+- Why: The relay waits 10 minutes for the handoff. 8 minutes leave time to send it.
+- Why: The relay ends a move without a handoff only after 10 minutes. An empty handoff ends the move at once when there is no work to hand over.
+- Why: The outbox keeps a handoff while the connection is down. The limit stops a slow relay from filling the memory.
+- Why: The handoff can arrive before the next session of the issue starts. The table keeps it also across a restart.
+- Why: A fast-forward never removes work. When the branches have split, a person must decide.
+- Why: The sessions of a moved issue were made on the old computer. The person writes in them, and the new computer must answer.
+- Effect: The relay finishes a move as soon as the old computer sends the handoff.
+- Effect: The person sees the stop reply in Linear on the old computer, and the thoughts of the relay about the move.

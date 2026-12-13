@@ -5,11 +5,13 @@ package tests
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
+	receivedIssueHandoffModel "github.com/davidh16/fidi/models/received_issue_handoff"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -50,6 +52,8 @@ func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.Lin
 		testDependencies.CentralRepo.IssueWriteRepo,
 		testDependencies.CentralRepo.AgentSessionReadRepo,
 		testDependencies.CentralRepo.AgentSessionWriteRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo,
 		fakeLinearClient,
 		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
 			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
@@ -284,4 +288,59 @@ func TestRouteAgentSessionPrompt_Success_WhenSessionIsUnknown(t *testing.T) {
 	}))
 
 	assert.Empty(t, fakeAgentRunService.StartedRuns())
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenSessionMovedFromOtherComputer(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo.SaveReceivedIssueHandoff(ctx, &receivedIssueHandoffModel.ReceivedIssueHandoff{
+		LinearIssueUuid: "linear-issue-1",
+		HandoffDocument: "The parser is done. The tests are open.",
+		ReceivedAt:      time.Now(),
+	}))
+
+	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		DeliveryUuid:           "delivery-1",
+		LinearAgentSessionUuid: "linear-session-of-other-computer",
+		PromptBody:             "Also add a test.",
+		LinearIssueUuid:        "linear-issue-1",
+		IssueIdentifier:        "ENG-1",
+		IssueTitle:             "Add the bridge",
+	}))
+
+	agentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-of-other-computer")
+	require.NoError(t, err)
+	require.NotNil(t, agentSession)
+
+	receivedIssueHandoff, err := testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, "linear-issue-1")
+	require.NoError(t, err)
+	assert.Nil(t, receivedIssueHandoff)
+
+	require.Len(t, fakeAgentRunService.StartedRuns(), 1)
+	assert.Equal(t, agentSession.Uuid, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid)
+	assert.Contains(t, fakeAgentRunService.StartedRuns()[0].Prompt, "Also add a test.")
+	assert.Contains(t, fakeAgentRunService.StartedRuns()[0].Prompt, "<handoff>\nThe parser is done. The tests are open.\n</handoff>")
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenStopIsForSessionOfOtherComputer(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		DeliveryUuid:           "delivery-1",
+		LinearAgentSessionUuid: "linear-session-of-other-computer",
+		PromptBody:             "Stop.",
+		Signal:                 "stop",
+		LinearIssueUuid:        "linear-issue-1",
+		IssueIdentifier:        "ENG-1",
+	}))
+
+	agentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-of-other-computer")
+	require.NoError(t, err)
+	assert.Nil(t, agentSession)
+	assert.Empty(t, fakeAgentRunService.StartedRuns())
+	assert.Empty(t, fakeAgentRunService.StoppedRuns())
 }

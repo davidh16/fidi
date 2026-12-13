@@ -42,6 +42,11 @@ const computerLabelGroupDescription = "The computer that runs the agent of this 
 
 const ownerQuestionText = "Which computer should work on this issue?";
 
+// The relay stores these messages for a computer like webhooks. The bridge handles them on these paths.
+const issueHandoverRequestPath = "/api/v1/relay/issue-handover-request";
+const issueHandoverPath = "/api/v1/relay/issue-handover";
+const issueHandoverWaitMs = 10 * 60 * 1000;
+
 const pingMessage = "ping";
 const pongMessage = "pong";
 
@@ -118,7 +123,8 @@ export class WebhookRelay {
       this.ctx.storage.sql.exec("ALTER TABLE relayed_webhooks ADD COLUMN waiting_session_uuid TEXT");
     }
 
-    // state is "deciding" while the relay reads the issue, "asked" while it waits for the answer, and "owned" after.
+    // state is "deciding" while the relay reads the issue, "asked" while it waits for the answer, "owned" after,
+    // and "moving" while the issue moves to another computer.
     // answer_text holds the answer to the question until the alarm reads it.
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS agent_sessions (
       session_uuid TEXT PRIMARY KEY,
@@ -140,6 +146,19 @@ export class WebhookRelay {
       webhook_id INTEGER NOT NULL,
       computer_id TEXT NOT NULL,
       PRIMARY KEY (webhook_id, computer_id)
+    )`);
+
+    // issue_label_checks holds the issues whose Computer label the alarm compares with the owner.
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS issue_label_checks (
+      issue_uuid TEXT PRIMARY KEY
+    )`);
+
+    // issue_moves holds the issues that move to another computer. The move ends at the handoff, or at ends_at_ms.
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS issue_moves (
+      issue_uuid TEXT PRIMARY KEY,
+      from_computer_id TEXT NOT NULL,
+      to_computer_id TEXT NOT NULL,
+      ends_at_ms INTEGER NOT NULL
     )`);
 
     // The Durable Object answers the pings of the bridge without waking up.
@@ -188,35 +207,41 @@ export class WebhookRelay {
       return new Response(null, { status: 200 });
     }
 
-    const storedWebhook = this.ctx.storage.sql.exec(
-      "INSERT INTO relayed_webhooks (path, headers_json, body, received_at_ms, waiting_session_uuid) VALUES (?, ?, ?, ?, ?) RETURNING id",
-      webhookPath,
-      webhookHeadersJson,
-      webhookBody,
-      receivedAtMs,
-      waitingSessionUuid,
-    ).one();
-
-    for (const recipientComputerId of recipientComputerIds) {
-      this.ctx.storage.sql.exec(
-        "INSERT INTO webhook_recipients (webhook_id, computer_id) VALUES (?, ?)",
-        storedWebhook.id,
-        recipientComputerId,
-      );
-    }
+    this.insertRelayedWebhook(
+      {
+        path: webhookPath,
+        headers_json: webhookHeadersJson,
+        body: webhookBody,
+        received_at_ms: receivedAtMs,
+        waiting_session_uuid: waitingSessionUuid,
+      },
+      recipientComputerIds,
+    );
 
     // The alarm decides the owner computer.
     if (waitingSessionUuid) {
       this.ctx.storage.setAlarm(Date.now());
     }
 
-    const webhookMessage = relayedWebhookMessage({
-      id: storedWebhook.id,
-      path: webhookPath,
-      headers_json: webhookHeadersJson,
-      body: webhookBody,
-      received_at_ms: receivedAtMs,
-    });
+    return new Response(null, { status: 200 });
+  }
+
+  // insertRelayedWebhook stores a webhook for the recipient computers, and sends it to the connected ones. It returns the ID of the webhook.
+  insertRelayedWebhook(relayedWebhook, recipientComputerIds) {
+    const storedWebhook = this.ctx.storage.sql.exec(
+      "INSERT INTO relayed_webhooks (path, headers_json, body, received_at_ms, waiting_session_uuid) VALUES (?, ?, ?, ?, ?) RETURNING id",
+      relayedWebhook.path,
+      relayedWebhook.headers_json,
+      relayedWebhook.body,
+      relayedWebhook.received_at_ms,
+      relayedWebhook.waiting_session_uuid ?? null,
+    ).one();
+
+    for (const recipientComputerId of recipientComputerIds) {
+      this.ctx.storage.sql.exec("INSERT INTO webhook_recipients (webhook_id, computer_id) VALUES (?, ?)", storedWebhook.id, recipientComputerId);
+    }
+
+    const webhookMessage = relayedWebhookMessage({ ...relayedWebhook, id: storedWebhook.id });
 
     for (const recipientComputerId of recipientComputerIds) {
       for (const bridgeSocket of this.ctx.getWebSockets(recipientComputerId)) {
@@ -224,7 +249,7 @@ export class WebhookRelay {
       }
     }
 
-    return new Response(null, { status: 200 });
+    return storedWebhook.id;
   }
 
   deleteOldWebhooks(oldestKeptAtMs) {
@@ -241,6 +266,14 @@ export class WebhookRelay {
     const everyComputer = { recipientComputerIds: this.allComputerIds(), waitingSessionUuid: null };
     const noComputer = { recipientComputerIds: [], waitingSessionUuid: null };
     const sessionUuid = linearWebhook?.agentSession?.id;
+
+    // The alarm compares the Computer label of a changed issue with its owner. No computer gets the webhook.
+    if (linearWebhook?.type === "Issue" && typeof linearWebhook.data?.id === "string") {
+      this.ctx.storage.sql.exec("INSERT INTO issue_label_checks (issue_uuid) VALUES (?) ON CONFLICT (issue_uuid) DO NOTHING", linearWebhook.data.id);
+      this.ctx.storage.setAlarm(Date.now());
+
+      return noComputer;
+    }
 
     if (linearWebhook?.type !== "AgentSessionEvent" || typeof sessionUuid !== "string") {
       return everyComputer;
@@ -278,6 +311,11 @@ export class WebhookRelay {
     }
 
     const agentActivity = linearWebhook.agentActivity;
+
+    // During a move, each webhook of the session waits, also a stop.
+    if (agentSession.state === "moving") {
+      return { recipientComputerIds: [], waitingSessionUuid: sessionUuid };
+    }
 
     if (agentActivity?.signal === "stop") {
       this.forgetWaitingSession(sessionUuid);
@@ -371,7 +409,8 @@ export class WebhookRelay {
   }
 
   // The bridge sends {"type":"ack","id":N} after it handled webhook N,
-  // and {"type":"projects","projects":[{"linearProjectUuid":"...","githubRepository":"owner/name"}]} with the projects of its computer.
+  // and {"type":"projects","projects":[{"linearProjectUuid":"...","githubRepository":"owner/name"}]} with the projects of its computer,
+  // and {"type":"handover","issueUuid":"...","handoffDocument":"..."} after it stopped the work on an issue that moves away.
   async webSocketMessage(bridgeSocket, bridgeMessage) {
     let parsedBridgeMessage;
     try {
@@ -407,12 +446,47 @@ export class WebhookRelay {
         connectedComputerId(bridgeSocket),
       );
     }
+
+    if (parsedBridgeMessage?.type === "handover" && typeof parsedBridgeMessage.issueUuid === "string") {
+      const issueMove = this.ctx.storage.sql.exec("SELECT from_computer_id FROM issue_moves WHERE issue_uuid = ?", parsedBridgeMessage.issueUuid).toArray()[0];
+
+      // A handover after the end of the move changes nothing.
+      if (issueMove?.from_computer_id === connectedComputerId(bridgeSocket)) {
+        const handoffDocument = typeof parsedBridgeMessage.handoffDocument === "string" ? parsedBridgeMessage.handoffDocument : "";
+        await this.finishIssueMove(parsedBridgeMessage.issueUuid, handoffDocument);
+      }
+    }
   }
 
-  // alarm decides the owners of the waiting agent sessions, and then syncs the labels.
-  // It throws the first failure. A session that failed stays waiting for the next run.
+  // alarm checks the Computer labels of the changed issues, ends the moves that waited too long,
+  // decides the owners of the waiting agent sessions, and then syncs the labels.
+  // It throws the first failure. An issue or a session that failed stays waiting for the next run.
   async alarm() {
     const alarmFailures = [];
+    const checkedIssues = this.ctx.storage.sql.exec("SELECT issue_uuid FROM issue_label_checks").toArray();
+
+    for (const checkedIssue of checkedIssues) {
+      try {
+        await this.checkIssueComputerLabel(checkedIssue.issue_uuid);
+        this.ctx.storage.sql.exec("DELETE FROM issue_label_checks WHERE issue_uuid = ?", checkedIssue.issue_uuid);
+      } catch (err) {
+        alarmFailures.push(err);
+      }
+    }
+
+    const endedIssueMoves = this.ctx.storage.sql.exec("SELECT issue_uuid FROM issue_moves WHERE ends_at_ms <= ?", Date.now()).toArray();
+
+    for (const endedIssueMove of endedIssueMoves) {
+      try {
+        await this.finishIssueMove(endedIssueMove.issue_uuid, "");
+      } catch (err) {
+        alarmFailures.push(err);
+      }
+    }
+
+    // A new session of a moving issue waits for the end of the move.
+    this.ctx.storage.sql.exec("UPDATE agent_sessions SET state = 'moving' WHERE state = 'deciding' AND issue_uuid IN (SELECT issue_uuid FROM issue_moves)");
+
     const waitingSessions = this.ctx.storage.sql.exec(
       `SELECT session_uuid, agent_kind, issue_uuid, state, answer_text FROM agent_sessions
        WHERE state = 'deciding' OR (state = 'asked' AND answer_text IS NOT NULL) ORDER BY created_at_ms`,
@@ -430,6 +504,11 @@ export class WebhookRelay {
       await this.syncComputerLabels();
     } catch (err) {
       alarmFailures.push(err);
+    }
+
+    const nextIssueMoveEnd = this.ctx.storage.sql.exec("SELECT MIN(ends_at_ms) AS ends_at_ms FROM issue_moves").one().ends_at_ms;
+    if (nextIssueMoveEnd !== null) {
+      this.ctx.storage.setAlarm(nextIssueMoveEnd);
     }
 
     for (const alarmFailure of alarmFailures) {
@@ -574,6 +653,147 @@ export class WebhookRelay {
         `mutation($issueUuid: String!, $labelUuid: String!) { issueAddLabel(id: $issueUuid, labelId: $labelUuid) { success } }`,
         { issueUuid: waitingSession.issue_uuid, labelUuid: ownerLabelUuid },
       );
+    }
+  }
+
+  // checkIssueComputerLabel starts a move when the Computer label of the issue names another computer than its owner.
+  // An issue with no owner or no Computer label does not change.
+  async checkIssueComputerLabel(issueUuid) {
+    const issueOwner = this.ctx.storage.sql.exec("SELECT computer_id FROM issue_owners WHERE issue_uuid = ?", issueUuid).toArray()[0];
+    const labelAgentKind = this.labelAgentKind();
+    if (!issueOwner || !labelAgentKind) {
+      return;
+    }
+
+    const linearIssue = await this.requestLinear(
+      labelAgentKind,
+      `query($issueUuid: String!) { issue(id: $issueUuid) { labels { nodes { id } } } }`,
+      { issueUuid },
+    );
+
+    const issueLabelUuids = linearIssue.issue.labels.nodes.map((issueLabel) => issueLabel.id);
+    const computers = this.ctx.storage.sql.exec("SELECT id, name, linear_label_uuid FROM computers").toArray();
+    const labeledComputer = computers.find((computer) => computer.linear_label_uuid && issueLabelUuids.includes(computer.linear_label_uuid));
+    if (!labeledComputer) {
+      return;
+    }
+
+    const issueMove = this.ctx.storage.sql.exec("SELECT to_computer_id FROM issue_moves WHERE issue_uuid = ?", issueUuid).toArray()[0];
+
+    if (issueMove) {
+      this.ctx.storage.sql.exec("UPDATE issue_moves SET to_computer_id = ? WHERE issue_uuid = ?", labeledComputer.id, issueUuid);
+      return;
+    }
+
+    if (labeledComputer.id !== issueOwner.computer_id) {
+      await this.startIssueMove(issueUuid, issueOwner.computer_id, labeledComputer);
+    }
+  }
+
+  // startIssueMove asks the old computer to stop the work on the issue and to hand it over.
+  // The webhooks of the issue wait until the move ends. An offline old computer gets the request when it connects.
+  async startIssueMove(issueUuid, fromComputerId, toComputer) {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO issue_moves (issue_uuid, from_computer_id, to_computer_id, ends_at_ms) VALUES (?, ?, ?, ?)",
+      issueUuid,
+      fromComputerId,
+      toComputer.id,
+      Date.now() + issueHandoverWaitMs,
+    );
+    this.ctx.storage.sql.exec("UPDATE agent_sessions SET state = 'moving' WHERE issue_uuid = ? AND state = 'owned'", issueUuid);
+
+    this.insertRelayedWebhook(relayMessageWebhook(issueHandoverRequestPath, { issueUuid }), [fromComputerId]);
+
+    const fromComputer = this.ctx.storage.sql.exec("SELECT name FROM computers WHERE id = ?", fromComputerId).toArray()[0];
+    await this.postIssueThoughtOrLogFailure(issueUuid, `This issue moves from ${fromComputer?.name ?? "a removed computer"} to ${toComputer.name}.`);
+
+    if (this.ctx.getWebSockets(fromComputerId).length === 0) {
+      await this.finishIssueMove(issueUuid, "");
+    }
+  }
+
+  // finishIssueMove makes the new computer the owner. It gets the handoff first, then the webhooks that the old computer
+  // did not confirm, and then the webhooks that waited for the move.
+  async finishIssueMove(issueUuid, handoffDocument) {
+    const issueMove = this.ctx.storage.sql.exec("SELECT from_computer_id, to_computer_id FROM issue_moves WHERE issue_uuid = ?", issueUuid).toArray()[0];
+    if (!issueMove) {
+      return;
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM issue_moves WHERE issue_uuid = ?", issueUuid);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO issue_owners (issue_uuid, computer_id) VALUES (?, ?)
+       ON CONFLICT (issue_uuid) DO UPDATE SET computer_id = excluded.computer_id`,
+      issueUuid,
+      issueMove.to_computer_id,
+    );
+
+    const issueSessionUuids = this.ctx.storage.sql.exec("SELECT session_uuid FROM agent_sessions WHERE issue_uuid = ?", issueUuid)
+      .toArray()
+      .map((agentSession) => agentSession.session_uuid);
+    const movedWebhooks = [];
+
+    if (issueMove.to_computer_id !== issueMove.from_computer_id) {
+      this.insertRelayedWebhook(relayMessageWebhook(issueHandoverPath, { issueUuid, handoffDocument }), [issueMove.to_computer_id]);
+
+      const unconfirmedWebhooks = this.ctx.storage.sql.exec(
+        `SELECT id, path, headers_json, body, received_at_ms FROM relayed_webhooks
+         WHERE id IN (SELECT webhook_id FROM webhook_recipients WHERE computer_id = ?) ORDER BY id`,
+        issueMove.from_computer_id,
+      ).toArray();
+
+      for (const unconfirmedWebhook of unconfirmedWebhooks) {
+        const linearWebhook = linearWebhookPathPattern.test(unconfirmedWebhook.path) ? parsedJsonOrNull(unconfirmedWebhook.body) : null;
+        if (issueSessionUuids.includes(linearWebhook?.agentSession?.id)) {
+          this.ctx.storage.sql.exec(
+            "DELETE FROM webhook_recipients WHERE webhook_id = ? AND computer_id = ?",
+            unconfirmedWebhook.id,
+            issueMove.from_computer_id,
+          );
+          movedWebhooks.push(unconfirmedWebhook);
+        }
+      }
+    }
+
+    this.ctx.storage.sql.exec("UPDATE agent_sessions SET state = 'owned' WHERE issue_uuid = ? AND state = 'moving'", issueUuid);
+
+    const waitingWebhooks = this.ctx.storage.sql.exec(
+      `SELECT id, path, headers_json, body, received_at_ms FROM relayed_webhooks
+       WHERE waiting_session_uuid IN (SELECT session_uuid FROM agent_sessions WHERE issue_uuid = ? AND state = 'owned') ORDER BY id`,
+      issueUuid,
+    ).toArray();
+    movedWebhooks.push(...waitingWebhooks);
+
+    // Each moved webhook gets a new ID after the ID of the handoff.
+    for (const movedWebhook of movedWebhooks) {
+      this.insertRelayedWebhook({ ...movedWebhook, waiting_session_uuid: null }, [issueMove.to_computer_id]);
+      this.ctx.storage.sql.exec("UPDATE relayed_webhooks SET waiting_session_uuid = NULL WHERE id = ?", movedWebhook.id);
+      this.ctx.storage.sql.exec(
+        "DELETE FROM relayed_webhooks WHERE id = ? AND NOT EXISTS (SELECT 1 FROM webhook_recipients WHERE webhook_id = ?)",
+        movedWebhook.id,
+        movedWebhook.id,
+      );
+    }
+
+    const toComputer = this.ctx.storage.sql.exec("SELECT name FROM computers WHERE id = ?", issueMove.to_computer_id).toArray()[0];
+    const handoffText = handoffDocument ? "It starts from the handoff of the old computer." : "The old computer sent no handoff.";
+    await this.postIssueThoughtOrLogFailure(issueUuid, `${toComputer?.name ?? "The new computer"} works on this issue now. ${handoffText}`);
+  }
+
+  // postIssueThoughtOrLogFailure posts a thought in the newest agent session of the issue, when the relay knows one.
+  async postIssueThoughtOrLogFailure(issueUuid, thoughtText) {
+    const newestSession = this.ctx.storage.sql.exec(
+      "SELECT session_uuid, agent_kind FROM agent_sessions WHERE issue_uuid = ? ORDER BY created_at_ms DESC LIMIT 1",
+      issueUuid,
+    ).toArray()[0];
+    if (!newestSession) {
+      return;
+    }
+
+    try {
+      await this.postAgentActivity(newestSession, { content: { type: "thought", body: thoughtText } });
+    } catch (err) {
+      console.error(err);
     }
   }
 
@@ -808,6 +1028,16 @@ function keptWebhookHeaders(requestHeaders) {
   }
 
   return webhookHeaders;
+}
+
+// relayMessageWebhook returns a message of the relay for the bridge, in the form of a stored webhook.
+function relayMessageWebhook(messagePath, messageBody) {
+  return {
+    path: messagePath,
+    headers_json: JSON.stringify({ "content-type": "application/json" }),
+    body: new TextEncoder().encode(JSON.stringify(messageBody)).buffer,
+    received_at_ms: Date.now(),
+  };
 }
 
 function relayedWebhookMessage(storedWebhook) {

@@ -12,6 +12,7 @@ import (
 	"github.com/davidh16/fidi/repos"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
+	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
@@ -29,6 +30,7 @@ type CentralService struct {
 	WebhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
 	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 	LinearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
+	IssueMoveService      issueMoveServicePackage.IssueMoveServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -70,6 +72,8 @@ func NewCentralService(
 		centralRepo.IssueWriteRepo,
 		centralRepo.AgentSessionReadRepo,
 		centralRepo.AgentSessionWriteRepo,
+		centralRepo.ReceivedIssueHandoffReadRepo,
+		centralRepo.ReceivedIssueHandoffWriteRepo,
 		centralInfra.LinearReadClient,
 		centralInfra.LinearClientRegistry,
 		agentRunService,
@@ -122,6 +126,17 @@ func NewCentralService(
 		centralInfra.LinearAppCredentialsChecker,
 	)
 
+	issueMoveService := issueMoveServicePackage.NewIssueMoveService(
+		inputValidator,
+		appLogger,
+		centralRepo.ProjectReadRepo,
+		centralRepo.IssueReadRepo,
+		centralRepo.ReceivedIssueHandoffWriteRepo,
+		centralInfra.GitClient,
+		centralInfra.WebhookRelayOutbox,
+		agentRunService,
+	)
+
 	return &CentralService{
 		GithubAppSetupService: githubAppSetupService,
 		LinearAppSetupService: linearAppSetupService,
@@ -130,5 +145,6 @@ func NewCentralService(
 		GithubWebhookService:  githubWebhookService,
 		ProjectService:        projectService,
 		WebhookRelayService:   webhookRelayService,
+		IssueMoveService:      issueMoveService,
 	}, nil
 }

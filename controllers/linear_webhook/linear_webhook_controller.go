@@ -95,6 +95,12 @@ func (linearWebhookController *LinearWebhookController) ReceiveLinearWebhook(ech
 			routeInput.Signal = linearRequest.AgentActivity.Signal
 		}
 
+		if linearRequest.AgentSession.Issue != nil {
+			routeInput.LinearIssueUuid = linearRequest.AgentSession.Issue.Uuid
+			routeInput.IssueIdentifier = linearRequest.AgentSession.Issue.Identifier
+			routeInput.IssueTitle = linearRequest.AgentSession.Issue.Title
+		}
+
 		if err := linearWebhookController.LinearWebhookService.RouteAgentSessionPrompt(ctx, routeInput); err != nil {
 			return err
 		}
