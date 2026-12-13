@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,8 +21,11 @@ import (
 	issueModel "github.com/davidh16/fidi/models/issue"
 	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
 	projectModel "github.com/davidh16/fidi/models/project"
+	"github.com/davidh16/fidi/services"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	"github.com/davidh16/fidi/tests/infrastructure"
+
+	"github.com/joho/godotenv"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -659,7 +663,7 @@ func TestStopAgentRuns_Success_WhenRunAfterStopWorks(t *testing.T) {
 }
 
 func TestStartAgentRun_Success_WhenFullContextIsHandedOff(t *testing.T) {
-	t.Setenv("CONTEXT_HANDOFF_TOKENS", "250000")
+	t.Setenv("CONTEXT_HANDOFF_CLAUDE_TOKENS", "250000")
 
 	testSetup := newAgentRunTestSetup(t, &fakeAgentCLIClient{
 		agentRunRequests: make(chan infra.AgentRunRequest, 3),
@@ -935,4 +939,98 @@ func TestGetLatestAgentUsages_Success_WhenRunReportsUsage(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond)
 
 	assert.Equal(t, infra.AgentUsage{UsedPercent: 42, ResetsAt: usageResetsAt}, testSetup.agentRunService.GetLatestAgentUsages()[agentSessionModel.ClaudeAgentKindEnum])
+}
+
+func TestNewAgentRunService_Failure_WhenContextHandoffTokensAreOutOfRange(t *testing.T) {
+	t.Setenv("WORKTREES_PATH", t.TempDir())
+	t.Setenv("CONTEXT_HANDOFF_CODEX_TOKENS", "1000")
+
+	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	require.ErrorContains(t, err, "CONTEXT_HANDOFF_CODEX_TOKENS")
+}
+
+// newContextHandoffTestSetup starts the service with a separate limit for each agent, and a settings file under a temporary HOME.
+func newContextHandoffTestSetup(t *testing.T, fakeAgentCLI *fakeAgentCLIClient) *agentRunTestSetup {
+	t.Helper()
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CONTEXT_HANDOFF_CLAUDE_TOKENS", "")
+	t.Setenv("CONTEXT_HANDOFF_CODEX_TOKENS", "300,000")
+
+	return newAgentRunTestSetup(t, fakeAgentCLI)
+}
+
+func TestGetContextHandoffTokens_Success_WhenEachAgentHasItsOwnLimit(t *testing.T) {
+	testSetup := newContextHandoffTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	assert.Equal(t, map[agentSessionModel.AgentKindEnum]int{
+		agentSessionModel.ClaudeAgentKindEnum: 250000,
+		agentSessionModel.CodexAgentKindEnum:  300000,
+	}, testSetup.agentRunService.GetContextHandoffTokens())
+}
+
+func TestSaveContextHandoffTokens_Success_WhenLimitIsInRange(t *testing.T) {
+	testSetup := newContextHandoffTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+	savedContextHandoffTokens, err := testSetup.agentRunService.SaveContextHandoffTokens(&agentRunServicePackage.SaveContextHandoffTokensInput{
+		AgentKind:                agentSessionModel.ClaudeAgentKindEnum,
+		ContextHandoffTokensText: " 180_000 ",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 180000, savedContextHandoffTokens)
+	assert.Equal(t, map[agentSessionModel.AgentKindEnum]int{
+		agentSessionModel.ClaudeAgentKindEnum: 180000,
+		agentSessionModel.CodexAgentKindEnum:  300000,
+	}, testSetup.agentRunService.GetContextHandoffTokens())
+	assert.Equal(t, "180000", os.Getenv("CONTEXT_HANDOFF_CLAUDE_TOKENS"))
+
+	savedSettingValuesByName, err := godotenv.Read(filepath.Join(os.Getenv("HOME"), "Library/Application Support/fidi/settings.env"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"CONTEXT_HANDOFF_CLAUDE_TOKENS": "180000"}, savedSettingValuesByName)
+}
+
+func TestSaveContextHandoffTokens_Failure_WhenLimitIsInvalid(t *testing.T) {
+	invalidContextHandoffTokensTexts := []string{"", "many", "49999", "1000001", "250000.5"}
+
+	for _, invalidContextHandoffTokensText := range invalidContextHandoffTokensTexts {
+		t.Run(invalidContextHandoffTokensText, func(t *testing.T) {
+			testSetup := newContextHandoffTestSetup(t, &fakeAgentCLIClient{agentRunRequests: make(chan infra.AgentRunRequest, 1)})
+
+			_, err := testSetup.agentRunService.SaveContextHandoffTokens(&agentRunServicePackage.SaveContextHandoffTokensInput{
+				AgentKind:                agentSessionModel.CodexAgentKindEnum,
+				ContextHandoffTokensText: invalidContextHandoffTokensText,
+			})
+
+			var businessError *services.BusinessError
+			require.ErrorAs(t, err, &businessError)
+			assert.Equal(t, http.StatusBadRequest, businessError.Status)
+			assert.Equal(t, 300000, testSetup.agentRunService.GetContextHandoffTokens()[agentSessionModel.CodexAgentKindEnum])
+		})
+	}
+}
+
+func TestStartAgentRun_Success_WhenSavedLimitIsAboveContext(t *testing.T) {
+	testSetup := newContextHandoffTestSetup(t, &fakeAgentCLIClient{
+		agentRunRequests: make(chan infra.AgentRunRequest, 3),
+		contextTokens:    260000,
+	})
+	ctx := context.Background()
+
+	_, err := testSetup.agentRunService.SaveContextHandoffTokens(&agentRunServicePackage.SaveContextHandoffTokensInput{
+		AgentKind:                agentSessionModel.ClaudeAgentKindEnum,
+		ContextHandoffTokensText: "300000",
+	})
+	require.NoError(t, err)
+
+	startTestAgentRun(t, testSetup)
+
+	<-testSetup.fakeAgentCLI.agentRunRequests
+
+	require.Eventually(t, func() bool {
+		return countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(ctx))
+	assert.Empty(t, testSetup.fakeAgentCLI.agentRunRequests)
 }

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"fyne.io/systray"
 
 	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
@@ -129,6 +131,64 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 			go bridgeMenu.editAllowedGithubLogins(menuCtx)
 		}
 	}()
+
+	for _, agentKind := range usageAgentKinds {
+		contextHandoffTokensItem := setupItem.AddSubMenuItem(
+			fmt.Sprintf("Context handoff limit for %s…", agentKind),
+			"Choose the context size at which this agent continues in a fresh session.",
+		)
+
+		go func() {
+			for {
+				select {
+				case <-menuCtx.Done():
+					return
+				case <-contextHandoffTokensItem.ClickedCh:
+				}
+
+				go bridgeMenu.editContextHandoffTokens(menuCtx, agentKind)
+			}
+		}()
+	}
+}
+
+// editContextHandoffTokens shows the context handoff limit of the agent in a dialog, and saves the edited limit.
+func (bridgeMenu *BridgeMenu) editContextHandoffTokens(menuCtx context.Context, agentKind agentSessionModel.AgentKindEnum) {
+	if !bridgeMenu.setupDialogMutex.TryLock() {
+		return
+	}
+	defer bridgeMenu.setupDialogMutex.Unlock()
+
+	currentContextHandoffTokens := bridgeMenu.agentRunService.GetContextHandoffTokens()[agentKind]
+
+	contextHandoffTokensText, err := bridgeMenu.macDialogClient.AskForText(
+		menuCtx,
+		fmt.Sprintf(
+			"When the context of a %s session reaches this number of tokens, %s writes a handoff and continues in a fresh session. Enter a number from 50000 to 1000000.",
+			agentKind,
+			agentKind,
+		),
+		strconv.Itoa(currentContextHandoffTokens),
+	)
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The context handoff limit was not saved.", err)
+		return
+	}
+
+	savedContextHandoffTokens, err := bridgeMenu.agentRunService.SaveContextHandoffTokens(&agentRunServicePackage.SaveContextHandoffTokensInput{
+		AgentKind:                agentKind,
+		ContextHandoffTokensText: contextHandoffTokensText,
+	})
+	if err != nil {
+		bridgeMenu.showDialogError(menuCtx, "The context handoff limit was not saved.", err)
+		return
+	}
+
+	savedLimitMessage := fmt.Sprintf("Saved. From the next run on, %s continues in a fresh session at %d context tokens.", agentKind, savedContextHandoffTokens)
+
+	if err := bridgeMenu.macDialogClient.ShowMessage(menuCtx, savedLimitMessage); err != nil {
+		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
+	}
 }
 
 // editAllowedGithubLogins shows the allowed GitHub logins in a dialog, and saves the edited list.

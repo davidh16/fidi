@@ -331,7 +331,7 @@
 ## ADR-037: A CLI session with a full context hands its work to a fresh CLI session
 
 - Date: 2026-12-12
-- Status: accepted
+- Status: accepted. ADR-055 replaces the one setting `CONTEXT_HANDOFF_TOKENS` with one setting for each agent.
 - Scope: `infra/agent_cli_client.go`, `services/agent_run/`.
 - Decision: After each run, the bridge reads the context size of the CLI session. Claude reports the size in the `usage` of each message. Codex reports it only in its session log in `$CODEX_HOME/sessions`, so the bridge reads the last `token_count` there. The `--json` output of Codex has only the sum of all requests of a run, which is much larger than the context.
 - Decision: When the size is `CONTEXT_HANDOFF_TOKENS` (default 250000) or more, the full CLI session writes a handoff document. The bridge then starts a fresh CLI session with the handoff. Every agent session that used the full CLI session then uses the fresh one.
@@ -659,3 +659,20 @@
 - Why: Only the first installs had the old name, and those installs used `install_app.sh`.
 - Effect: A download from a browser gets the quarantine flag. macOS then blocks the app until the person allows it in System Settings.
 - Effect: The repo must be public, because `install.sh` downloads the release without a login.
+
+## ADR-055: Each agent has its own context handoff limit, and the menu changes it
+
+- Date: 2026-12-13
+- Status: accepted
+- Scope: `services/agent_run/`, `menubar/setup_menu.go`, `infra/agent_cli_client.go`, `.env.example`.
+- Decision: `CONTEXT_HANDOFF_CLAUDE_TOKENS` and `CONTEXT_HANDOFF_CODEX_TOKENS` replace `CONTEXT_HANDOFF_TOKENS` of ADR-037. Empty means 250000.
+- Decision: The Setup menu has "Context handoff limit for claude…" and "…for codex…". A dialog shows the current limit, and the person changes it.
+- Decision: A limit is a number of tokens from 50000 to 1000000. Commas, underscores and spaces in the number are allowed.
+- Decision: The bridge refuses a limit outside this range. At startup, such a setting stops the bridge with an error.
+- Decision: The bridge saves the limit in `settings.env`, and uses it from the next run on, with no restart.
+- Decision: The agents do not see the settings that start with `CONTEXT_HANDOFF_`.
+- Why: Claude and Codex have different context sizes, so one limit cannot fit both.
+- Why: The person must be able to change the limit without a text editor.
+- Why: Below 50000 tokens, an agent would hand off after almost every run. Above 1000000 tokens, no current model can reach the limit.
+- Why: The bridge checks the limit only after a run, so a new limit needs no restart.
+- Effect: A value in `.env` wins over `settings.env` at the next start, as in ADR-052.

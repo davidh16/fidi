@@ -16,6 +16,11 @@ type StartAgentRunInput struct {
 	ResumeCliSession bool
 }
 
+type SaveContextHandoffTokensInput struct {
+	AgentKind                agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+	ContextHandoffTokensText string
+}
+
 type StopAgentRunsInput struct {
 	AgentSessionUuid       string                          `validate:"required"`
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`

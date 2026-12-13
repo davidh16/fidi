@@ -34,6 +34,16 @@ const defaultAgentRunTimeout = 2 * time.Hour
 
 const defaultContextHandoffTokens = 250000
 
+const minContextHandoffTokens = 50000
+
+const maxContextHandoffTokens = 1000000
+
+// Each agent has its own context handoff limit, because Claude and Codex have different context sizes.
+var contextHandoffTokensSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]string{
+	agentSessionModel.ClaudeAgentKindEnum: "CONTEXT_HANDOFF_CLAUDE_TOKENS",
+	agentSessionModel.CodexAgentKindEnum:  "CONTEXT_HANDOFF_CODEX_TOKENS",
+}
+
 // At this usage of its subscription, an agent writes a handoff for the other agent.
 const usageHandoffPercent = 95
 
@@ -127,27 +137,31 @@ type AgentRunServiceInterface interface {
 	ListAgentRunStatuses(ctx context.Context) ([]AgentRunStatus, error)
 	// GetLatestAgentUsages returns the last usage that the CLI of each agent reported since the bridge started.
 	GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage
+	GetContextHandoffTokens() map[agentSessionModel.AgentKindEnum]int
+	// SaveContextHandoffTokens saves the limit in the settings file, and uses it from the next run on. It returns the saved limit.
+	SaveContextHandoffTokens(input *SaveContextHandoffTokensInput) (int, error)
 }
 
 type AgentRunService struct {
-	runContext               context.Context
-	inputValidator           *validator.Validator
-	appLogger                *logger.Logger
-	projectReadRepo          projectRepo.ProjectReadRepoInterface
-	issueReadRepo            issueRepo.IssueReadRepoInterface
-	issueWriteRepo           issueRepo.IssueWriteRepoInterface
-	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
-	agentSessionWriteRepo    agentSessionRepo.AgentSessionWriteRepoInterface
-	pendingAgentRunReadRepo  pendingAgentRunRepo.PendingAgentRunReadRepoInterface
-	pendingAgentRunWriteRepo pendingAgentRunRepo.PendingAgentRunWriteRepoInterface
-	gitClient                infra.GitClientInterface
-	agentCLIClient           infra.AgentCLIClientInterface
-	linearClientRegistry     *infra.LinearClientRegistry
-	githubAppClientRegistry  *infra.GithubAppClientRegistry
-	worktreesPath            string
-	agentRunTimeout          time.Duration
-	contextHandoffTokens     int
-	agentRunQueueMutex       sync.Mutex
+	runContext                      context.Context
+	inputValidator                  *validator.Validator
+	appLogger                       *logger.Logger
+	projectReadRepo                 projectRepo.ProjectReadRepoInterface
+	issueReadRepo                   issueRepo.IssueReadRepoInterface
+	issueWriteRepo                  issueRepo.IssueWriteRepoInterface
+	agentSessionReadRepo            agentSessionRepo.AgentSessionReadRepoInterface
+	agentSessionWriteRepo           agentSessionRepo.AgentSessionWriteRepoInterface
+	pendingAgentRunReadRepo         pendingAgentRunRepo.PendingAgentRunReadRepoInterface
+	pendingAgentRunWriteRepo        pendingAgentRunRepo.PendingAgentRunWriteRepoInterface
+	gitClient                       infra.GitClientInterface
+	agentCLIClient                  infra.AgentCLIClientInterface
+	linearClientRegistry            *infra.LinearClientRegistry
+	githubAppClientRegistry         *infra.GithubAppClientRegistry
+	worktreesPath                   string
+	agentRunTimeout                 time.Duration
+	contextHandoffTokensMutex       sync.RWMutex
+	contextHandoffTokensByAgentKind map[agentSessionModel.AgentKindEnum]int
+	agentRunQueueMutex              sync.Mutex
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
 	queuedAgentRunsByIssueUuid   map[string][]*queuedAgentRun
 	activeAgentRunsByIssueUuid   map[string]*queuedAgentRun
@@ -169,7 +183,7 @@ type queuedAgentRun struct {
 	stoppedByPerson bool
 }
 
-// NewAgentRunService reads WORKTREES_PATH (empty means the worktrees folder in the data folder), AGENT_RUN_TIMEOUT and CONTEXT_HANDOFF_TOKENS. Agent runs stop when runContext ends.
+// NewAgentRunService reads WORKTREES_PATH (empty means the worktrees folder in the data folder), AGENT_RUN_TIMEOUT and the CONTEXT_HANDOFF_<AGENT>_TOKENS settings. Agent runs stop when runContext ends.
 func NewAgentRunService(
 	runContext context.Context,
 	inputValidator *validator.Validator,
@@ -206,38 +220,45 @@ func NewAgentRunService(
 		agentRunTimeout = parsedAgentRunTimeout
 	}
 
-	contextHandoffTokens := defaultContextHandoffTokens
+	contextHandoffTokensByAgentKind := map[agentSessionModel.AgentKindEnum]int{}
 
-	if contextHandoffTokensText := os.Getenv("CONTEXT_HANDOFF_TOKENS"); contextHandoffTokensText != "" {
-		parsedContextHandoffTokens, err := strconv.Atoi(contextHandoffTokensText)
-		if err != nil || parsedContextHandoffTokens <= 0 {
-			return nil, fmt.Errorf("set CONTEXT_HANDOFF_TOKENS to a positive number such as 250000, not %q", contextHandoffTokensText)
+	for agentKind, contextHandoffTokensSettingName := range contextHandoffTokensSettingNamesByAgentKind {
+		contextHandoffTokensByAgentKind[agentKind] = defaultContextHandoffTokens
+
+		contextHandoffTokensText := os.Getenv(contextHandoffTokensSettingName)
+		if contextHandoffTokensText == "" {
+			continue
 		}
 
-		contextHandoffTokens = parsedContextHandoffTokens
+		parsedContextHandoffTokens, err := parseContextHandoffTokens(contextHandoffTokensText)
+		if err != nil {
+			return nil, fmt.Errorf("set %s to a number from %d to %d, such as %d: %w", contextHandoffTokensSettingName, minContextHandoffTokens, maxContextHandoffTokens, defaultContextHandoffTokens, err)
+		}
+
+		contextHandoffTokensByAgentKind[agentKind] = parsedContextHandoffTokens
 	}
 
 	return &AgentRunService{
-		runContext:                   runContext,
-		inputValidator:               inputValidator,
-		appLogger:                    appLogger,
-		projectReadRepo:              projectReadRepo,
-		issueReadRepo:                issueReadRepo,
-		issueWriteRepo:               issueWriteRepo,
-		agentSessionReadRepo:         agentSessionReadRepo,
-		agentSessionWriteRepo:        agentSessionWriteRepo,
-		pendingAgentRunReadRepo:      pendingAgentRunReadRepo,
-		pendingAgentRunWriteRepo:     pendingAgentRunWriteRepo,
-		gitClient:                    gitClient,
-		agentCLIClient:               agentCLIClient,
-		linearClientRegistry:         linearClientRegistry,
-		githubAppClientRegistry:      githubAppClientRegistry,
-		worktreesPath:                worktreesPath,
-		agentRunTimeout:              agentRunTimeout,
-		contextHandoffTokens:         contextHandoffTokens,
-		queuedAgentRunsByIssueUuid:   map[string][]*queuedAgentRun{},
-		activeAgentRunsByIssueUuid:   map[string]*queuedAgentRun{},
-		latestAgentUsagesByAgentKind: map[agentSessionModel.AgentKindEnum]infra.AgentUsage{},
+		runContext:                      runContext,
+		inputValidator:                  inputValidator,
+		appLogger:                       appLogger,
+		projectReadRepo:                 projectReadRepo,
+		issueReadRepo:                   issueReadRepo,
+		issueWriteRepo:                  issueWriteRepo,
+		agentSessionReadRepo:            agentSessionReadRepo,
+		agentSessionWriteRepo:           agentSessionWriteRepo,
+		pendingAgentRunReadRepo:         pendingAgentRunReadRepo,
+		pendingAgentRunWriteRepo:        pendingAgentRunWriteRepo,
+		gitClient:                       gitClient,
+		agentCLIClient:                  agentCLIClient,
+		linearClientRegistry:            linearClientRegistry,
+		githubAppClientRegistry:         githubAppClientRegistry,
+		worktreesPath:                   worktreesPath,
+		agentRunTimeout:                 agentRunTimeout,
+		contextHandoffTokensByAgentKind: contextHandoffTokensByAgentKind,
+		queuedAgentRunsByIssueUuid:      map[string][]*queuedAgentRun{},
+		activeAgentRunsByIssueUuid:      map[string]*queuedAgentRun{},
+		latestAgentUsagesByAgentKind:    map[agentSessionModel.AgentKindEnum]infra.AgentUsage{},
 	}, nil
 }
 
@@ -638,7 +659,11 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 		agentRunService.writeUsageHandoff(input, agentRunResult.Usage)
 	}
 
-	if agentRunResult.ContextTokens >= agentRunService.contextHandoffTokens {
+	agentRunService.contextHandoffTokensMutex.RLock()
+	contextHandoffTokens := agentRunService.contextHandoffTokensByAgentKind[input.AgentKind]
+	agentRunService.contextHandoffTokensMutex.RUnlock()
+
+	if agentRunResult.ContextTokens >= contextHandoffTokens {
 		agentRunService.handOffToFreshCliSession(input, agentRunResult)
 	}
 
@@ -711,6 +736,54 @@ func (agentRunService *AgentRunService) GetLatestAgentUsages() map[agentSessionM
 	defer agentRunService.latestAgentUsageMutex.Unlock()
 
 	return maps.Clone(agentRunService.latestAgentUsagesByAgentKind)
+}
+
+func (agentRunService *AgentRunService) GetContextHandoffTokens() map[agentSessionModel.AgentKindEnum]int {
+	agentRunService.contextHandoffTokensMutex.RLock()
+	defer agentRunService.contextHandoffTokensMutex.RUnlock()
+
+	return maps.Clone(agentRunService.contextHandoffTokensByAgentKind)
+}
+
+func (agentRunService *AgentRunService) SaveContextHandoffTokens(input *SaveContextHandoffTokensInput) (int, error) {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return 0, services.BadRequest(
+			sentinel_errors.InvalidContextHandoffTokensErrCategory,
+			sentinel_errors.InvalidContextHandoffTokensErrMessage,
+			err,
+		)
+	}
+
+	contextHandoffTokens, err := parseContextHandoffTokens(input.ContextHandoffTokensText)
+	if err != nil {
+		return 0, services.BadRequest(
+			sentinel_errors.InvalidContextHandoffTokensErrCategory,
+			sentinel_errors.InvalidContextHandoffTokensErrMessage,
+			err,
+		)
+	}
+
+	contextHandoffTokensSettingName := contextHandoffTokensSettingNamesByAgentKind[input.AgentKind]
+	contextHandoffTokensSetting := strconv.Itoa(contextHandoffTokens)
+
+	if err := bridge_data.SaveBridgeSettings(map[string]string{contextHandoffTokensSettingName: contextHandoffTokensSetting}); err != nil {
+		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
+	}
+
+	if err := os.Setenv(contextHandoffTokensSettingName, contextHandoffTokensSetting); err != nil {
+		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
+	}
+
+	agentRunService.contextHandoffTokensMutex.Lock()
+	agentRunService.contextHandoffTokensByAgentKind[input.AgentKind] = contextHandoffTokens
+	agentRunService.contextHandoffTokensMutex.Unlock()
+
+	agentRunService.appLogger.Info().
+		Str("agent_kind", string(input.AgentKind)).
+		Int("context_handoff_tokens", contextHandoffTokens).
+		Msg("context handoff limit saved")
+
+	return contextHandoffTokens, nil
 }
 
 func (agentRunService *AgentRunService) storeLatestAgentUsage(agentKind agentSessionModel.AgentKindEnum, agentUsage infra.AgentUsage) {
@@ -1120,4 +1193,20 @@ func agentRunStateOrder(agentRunState AgentRunStateEnum) int {
 	}
 
 	return 0
+}
+
+// parseContextHandoffTokens reads a token count such as "250000" or "250,000", and checks that it is in the allowed range.
+func parseContextHandoffTokens(contextHandoffTokensText string) (int, error) {
+	digitsText := strings.NewReplacer(",", "", "_", "", " ", "").Replace(strings.TrimSpace(contextHandoffTokensText))
+
+	contextHandoffTokens, err := strconv.Atoi(digitsText)
+	if err != nil {
+		return 0, fmt.Errorf("token count %q is not a number", contextHandoffTokensText)
+	}
+
+	if contextHandoffTokens < minContextHandoffTokens || contextHandoffTokens > maxContextHandoffTokens {
+		return 0, fmt.Errorf("token count %d is outside the allowed range", contextHandoffTokens)
+	}
+
+	return contextHandoffTokens, nil
 }

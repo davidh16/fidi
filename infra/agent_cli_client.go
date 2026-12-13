@@ -57,7 +57,7 @@ var agentHiddenEnvironmentPrefixes = []string{
 	"DATABASE_PATH",
 	"WORKTREES_PATH",
 	"AGENT_RUN_TIMEOUT",
-	"CONTEXT_HANDOFF_TOKENS",
+	"CONTEXT_HANDOFF_",
 }
 
 type AgentCLIClientInterface interface {

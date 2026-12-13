@@ -116,6 +116,14 @@ func (fakeAgentRunService *FakeAgentRunService) GetLatestAgentUsages() map[agent
 	return nil
 }
 
+func (fakeAgentRunService *FakeAgentRunService) GetContextHandoffTokens() map[agentSessionModel.AgentKindEnum]int {
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) SaveContextHandoffTokens(input *agentRunServicePackage.SaveContextHandoffTokensInput) (int, error) {
+	return 0, nil
+}
+
 func (fakeAgentRunService *FakeAgentRunService) StartedRuns() []agentRunServicePackage.StartAgentRunInput {
 	fakeAgentRunService.startedRunsMutex.Lock()
 	defer fakeAgentRunService.startedRunsMutex.Unlock()
