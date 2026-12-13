@@ -5,21 +5,22 @@
 <h1 align="center">Fidi</h1>
 
 <p align="center">
-  <b>Delegate Linear issues to Claude Code and Codex. They work on your Mac, and answer in Linear and GitHub.</b>
+  <b>Delegate Linear issues to Claude Code and Codex. They work on your computer, and answer in Linear and GitHub.</b>
 </p>
 
 <p align="center">
   <a href="https://github.com/davidh16/fidi/releases/latest"><img src="https://img.shields.io/github/v/release/davidh16/fidi" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-13%2B-black?logo=apple" alt="macOS 13 or later">
+  <img src="https://img.shields.io/badge/Linux-GNOME-black?logo=linux&logoColor=white" alt="Linux with GNOME">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/davidh16/fidi" alt="MIT License"></a>
 </p>
 
-Fidi is a menu bar app for macOS. You assign or mention an agent on a Linear issue, as you do with a teammate. Fidi runs the agent on your Mac, with your repositories, your tools and your agent subscriptions.
+Fidi is a menu bar app for macOS and a tray app for Linux. You assign or mention an agent on a Linear issue, as you do with a teammate. Fidi runs the agent on your computer, with your repositories, your tools and your agent subscriptions.
 
 - **The agent works like a teammate.** It writes the code, pushes a branch and opens a pull request under its own name. It reports its steps and its questions in Linear.
 - **The conversation stays in one session.** Your replies in Linear and your review comments on the pull request go back to the same agent session. The agent remembers what it did.
-- **Long work does not break.** When the context of the agent gets full, or its usage limit gets near, the agent writes a handoff and continues. After a restart of your Mac, Fidi continues the unfinished runs.
-- **Your Mac stays closed.** Fidi has no public address and no open port. A small relay in your own Cloudflare account keeps the webhooks until Fidi collects them.
+- **Long work does not break.** When the context of the agent gets full, or its usage limit gets near, the agent writes a handoff and continues. After a restart of your computer, Fidi continues the unfinished runs.
+- **Your computer stays closed.** Fidi has no public address and no open port. A small relay in your own Cloudflare account keeps the webhooks until Fidi collects them.
 
 The name comes from Pheidippides, the runner who carried the message from Marathon to Athens.
 
@@ -33,7 +34,7 @@ The name comes from Pheidippides, the runner who carried the message from Marath
 </p>
 
 1. Linear and GitHub send webhooks to the relay. The relay is a Cloudflare Worker in your own account, on the free plan. It keeps each webhook until Fidi collects it.
-2. Fidi connects to the relay over an outgoing WebSocket. Your Mac needs no public address and no open port. When your Mac sleeps, the webhooks wait in the relay.
+2. Fidi connects to the relay over an outgoing WebSocket. Your computer needs no public address and no open port. When your computer sleeps, the webhooks wait in the relay.
 3. Fidi starts the CLI of the agent in the git worktree of the issue. Each issue has its own worktree and its own branch, so agents on different issues do not interfere.
 4. Fidi sends each step of the agent to Linear: the commands, the file edits and the thoughts. The final message of the agent becomes its answer in Linear.
 5. The agent pushes its branch and opens the pull request on GitHub. Each agent has its own GitHub App and its own Linear app, so its commits, pull requests and answers show under its own name.
@@ -71,13 +72,13 @@ A handoff is a document that the agent writes about its work: the goal, what is 
 
 ## Warning
 
-The agents run with no permission checks. An agent can do on your Mac what you can do. Use Fidi only with repositories and people that you trust.
+The agents run with no permission checks. An agent can do on your computer what you can do. Use Fidi only with repositories and people that you trust.
 
 Fidi sends a pull request comment to an agent only when the comment comes from an allowed GitHub login. Keep this list short.
 
 ## Requirements
 
-- macOS 13 or later, on Apple Silicon or Intel.
+- macOS 13 or later, on Apple Silicon or Intel. Or Linux with GNOME and GTK 4.16 or later, for example Ubuntu 26.04. See [Linux](#linux).
 - `git` and the GitHub CLI `gh`.
 - The CLI of each agent that you use: `claude` for Claude Code, `codex` for Codex. Log in to each CLI first.
 - A Linear workspace in which you are an admin.
@@ -95,6 +96,30 @@ Run the same command again to update Fidi. Runs that did not finish continue aft
 
 Apple did not notarize the app. When you download `Fidi.zip` from a browser, macOS blocks the app. Then allow it in System Settings > Privacy & Security. The curl install does not have this problem.
 
+### Linux
+
+There is no Linux release yet, so you build Fidi from a clone. The build needs Go 1.26, gcc, and the headers of GTK 4, libadwaita and json-glib. On Ubuntu or Debian:
+
+```sh
+sudo apt install git build-essential pkg-config libgtk-4-dev libadwaita-1-dev libjson-glib-dev
+```
+
+Install Go 1.26 from [go.dev/dl](https://go.dev/dl/). The Go package of the distribution can be too old.
+
+Then build, install and start Fidi:
+
+```sh
+git clone https://github.com/davidh16/fidi.git
+cd fidi
+make install-app
+```
+
+The script puts the program in `~/.local/bin/fidi`, adds Fidi to the app grid, and starts it. The white helmet shows in the top bar. To update Fidi, run `git pull` and `make install-app` again.
+
+On GNOME, the tray icon needs the AppIndicator extension. Ubuntu has it already. On other distributions, install the extension "AppIndicator and KStatusNotifierItem Support".
+
+Fidi needs a graphical desktop. On a server with no desktop, the menu and the dialogs do not show.
+
 ## Set up
 
 Do the setup from the menu bar, in this order. Each step opens a dialog that tells you what to do.
@@ -103,7 +128,7 @@ Do the setup from the menu bar, in this order. Each step opens a dialog that tel
 2. **Setup > Set up Linear app for claude…** (and for codex). Fidi opens Linear, and puts the webhook URL on the clipboard. Create the app, and paste the client ID and the two secrets.
 3. **Setup > Set up GitHub app for claude…** (and for codex). Fidi opens GitHub with the settings of the app filled in. Create the app, then install it on your repositories.
 4. **Setup > Allowed GitHub logins…** Enter the GitHub usernames whose pull request comments reach the agents, for example `your-login, teammate`.
-5. **Projects > Add project…** Link a Linear project to a clone of its repository on this Mac.
+5. **Projects > Add project…** Link a Linear project to a clone of its repository on this computer.
 6. Optional: **Setup > Context handoff limit for claude…** (and for codex). The default is 250000 tokens. Use a lower limit, such as 150000, for a model with a context window of 200000 tokens.
 
 **Setup > Show setup details…** shows the relay addresses and the apps that are set up.
@@ -128,11 +153,11 @@ The number next to the helmet is the number of active runs.
 
 ## Files
 
-| What | Where |
-| --- | --- |
-| App | `~/Applications/Fidi.app` |
-| Data, settings and worktrees | `~/Library/Application Support/fidi` |
-| Log | `~/Library/Logs/fidi.log` |
+| What | macOS | Linux |
+| --- | --- | --- |
+| App | `~/Applications/Fidi.app` | `~/.local/bin/fidi`, and `~/.local/share/applications/fidi.desktop` |
+| Data, settings and worktrees | `~/Library/Application Support/fidi` | `~/.config/fidi` |
+| Log | `~/Library/Logs/fidi.log` | `~/.local/state/fidi/fidi.log` |
 
 Fidi saves the settings from the menu in `settings.env` in the data folder. A `.env` file in the same folder overrides them.
 
@@ -144,12 +169,19 @@ Fidi saves the settings from the menu in `settings.env` in the data folder. A `.
 
 From a clone of the repository, `make uninstall-app` does steps 1 and 2.
 
+On Linux:
+
+1. Choose **Quit Fidi** in the menu.
+2. Delete `~/.local/bin/fidi`, `~/.local/share/applications/fidi.desktop` and `~/.config/autostart/fidi.desktop`.
+3. Delete the icons `fidi.png` and `fidi.svg` in `~/.local/share/icons/hicolor`.
+4. To delete all the data too, delete `~/.config/fidi` and `~/.local/state/fidi`.
+
 ## Develop
 
-You need Go 1.26 and the Xcode command line tools.
+You need Go 1.26. On macOS, you also need the Xcode command line tools. On Linux, you need the packages in [Linux](#linux).
 
 ```sh
-make install-app      # build Fidi.app from this clone and open it
+make install-app      # build Fidi from this clone, install it and open it
 make test             # unit tests
 make test-integration # integration tests
 ```
@@ -162,7 +194,7 @@ To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests, build
 
 ## Status
 
-Fidi runs only on macOS. Linux support is planned in [issue #1](https://github.com/davidh16/fidi/issues/1).
+Fidi runs on macOS and on Linux. The releases contain only the macOS app. On Linux, build Fidi from a clone.
 
 ## License
 
