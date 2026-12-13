@@ -9,6 +9,12 @@ desktop_entry_path="${XDG_DATA_HOME:-$HOME/.local/share}/applications/fidi.deskt
 icon_path="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/fidi.svg"
 log_path="${XDG_STATE_HOME:-$HOME/.local/state}/fidi/fidi.log"
 
+# The SQLite driver is written in C, so the build needs a C compiler.
+if ! command -v gcc >/dev/null; then
+	echo "Fidi needs gcc to build. Install it, for example with: sudo apt install build-essential" >&2
+	exit 1
+fi
+
 if pgrep -xf "$executable_path" >/dev/null; then
 	echo "Stopping $executable_path. Its agent runs continue at the next start."
 	pkill -TERM -xf "$executable_path" || true
@@ -20,7 +26,7 @@ fi
 
 echo "Building $executable_path."
 mkdir -p "$(dirname "$executable_path")"
-(cd "$repo_path" && CGO_ENABLED=0 go build -o "$executable_path" .)
+(cd "$repo_path" && CGO_ENABLED=1 go build -o "$executable_path" .)
 
 mkdir -p "$(dirname "$icon_path")" "$(dirname "$desktop_entry_path")"
 cp "$repo_path/assets/fidi-app-icon.svg" "$icon_path"
