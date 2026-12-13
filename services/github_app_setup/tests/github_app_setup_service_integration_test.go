@@ -43,6 +43,7 @@ func newGithubAppSetupTestService(t *testing.T, fakeClient *fakeGithubAppManifes
 
 	testHomePath := t.TempDir()
 	t.Setenv("HOME", testHomePath)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("GITHUB_CLAUDE_APP_ID", "")
 	t.Setenv("GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH", "")
 	t.Setenv("GITHUB_WEBHOOK_SECRET", "")

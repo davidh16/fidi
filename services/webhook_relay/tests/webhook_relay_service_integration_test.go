@@ -123,6 +123,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 
 	// The setup saves the token in the data folder, so each test gets its own home folder.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
 
 	testDependencies := infrastructure.NewTestDependencies(t)

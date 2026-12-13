@@ -38,6 +38,7 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 	t.Setenv("GITHUB_ALLOWED_LOGINS", " DavidH16 , octocat")
 	// SaveAllowedGithubLogins writes the settings file in the data folder under HOME.
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	fakeAgentRunService := &infrastructure.FakeAgentRunService{}
 

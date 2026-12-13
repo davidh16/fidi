@@ -36,6 +36,7 @@ func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCreden
 
 	testHomePath := t.TempDir()
 	t.Setenv("HOME", testHomePath)
+	t.Setenv("XDG_CONFIG_HOME", "")
 
 	for _, linearSettingName := range []string{
 		"LINEAR_CLAUDE_CLIENT_ID",

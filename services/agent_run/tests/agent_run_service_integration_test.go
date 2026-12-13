@@ -956,6 +956,7 @@ func newContextHandoffTestSetup(t *testing.T, fakeAgentCLI *fakeAgentCLIClient) 
 	t.Helper()
 
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("CONTEXT_HANDOFF_CLAUDE_TOKENS", "")
 	t.Setenv("CONTEXT_HANDOFF_CODEX_TOKENS", "300,000")
 
