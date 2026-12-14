@@ -181,6 +181,11 @@ class FakeLinear {
       return Response.json({ data: { issueLabelCreate: { issueLabel: { id: labelUuid } } } });
     }
 
+    if (graphqlQuery.includes("issueLabelDelete") && graphqlVariables.labelUuid === this.labelGroup.id) {
+      this.labelGroup = null;
+      return Response.json({ data: { issueLabelDelete: { success: true } } });
+    }
+
     if (graphqlQuery.includes("issueLabelDelete")) {
       this.labelGroup.children.nodes = this.labelGroup.children.nodes.filter((childLabel) => childLabel.id !== graphqlVariables.labelUuid);
       return Response.json({ data: { issueLabelDelete: { success: true } } });
@@ -1086,6 +1091,31 @@ test("a removed computer is closed, refused, and loses its label", async () => {
 
   const { connectResponse } = await connectBridge(undefined, macComputer);
   assert.equal(connectResponse.status, 403);
+});
+
+test("the relay deletes the Computer labels after the last computer is removed, and does not create them again", async () => {
+  await connectBridge(undefined, macComputer);
+  await webhookRelay.alarm();
+
+  await requestComputers("DELETE", "/relay/computers/computer-mac");
+  await webhookRelay.alarm();
+  const deleteLabelsResponse = await requestComputers("DELETE", "/relay/computer-labels");
+  await webhookRelay.alarm();
+
+  assert.equal(deleteLabelsResponse.status, 204);
+  assert.equal(fakeLinear.labelGroup, null);
+});
+
+test("the relay refuses to delete the Computer labels while it has a computer", async () => {
+  await connectBridge(undefined, macComputer);
+  await webhookRelay.alarm();
+
+  const deleteLabelsResponse = await requestComputers("DELETE", "/relay/computer-labels");
+  const deleteLabelsWithoutSecretResponse = await requestComputers("DELETE", "/relay/computer-labels", "");
+
+  assert.equal(deleteLabelsResponse.status, 409);
+  assert.equal(deleteLabelsWithoutSecretResponse.status, 401);
+  assert.deepEqual(fakeLinear.labelNames(), ["mac"]);
 });
 
 test("the relay answers 404 when it removes an unknown computer", async () => {

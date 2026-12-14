@@ -156,6 +156,13 @@ Fidi saves the settings from the menu in `settings.env` in the data folder. A `.
 
 ## Uninstall
 
+If this computer uses a relay, remove it from the relay first:
+
+1. Open **Setup > Computers…**, and remove this computer.
+2. If no computer is left, choose **Delete…** to delete the relay. You can also delete the GitHub webhooks and the Linear labels.
+
+Then delete Fidi:
+
 1. Choose **Quit Fidi** in the menu.
 2. Delete `~/Applications/Fidi.app`.
 3. To delete all the data too, delete `~/Library/Application Support/fidi`.

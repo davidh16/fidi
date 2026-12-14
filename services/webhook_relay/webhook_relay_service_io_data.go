@@ -8,6 +8,21 @@ type RemoveRelayComputerInput struct {
 	RelayComputerId string `validate:"required"`
 }
 
+type DeleteWebhookRelayInput struct {
+	// DeletesGithubWebhooksAndLinearLabels also deletes the relay webhooks of the projects of this computer, and the Computer labels in Linear.
+	DeletesGithubWebhooksAndLinearLabels bool
+}
+
+// DeleteWebhookRelayResult lists what Fidi did not delete. The person deletes these by hand.
+type DeleteWebhookRelayResult struct {
+	LeftOverItems []LeftOverRelayItem
+}
+
+type LeftOverRelayItem struct {
+	ItemDescription string
+	DeleteErr       error
+}
+
 type SetUpWebhookRelayInput struct {
 	// CloudflareAPIToken is a Cloudflare API token that may edit Workers. CloudflareAPITokenPageURL creates one.
 	CloudflareAPIToken string `validate:"required"`

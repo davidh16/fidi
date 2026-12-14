@@ -33,6 +33,7 @@ type fakeGithubAPI struct {
 	repositoryHooksJSON  string
 	lastHookConfigBody   map[string]any
 	lastHookCreateBody   map[string]any
+	deletedHookIds       []string
 }
 
 func newGithubAppTestKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -108,6 +109,12 @@ func newFakeGithubServer(t *testing.T, fakeAPI *fakeGithubAPI) *httptest.Server 
 			}
 
 			_, _ = responseWriter.Write([]byte(fakeAPI.repositoryHooksJSON))
+		case "/repos/davidh16/political-spotlight/hooks/4", "/repos/davidh16/political-spotlight/hooks/5":
+			assert.Equal(t, "Bearer ghs_test", request.Header.Get("Authorization"))
+			assert.Equal(t, http.MethodDelete, request.Method)
+			fakeAPI.deletedHookIds = append(fakeAPI.deletedHookIds, strings.TrimPrefix(request.URL.Path, "/repos/davidh16/political-spotlight/hooks/"))
+
+			responseWriter.WriteHeader(http.StatusNoContent)
 		case "/repos/davidh16/political-spotlight/hooks/5/config":
 			assert.Equal(t, "Bearer ghs_test", request.Header.Get("Authorization"))
 			assert.Equal(t, http.MethodPatch, request.Method)
@@ -283,4 +290,25 @@ func TestGithubAppClient_Success_WhenRepositoryWebhookIsCreated(t *testing.T) {
 			"secret":       "github-webhook-secret",
 		},
 	}, fakeAPI.lastHookCreateBody)
+}
+
+func TestGithubAppClient_Success_WhenRepositoryWebhookIsDeleted(t *testing.T) {
+	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+		repositoryHooksJSON: `[
+			{"id":4,"config":{"url":"https://old-tunnel.trycloudflare.com/api/v1/webhooks/github"}},
+			{"id":5,"config":{"url":"https://relay.example.workers.dev/api/v1/webhooks/github"}}
+		]`,
+	}
+	githubServer := newFakeGithubServer(t, fakeAPI)
+
+	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
+	require.NoError(t, err)
+
+	err = githubAppClient.DeleteRepositoryWebhook(context.Background(), "davidh16/political-spotlight", "https://relay.example.workers.dev/api/v1/webhooks/github")
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]any{"repository_hooks": "write"}, fakeAPI.lastAccessTokenBody["permissions"])
+	assert.Equal(t, []string{"5"}, fakeAPI.deletedHookIds)
 }

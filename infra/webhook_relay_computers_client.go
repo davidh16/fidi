@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const webhookRelayComputersPath = "/relay/computers"
+const (
+	webhookRelayComputersPath      = "/relay/computers"
+	webhookRelayComputerLabelsPath = "/relay/computer-labels"
+)
 
 const webhookRelayComputersRequestTimeout = 15 * time.Second
 
@@ -36,6 +39,8 @@ type WebhookRelayComputersClientInterface interface {
 	ListRelayComputers(ctx context.Context, relayURL string, relaySecret string) ([]RelayComputer, error)
 	// RemoveRelayComputer returns ErrRelayComputerNotFound when no computer has relayComputerId.
 	RemoveRelayComputer(ctx context.Context, relayURL string, relaySecret string, relayComputerId string) error
+	// DeleteRelayComputerLabels deletes the label group "Computer" from Linear. The relay refuses while it has a computer.
+	DeleteRelayComputerLabels(ctx context.Context, relayURL string, relaySecret string) error
 }
 
 // WebhookRelayComputersClient reads and changes the registry of the computers in the relay.
@@ -104,4 +109,31 @@ func (computersClient *WebhookRelayComputersClient) RemoveRelayComputer(ctx cont
 	default:
 		return fmt.Errorf("the webhook relay refused to remove the computer (status %d)", removeResponse.StatusCode)
 	}
+}
+
+func (computersClient *WebhookRelayComputersClient) DeleteRelayComputerLabels(ctx context.Context, relayURL string, relaySecret string) error {
+	deleteLabelsRequest, err := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimSuffix(relayURL, "/")+webhookRelayComputerLabelsPath, nil)
+	if err != nil {
+		return err
+	}
+
+	deleteLabelsRequest.Header.Set("Authorization", "Bearer "+relaySecret)
+
+	deleteLabelsResponse, err := computersClient.httpClient.Do(deleteLabelsRequest)
+	if err != nil {
+		return fmt.Errorf("delete the computer labels through the webhook relay: %w", err)
+	}
+	defer deleteLabelsResponse.Body.Close()
+
+	refusalReason, _ := io.ReadAll(io.LimitReader(deleteLabelsResponse.Body, maxWebhookRelayRefusalBytes))
+
+	if deleteLabelsResponse.StatusCode != http.StatusNoContent {
+		return fmt.Errorf(
+			"the webhook relay did not delete the computer labels (status %d): %s",
+			deleteLabelsResponse.StatusCode,
+			strings.TrimSpace(string(refusalReason)),
+		)
+	}
+
+	return nil
 }

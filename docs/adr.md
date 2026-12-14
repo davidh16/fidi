@@ -957,3 +957,22 @@
 - Why: The person must see which computers share the relay, and must remove a computer that is deleted or lost.
 - Why: The dialog removes this computer too, so the person can leave the relay before they delete Fidi.
 - Effect: A removed computer cannot join again with its old computer ID.
+
+## ADR-069: Fidi deletes the relay when no computer uses it
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `menubar/computer_menu.go`, `services/webhook_relay/`, `infra/`, `relay/src/webhook_relay.js`.
+- Decision: When the relay has no computer, Setup > Computers… shows a Delete button. Fidi then deletes the Worker from Cloudflare and the stored relay, and restarts.
+- Decision: The person can also delete the GitHub webhooks and the Linear labels. This choice is optional.
+- Decision: Fidi deletes the Linear labels through the relay, before it deletes the Worker. The relay deletes the label group "Computer" and its labels.
+- Decision: The relay refuses to delete the labels while it has a computer.
+- Decision: Fidi deletes the relay webhook of each project on this computer. It deletes only a webhook whose address is the relay address.
+- Decision: A failed delete of the labels or of a webhook does not stop the delete. Fidi lists the items that it did not delete.
+- Decision: A failed delete of the Worker stops the delete. Fidi keeps the stored relay, so the person can try again.
+- Decision: When Fidi has no Cloudflare API token, it deletes the stored relay and lists the Worker as not deleted.
+- Decision: The relay does not create the label group again when it has no computer.
+- Why: A person who stops using Fidi must be able to remove all that it made. A person who sets up a new relay can keep the webhooks and labels.
+- Why: Only the relay has the Linear tokens. After the Worker is deleted, Fidi cannot delete the labels.
+- Why: Fidi does not know the projects of computers that were removed earlier.
+- Effect: The webhooks of the projects of removed computers stay in GitHub. The person deletes them by hand.

@@ -36,6 +36,7 @@ type fakeCloudflareClient struct {
 	deployedMigrationTag string
 	workerUploads        []*infra.CloudflareWorkerUpload
 	enabledWorkerNames   []string
+	deletedWorkerNames   []string
 }
 
 func (fakeCloudflare *fakeCloudflareClient) ListAccountIds(ctx context.Context, apiToken string) ([]string, error) {
@@ -92,6 +93,7 @@ func (fakeCloudflare *fakeCloudflareClient) EnableWorkerOnWorkersSubdomain(ctx c
 type fakeGithubAppClient struct {
 	repositoryWebhookErr           error
 	repositoryWebhooksByRepository map[string]*infra.GithubRepositoryWebhook
+	repositoryWebhookDeleteErr     error
 	appInstallPageURL              string
 	appNotInstalled                bool
 }
@@ -122,11 +124,32 @@ func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Conte
 	return nil
 }
 
+func (fakeCloudflare *fakeCloudflareClient) DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error {
+	fakeCloudflare.mutex.Lock()
+	defer fakeCloudflare.mutex.Unlock()
+
+	fakeCloudflare.deletedWorkerNames = append(fakeCloudflare.deletedWorkerNames, workerName)
+
+	return nil
+}
+
 // fakeWebhookRelayComputersClient keeps the computers of the relay, and records the relay URL and secret of each request.
 type fakeWebhookRelayComputersClient struct {
 	relayComputers   []infra.RelayComputer
 	requestRelayURLs []string
 	requestSecrets   []string
+	labelsDeleteErr  error
+	labelsDeleted    bool
+}
+
+func (fakeComputersClient *fakeWebhookRelayComputersClient) DeleteRelayComputerLabels(ctx context.Context, relayURL string, relaySecret string) error {
+	if fakeComputersClient.labelsDeleteErr != nil {
+		return fakeComputersClient.labelsDeleteErr
+	}
+
+	fakeComputersClient.labelsDeleted = true
+
+	return nil
 }
 
 func (fakeComputersClient *fakeWebhookRelayComputersClient) ListRelayComputers(ctx context.Context, relayURL string, relaySecret string) ([]infra.RelayComputer, error) {
@@ -148,6 +171,18 @@ func (fakeComputersClient *fakeWebhookRelayComputersClient) RemoveRelayComputer(
 	}
 
 	return infra.ErrRelayComputerNotFound
+}
+
+func (fakeGithubApp *fakeGithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
+	if fakeGithubApp.repositoryWebhookDeleteErr != nil {
+		return fakeGithubApp.repositoryWebhookDeleteErr
+	}
+
+	if repositoryWebhook := fakeGithubApp.repositoryWebhooksByRepository[githubRepository]; repositoryWebhook != nil && repositoryWebhook.URL == webhookURL {
+		delete(fakeGithubApp.repositoryWebhooksByRepository, githubRepository)
+	}
+
+	return nil
 }
 
 type webhookRelayTestSetup struct {
@@ -639,4 +674,76 @@ func TestRemoveRelayComputer_NotFound_WhenComputerIsUnknown(t *testing.T) {
 	var businessError *services.BusinessError
 	require.ErrorAs(t, err, &businessError)
 	assert.Equal(t, sentinel_errors.RelayComputerNotFoundErrCategory, businessError.ErrorCategory)
+}
+
+func TestDeleteWebhookRelay_Success_WhenOnlyTheWorkerIsDeleted(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	createTestProject(t, testSetup, "davidh16/political-spotlight")
+	setUpTestWebhookRelay(t, testSetup)
+	testSetup.fakeComputersClient.relayComputers = nil
+
+	deleteResult, err := testSetup.webhookRelayService.DeleteWebhookRelay(context.Background(), &webhookRelayServicePackage.DeleteWebhookRelayInput{})
+	require.NoError(t, err)
+
+	assert.Empty(t, deleteResult.LeftOverItems)
+	assert.Equal(t, []string{"coding-agent-bridge-relay"}, testSetup.fakeCloudflare.deletedWorkerNames)
+	assert.False(t, testSetup.fakeComputersClient.labelsDeleted)
+	assert.Contains(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository, "davidh16/political-spotlight")
+
+	webhookRelay, err := testSetup.testDependencies.CentralRepo.WebhookRelayReadRepo.GetWebhookRelay(context.Background())
+	require.NoError(t, err)
+	assert.Nil(t, webhookRelay)
+}
+
+func TestDeleteWebhookRelay_Success_WhenEverythingIsDeleted(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	createTestProject(t, testSetup, "davidh16/political-spotlight")
+	setUpTestWebhookRelay(t, testSetup)
+	testSetup.fakeComputersClient.relayComputers = nil
+
+	deleteResult, err := testSetup.webhookRelayService.DeleteWebhookRelay(context.Background(), &webhookRelayServicePackage.DeleteWebhookRelayInput{
+		DeletesGithubWebhooksAndLinearLabels: true,
+	})
+	require.NoError(t, err)
+
+	assert.Empty(t, deleteResult.LeftOverItems)
+	assert.True(t, testSetup.fakeComputersClient.labelsDeleted)
+	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+	assert.Equal(t, []string{"coding-agent-bridge-relay"}, testSetup.fakeCloudflare.deletedWorkerNames)
+}
+
+func TestDeleteWebhookRelay_Success_WhenLabelsAndWebhooksFail(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	createTestProject(t, testSetup, "davidh16/political-spotlight")
+	setUpTestWebhookRelay(t, testSetup)
+	testSetup.fakeComputersClient.relayComputers = nil
+	testSetup.fakeComputersClient.labelsDeleteErr = errors.New("Linear is down")
+	testSetup.claudeGithubApp.repositoryWebhookDeleteErr = errors.New("GitHub is down")
+	testSetup.codexGithubApp.repositoryWebhookDeleteErr = errors.New("GitHub is down")
+
+	deleteResult, err := testSetup.webhookRelayService.DeleteWebhookRelay(context.Background(), &webhookRelayServicePackage.DeleteWebhookRelayInput{
+		DeletesGithubWebhooksAndLinearLabels: true,
+	})
+	require.NoError(t, err)
+
+	leftOverItemDescriptions := []string{}
+	for _, leftOverItem := range deleteResult.LeftOverItems {
+		leftOverItemDescriptions = append(leftOverItemDescriptions, leftOverItem.ItemDescription)
+	}
+
+	assert.Equal(t, []string{"The Computer labels in Linear", "The relay webhook of davidh16/political-spotlight"}, leftOverItemDescriptions)
+	assert.Equal(t, []string{"coding-agent-bridge-relay"}, testSetup.fakeCloudflare.deletedWorkerNames)
+}
+
+func TestDeleteWebhookRelay_BadRequest_WhenComputersUseTheRelay(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	setUpTestWebhookRelay(t, testSetup)
+
+	_, err := testSetup.webhookRelayService.DeleteWebhookRelay(context.Background(), &webhookRelayServicePackage.DeleteWebhookRelayInput{})
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.WebhookRelayHasComputersErrCategory, businessError.ErrorCategory)
+	assert.Empty(t, testSetup.fakeCloudflare.deletedWorkerNames)
+	testSetup.storedWebhookRelay(t)
 }

@@ -30,6 +30,8 @@ type CloudflareClientInterface interface {
 	GetWorkerMigrationTag(ctx context.Context, apiToken string, accountId string, workerName string) (string, error)
 	UploadWorker(ctx context.Context, apiToken string, accountId string, workerName string, workerUpload *CloudflareWorkerUpload) error
 	EnableWorkerOnWorkersSubdomain(ctx context.Context, apiToken string, accountId string, workerName string) error
+	// DeleteWorker deletes the Worker and the data of its Durable Objects. A Worker that does not exist counts as deleted.
+	DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error
 }
 
 // CloudflareWorkerUpload is one ES module Worker with its settings.
@@ -235,6 +237,25 @@ func (cloudflareClient *CloudflareClient) EnableWorkerOnWorkersSubdomain(ctx con
 		bytes.NewReader(requestBody),
 		nil,
 	)
+}
+
+func (cloudflareClient *CloudflareClient) DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error {
+	err := cloudflareClient.doCloudflareRequest(
+		ctx,
+		http.MethodDelete,
+		"/accounts/"+accountId+"/workers/scripts/"+workerName+"?force=true",
+		apiToken,
+		"",
+		nil,
+		nil,
+	)
+
+	var cloudflareAPIError *CloudflareAPIError
+	if errors.As(err, &cloudflareAPIError) && (cloudflareAPIError.StatusCode == http.StatusNotFound || cloudflareAPIError.hasErrorCode(cloudflareNotFoundErrorCode)) {
+		return nil
+	}
+
+	return err
 }
 
 // doCloudflareRequest sends one request, and decodes the "result" of the answer into resultBody. A nil resultBody skips the result.

@@ -9,6 +9,7 @@ const bridgeConnectPath = "/relay/connect";
 // GET lists the computers. DELETE on the path of one computer removes it.
 const computersPath = "/relay/computers";
 const computerPathPattern = /^\/relay\/computers\/([A-Za-z0-9-]{1,64})$/;
+const computerLabelsPath = "/relay/computer-labels";
 const webhookRelayObjectName = "webhook-relay";
 
 // A Durable Object SQLite row holds at most 2 MB, so the body must stay below it with its headers.
@@ -62,7 +63,7 @@ export default {
     const requestPath = new URL(request.url).pathname;
     const webhookRelay = env.WEBHOOK_RELAY.get(env.WEBHOOK_RELAY.idFromName(webhookRelayObjectName));
 
-    if (requestPath === computersPath || computerPathPattern.test(requestPath)) {
+    if (requestPath === computersPath || requestPath === computerLabelsPath || computerPathPattern.test(requestPath)) {
       if (!bridgeIsAuthorized(request, env.RELAY_SECRET)) {
         return new Response("Unauthorized.", { status: 401 });
       }
@@ -198,7 +199,11 @@ export class WebhookRelay {
       return this.removeComputer(removedComputerId);
     }
 
-    if (requestPath === computersPath || removedComputerId) {
+    if (requestPath === computerLabelsPath && request.method === "DELETE") {
+      return this.deleteComputerLabels();
+    }
+
+    if (requestPath === computersPath || requestPath === computerLabelsPath || removedComputerId) {
       return new Response("Method not allowed.", { status: 405 });
     }
 
@@ -916,9 +921,20 @@ export class WebhookRelay {
       return;
     }
 
-    const computerLabelGroup = await this.findOrCreateComputerLabelGroup(labelAgentKind);
-    const computerLabels = computerLabelGroup.children.nodes;
+    const computerCount = this.ctx.storage.sql.exec("SELECT COUNT(*) AS computer_count FROM computers").one().computer_count;
     const removedComputerLabels = this.ctx.storage.sql.exec("SELECT linear_label_uuid FROM removed_computer_labels").toArray();
+    let computerLabelGroup = await this.findComputerLabelGroup(labelAgentKind);
+
+    if (!computerLabelGroup && computerCount === 0) {
+      this.ctx.storage.sql.exec("DELETE FROM removed_computer_labels");
+      return;
+    }
+
+    if (!computerLabelGroup) {
+      computerLabelGroup = await this.createComputerLabelGroup(labelAgentKind);
+    }
+
+    const computerLabels = computerLabelGroup.children.nodes;
 
     // A label that is no longer in the group needs no delete.
     for (const removedComputerLabel of removedComputerLabels) {
@@ -932,6 +948,7 @@ export class WebhookRelay {
 
       this.ctx.storage.sql.exec("DELETE FROM removed_computer_labels WHERE linear_label_uuid = ?", removedComputerLabel.linear_label_uuid);
     }
+
     const computers = this.ctx.storage.sql.exec("SELECT id, name, linear_label_uuid FROM computers ORDER BY name").toArray();
 
     for (const computer of computers) {
@@ -960,7 +977,47 @@ export class WebhookRelay {
     }
   }
 
-  async findOrCreateComputerLabelGroup(labelAgentKind) {
+  // deleteComputerLabels deletes the label group "Computer" and its labels from Linear. It refuses while the relay has a computer.
+  async deleteComputerLabels() {
+    const computerCount = this.ctx.storage.sql.exec("SELECT COUNT(*) AS computer_count FROM computers").one().computer_count;
+    if (computerCount > 0) {
+      return new Response("The relay still has computers. Remove them first.", { status: 409 });
+    }
+
+    const labelAgentKind = this.labelAgentKind();
+    if (!labelAgentKind) {
+      return new Response(null, { status: 204 });
+    }
+
+    try {
+      const computerLabelGroup = await this.findComputerLabelGroup(labelAgentKind);
+
+      for (const computerLabel of computerLabelGroup?.children.nodes ?? []) {
+        await this.requestLinear(
+          labelAgentKind,
+          `mutation($labelUuid: String!) { issueLabelDelete(id: $labelUuid) { success } }`,
+          { labelUuid: computerLabel.id },
+        );
+      }
+
+      if (computerLabelGroup) {
+        await this.requestLinear(
+          labelAgentKind,
+          `mutation($labelUuid: String!) { issueLabelDelete(id: $labelUuid) { success } }`,
+          { labelUuid: computerLabelGroup.id },
+        );
+      }
+    } catch (err) {
+      return new Response(`Linear did not delete the labels: ${err.message}`, { status: 502 });
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM removed_computer_labels");
+
+    return new Response(null, { status: 204 });
+  }
+
+  // findComputerLabelGroup returns the label group "Computer" of the workspace with its labels, or null.
+  async findComputerLabelGroup(labelAgentKind) {
     const foundLabels = await this.requestLinear(
       labelAgentKind,
       `query($groupName: String!) {
@@ -971,11 +1028,10 @@ export class WebhookRelay {
       { groupName: computerLabelGroupName },
     );
 
-    const workspaceLabelGroup = foundLabels.issueLabels.nodes.find((foundLabel) => !foundLabel.team);
-    if (workspaceLabelGroup) {
-      return workspaceLabelGroup;
-    }
+    return foundLabels.issueLabels.nodes.find((foundLabel) => !foundLabel.team) ?? null;
+  }
 
+  async createComputerLabelGroup(labelAgentKind) {
     const createdLabelGroup = await this.requestLinear(
       labelAgentKind,
       `mutation($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { issueLabel { id } } }`,

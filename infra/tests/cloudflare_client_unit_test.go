@@ -187,3 +187,24 @@ func TestCloudflareClient_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
 
 	assert.JSONEq(t, `{"enabled":true,"previews_enabled":false}`, string(receivedBodies["POST /accounts/account-1/workers/scripts/relay-worker/subdomain"]))
 }
+
+func TestCloudflareClient_Success_WhenWorkerIsDeleted(t *testing.T) {
+	cloudflareServer, receivedRequests, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
+		"DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay": successfulCloudflareAnswer(`null`),
+	})
+
+	err := infra.NewCloudflareClient(cloudflareServer.URL).DeleteWorker(context.Background(), testCloudflareToken, "account-1", "coding-agent-bridge-relay")
+	require.NoError(t, err)
+
+	assert.Equal(t, "true", receivedRequests["DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay"].URL.Query().Get("force"))
+}
+
+func TestCloudflareClient_Success_WhenDeletedWorkerDoesNotExist(t *testing.T) {
+	cloudflareServer, _, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
+		"DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay": failedCloudflareAnswer(http.StatusNotFound, 10007, "workers.api.error.script_not_found"),
+	})
+
+	err := infra.NewCloudflareClient(cloudflareServer.URL).DeleteWorker(context.Background(), testCloudflareToken, "account-1", "coding-agent-bridge-relay")
+
+	assert.NoError(t, err)
+}

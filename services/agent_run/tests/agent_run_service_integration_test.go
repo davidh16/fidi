@@ -70,6 +70,10 @@ func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Conte
 	return nil
 }
 
+func (fakeGithubApp *fakeGithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
+	return nil
+}
+
 // fakeAgentCLIClient records each request. It waits for releaseRun when releaseRun is set, or until ctx ends.
 type fakeAgentCLIClient struct {
 	agentRunRequests chan infra.AgentRunRequest

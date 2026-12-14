@@ -46,6 +46,8 @@ type GithubAppClientInterface interface {
 	IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error)
 	// SetRepositoryWebhook points the repository webhook with the same URL path at repositoryWebhook.URL, or creates one.
 	SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *GithubRepositoryWebhook) error
+	// DeleteRepositoryWebhook deletes each webhook of githubRepository whose address is webhookURL.
+	DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error
 }
 
 // GithubRepositoryWebhook is a webhook of one repository. Events apply only to a new webhook.
@@ -283,6 +285,40 @@ func (githubAppClient *GithubAppClient) SetRepositoryWebhook(ctx context.Context
 		Config: hookConfig,
 	}, nil); err != nil {
 		return fmt.Errorf("create the webhook of %s: %w", githubRepository, err)
+	}
+
+	return nil
+}
+
+// DeleteRepositoryWebhook needs the repository permission "Webhooks: write" on the app.
+func (githubAppClient *GithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
+	webhookToken, err := githubAppClient.createRepositoryToken(ctx, githubRepository, map[string]string{
+		"repository_hooks": "write",
+	})
+	if err != nil {
+		return err
+	}
+
+	var repositoryHooks []githubRepositoryHookResponse
+	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/hooks", webhookToken.Token, nil, &repositoryHooks); err != nil {
+		return fmt.Errorf("list the webhooks of %s: %w", githubRepository, err)
+	}
+
+	for _, repositoryHook := range repositoryHooks {
+		if repositoryHook.Config.URL != webhookURL {
+			continue
+		}
+
+		if err := githubAppClient.doJSON(
+			ctx,
+			http.MethodDelete,
+			fmt.Sprintf("/repos/%s/hooks/%d", githubRepository, repositoryHook.Id),
+			webhookToken.Token,
+			nil,
+			nil,
+		); err != nil {
+			return fmt.Errorf("delete the webhook of %s: %w", githubRepository, err)
+		}
 	}
 
 	return nil

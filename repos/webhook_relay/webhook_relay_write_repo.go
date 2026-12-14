@@ -10,6 +10,7 @@ import (
 
 type WebhookRelayWriteRepoInterface interface {
 	SaveWebhookRelay(ctx context.Context, webhookRelay *webhookRelayModel.WebhookRelay) error
+	DeleteWebhookRelay(ctx context.Context, webhookRelayUuid string) error
 }
 
 type WebhookRelayWriteRepo struct {
@@ -25,4 +26,8 @@ func NewWebhookRelayWriteRepo(database *gorm.DB) *WebhookRelayWriteRepo {
 // SaveWebhookRelay creates the relay, or updates it when its UUID exists.
 func (webhookRelayWriteRepo *WebhookRelayWriteRepo) SaveWebhookRelay(ctx context.Context, webhookRelay *webhookRelayModel.WebhookRelay) error {
 	return webhookRelayWriteRepo.database.WithContext(ctx).Save(webhookRelay).Error
+}
+
+func (webhookRelayWriteRepo *WebhookRelayWriteRepo) DeleteWebhookRelay(ctx context.Context, webhookRelayUuid string) error {
+	return webhookRelayWriteRepo.database.WithContext(ctx).Delete(&webhookRelayModel.WebhookRelay{}, "uuid = ?", webhookRelayUuid).Error
 }

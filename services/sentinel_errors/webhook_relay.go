@@ -22,4 +22,9 @@ const (
 	RelayComputerNotFoundErrMessage  = "The relay has no computer with this ID. Another computer may have removed it."
 
 	RelayComputersRequestFailedErrCategory = "RELAY_COMPUTERS_REQUEST_FAILED"
+
+	WebhookRelayHasComputersErrCategory = "WEBHOOK_RELAY_HAS_COMPUTERS"
+	WebhookRelayHasComputersErrMessage  = "Computers still use the relay. Remove them first."
+
+	WebhookRelayDeleteFailedErrCategory = "WEBHOOK_RELAY_DELETE_FAILED"
 )

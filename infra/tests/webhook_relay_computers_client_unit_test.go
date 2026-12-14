@@ -28,6 +28,8 @@ func newFakeRelayComputersServer(t *testing.T) (*httptest.Server, *[]string) {
 		case relayRequest.Method == http.MethodGet && relayRequest.URL.Path == "/relay/computers":
 			responseWriter.Header().Set("Content-Type", "application/json")
 			_, _ = responseWriter.Write([]byte(`{"computers":[{"id":"computer-mac","name":"mac","projects":[{"linearProjectUuid":"linear-project-1","githubRepository":"davidh16/fidi"}],"connected":true,"lastSeenAtMs":1765000000000}]}`))
+		case relayRequest.Method == http.MethodDelete && relayRequest.URL.Path == "/relay/computer-labels":
+			http.Error(responseWriter, "The relay still has computers. Remove them first.", http.StatusConflict)
 		case relayRequest.Method == http.MethodDelete && relayRequest.URL.Path == "/relay/computers/computer-mac":
 			*removedComputerIds = append(*removedComputerIds, "computer-mac")
 			responseWriter.WriteHeader(http.StatusNoContent)
@@ -77,4 +79,13 @@ func TestWebhookRelayComputersClient_Failure_WhenSecretIsWrong(t *testing.T) {
 	_, err := infra.NewWebhookRelayComputersClient().ListRelayComputers(context.Background(), fakeRelayServer.URL, "wrong-secret")
 
 	assert.ErrorContains(t, err, "status 401")
+}
+
+func TestWebhookRelayComputersClient_Failure_WhenLabelsAreDeletedWhileComputersRemain(t *testing.T) {
+	fakeRelayServer, _ := newFakeRelayComputersServer(t)
+
+	err := infra.NewWebhookRelayComputersClient().DeleteRelayComputerLabels(context.Background(), fakeRelayServer.URL, testWebhookRelaySecret)
+
+	assert.ErrorContains(t, err, "status 409")
+	assert.ErrorContains(t, err, "Remove them first.")
 }

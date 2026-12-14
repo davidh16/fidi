@@ -83,6 +83,9 @@ type WebhookRelayServiceInterface interface {
 	ListRelayComputers(ctx context.Context) ([]infra.RelayComputer, error)
 	// RemoveRelayComputer removes a computer from the relay. The relay refuses its connections from then on.
 	RemoveRelayComputer(ctx context.Context, input *RemoveRelayComputerInput) error
+	// DeleteWebhookRelay deletes the Worker and the stored relay. It refuses while a computer uses the relay.
+	// A failed delete of a GitHub webhook or of the Linear labels does not stop it. The result lists them.
+	DeleteWebhookRelay(ctx context.Context, input *DeleteWebhookRelayInput) (*DeleteWebhookRelayResult, error)
 }
 
 type WebhookRelayService struct {
@@ -485,6 +488,111 @@ func (webhookRelayService *WebhookRelayService) RemoveRelayComputer(ctx context.
 	webhookRelayService.appLogger.Info().Str("relay_computer_id", input.RelayComputerId).Msg("computer removed from the webhook relay")
 
 	return nil
+}
+
+func (webhookRelayService *WebhookRelayService) DeleteWebhookRelay(ctx context.Context, input *DeleteWebhookRelayInput) (*DeleteWebhookRelayResult, error) {
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil {
+		return nil, services.NotFound(
+			sentinel_errors.WebhookRelayNotSetUpErrCategory,
+			sentinel_errors.WebhookRelayNotSetUpErrMessage,
+			nil,
+		)
+	}
+
+	relayComputers, err := webhookRelayService.webhookRelayComputersClient.ListRelayComputers(ctx, webhookRelay.WorkerURL, webhookRelay.RelaySecret)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.RelayComputersRequestFailedErrCategory, err)
+	}
+
+	if len(relayComputers) > 0 {
+		return nil, services.BadRequest(
+			sentinel_errors.WebhookRelayHasComputersErrCategory,
+			sentinel_errors.WebhookRelayHasComputersErrMessage,
+			nil,
+		)
+	}
+
+	deleteResult := &DeleteWebhookRelayResult{}
+
+	if input.DeletesGithubWebhooksAndLinearLabels {
+		if err := webhookRelayService.webhookRelayComputersClient.DeleteRelayComputerLabels(ctx, webhookRelay.WorkerURL, webhookRelay.RelaySecret); err != nil {
+			deleteResult.LeftOverItems = append(deleteResult.LeftOverItems, LeftOverRelayItem{
+				ItemDescription: "The Computer labels in Linear",
+				DeleteErr:       err,
+			})
+		}
+
+		projects, err := webhookRelayService.projectReadRepo.ListProjects(ctx)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+		}
+
+		githubAppClientsByAgentKind := webhookRelayService.githubAppClientRegistry.GithubAppClientsByAgentKind()
+
+		for _, project := range projects {
+			githubAppErrors := []error{}
+			githubWebhookDeleted := false
+
+			// The first GitHub App that can delete the webhook deletes it.
+			for _, githubAppAgentKind := range slices.Sorted(maps.Keys(githubAppClientsByAgentKind)) {
+				err := githubAppClientsByAgentKind[githubAppAgentKind].DeleteRepositoryWebhook(ctx, project.GithubRepository, webhookRelay.WorkerURL+githubWebhookPath)
+				if err == nil {
+					githubWebhookDeleted = true
+					break
+				}
+
+				githubAppErrors = append(githubAppErrors, fmt.Errorf("GitHub App of %s: %w", githubAppAgentKind, err))
+			}
+
+			if !githubWebhookDeleted {
+				deleteResult.LeftOverItems = append(deleteResult.LeftOverItems, LeftOverRelayItem{
+					ItemDescription: "The relay webhook of " + project.GithubRepository,
+					DeleteErr:       errors.Join(append(githubAppErrors, errors.New("no GitHub App deleted the webhook"))...),
+				})
+
+				continue
+			}
+
+			if err := webhookRelayService.projectWriteRepo.UpdateProjectGithubWebhookSet(ctx, project.GithubRepository, false); err != nil {
+				return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+			}
+		}
+	}
+
+	cloudflareAPIToken := os.Getenv(cloudflareAPITokenSettingName)
+	if cloudflareAPIToken == "" {
+		deleteResult.LeftOverItems = append(deleteResult.LeftOverItems, LeftOverRelayItem{
+			ItemDescription: "The Worker " + webhookRelayWorkerName + " in Cloudflare",
+			DeleteErr:       errors.New("Fidi has no Cloudflare API token"),
+		})
+	}
+
+	if cloudflareAPIToken != "" {
+		if err := webhookRelayService.cloudflareClient.DeleteWorker(
+			ctx,
+			cloudflareAPIToken,
+			webhookRelay.CloudflareAccountId,
+			webhookRelayWorkerName,
+		); err != nil {
+			return nil, services.Internal(sentinel_errors.WebhookRelayDeleteFailedErrCategory, err)
+		}
+	}
+
+	if err := webhookRelayService.webhookRelayWriteRepo.DeleteWebhookRelay(ctx, webhookRelay.Uuid); err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	webhookRelayService.appLogger.Info().
+		Bool("deletes_github_webhooks_and_linear_labels", input.DeletesGithubWebhooksAndLinearLabels).
+		Int("left_over_items", len(deleteResult.LeftOverItems)).
+		Msg("webhook relay deleted")
+
+	return deleteResult, nil
 }
 
 // buildWebhookRelayAddresses gives a Linear address to each agent, also to an agent with no Linear app yet, because the person enters it when they create the app.
