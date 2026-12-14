@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/davidh16/fidi/bridge_data"
+	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
@@ -23,6 +24,8 @@ const (
 type BridgeSettingsClientInterface interface {
 	// ReadSetting returns the value that the running bridge has for settingName. An unset setting gives "".
 	ReadSetting(settingName string) string
+	// SetProcessSetting gives settingName the value settingValue in the running bridge. ReadSetting then returns it. The settings file does not change.
+	SetProcessSetting(settingName string, settingValue string) error
 	// SaveBridgeSettings adds settingValuesByName to the settings file, and keeps its other settings.
 	// The settings take effect at the next start of the bridge.
 	SaveBridgeSettings(settingValuesByName map[string]string) error
@@ -34,9 +37,16 @@ type BridgeSettingsClientInterface interface {
 	LoadComputerIdentity() (*bridge_data.ComputerIdentity, error)
 	// ForgetComputerId removes the ID of this computer. LoadComputerIdentity then makes a new ID. The name stays.
 	ForgetComputerId() error
+	// ReadGithubAppPrivateKey returns the key file of the GitHub App of agentKind. A missing file gives keyFileExists false and no error.
+	ReadGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum) (privateKeyText string, keyFileExists bool, err error)
+	// SaveGithubAppPrivateKey writes privateKeyText into the key file of the GitHub App of agentKind. Only the person can read the file.
+	SaveGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum, privateKeyText string) error
 	// InstalledFidiPaths returns the files and folders of Fidi on this computer that exist: the app, its menu entries, its logs and the data folder.
 	// A path that a setting moves out of the data folder is not in the list.
 	InstalledFidiPaths() ([]string, error)
+	HomeFolderPath() (string, error)
+	// DeleteFidiPath deletes the file or the folder at fidiPath, with all its content. A missing path is no error.
+	DeleteFidiPath(fidiPath string) error
 }
 
 // BridgeSettingsClient reads and writes the settings files of the bridge and the files of Fidi in the data folder.
@@ -48,6 +58,10 @@ func NewBridgeSettingsClient() *BridgeSettingsClient {
 
 func (bridgeSettingsClient *BridgeSettingsClient) ReadSetting(settingName string) string {
 	return os.Getenv(settingName)
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) SetProcessSetting(settingName string, settingValue string) error {
+	return os.Setenv(settingName, settingValue)
 }
 
 func (bridgeSettingsClient *BridgeSettingsClient) SaveBridgeSettings(settingValuesByName map[string]string) error {
@@ -158,6 +172,41 @@ func (bridgeSettingsClient *BridgeSettingsClient) ForgetComputerId() error {
 	return nil
 }
 
+func (bridgeSettingsClient *BridgeSettingsClient) ReadGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum) (privateKeyText string, keyFileExists bool, err error) {
+	githubAppSettings := bridge_data.GithubAppSettingsByAgentKind[agentKind]
+
+	privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
+	if err != nil {
+		return "", false, err
+	}
+
+	privateKeyBytes, err := os.ReadFile(privateKeyPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+
+	if err != nil {
+		return "", false, err
+	}
+
+	return string(privateKeyBytes), true, nil
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) SaveGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum, privateKeyText string) error {
+	githubAppSettings := bridge_data.GithubAppSettingsByAgentKind[agentKind]
+
+	privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(privateKeyPath), 0o700); err != nil {
+		return err
+	}
+
+	return os.WriteFile(privateKeyPath, []byte(privateKeyText), 0o600)
+}
+
 func (bridgeSettingsClient *BridgeSettingsClient) InstalledFidiPaths() ([]string, error) {
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
 	if err != nil {
@@ -178,4 +227,12 @@ func (bridgeSettingsClient *BridgeSettingsClient) InstalledFidiPaths() ([]string
 	}
 
 	return installedFidiPaths, nil
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) HomeFolderPath() (string, error) {
+	return os.UserHomeDir()
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) DeleteFidiPath(fidiPath string) error {
+	return os.RemoveAll(fidiPath)
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"time"
 
@@ -182,7 +181,7 @@ func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Co
 	}
 
 	// The token works in this run too, until the next start loads the settings file.
-	os.Setenv(cloudflareAPITokenSettingName, input.CloudflareAPIToken)
+	webhookRelayService.bridgeSettingsClient.SetProcessSetting(cloudflareAPITokenSettingName, input.CloudflareAPIToken)
 
 	setUpResult := &SetUpWebhookRelayResult{
 		WebhookRelayAddresses:           buildWebhookRelayAddresses(webhookRelay.WorkerURL),

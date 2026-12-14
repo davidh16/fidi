@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -392,7 +391,7 @@ func (githubWebhookService *GithubWebhookService) SaveAllowedGithubLogins(input 
 		return nil, services.Internal(sentinel_errors.AllowedGithubLoginsStorageFailedErrCategory, err)
 	}
 
-	if err := os.Setenv(allowedGithubLoginsSettingName, allowedGithubLoginsSetting); err != nil {
+	if err := githubWebhookService.bridgeSettingsClient.SetProcessSetting(allowedGithubLoginsSettingName, allowedGithubLoginsSetting); err != nil {
 		return nil, services.Internal(sentinel_errors.AllowedGithubLoginsStorageFailedErrCategory, err)
 	}
 

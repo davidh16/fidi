@@ -643,7 +643,7 @@ func (agentRunService *AgentRunService) SaveContextHandoffTokens(input *SaveCont
 		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
 	}
 
-	if err := os.Setenv(contextHandoffTokensSettingName, contextHandoffTokensSetting); err != nil {
+	if err := agentRunService.bridgeSettingsClient.SetProcessSetting(contextHandoffTokensSettingName, contextHandoffTokensSetting); err != nil {
 		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
 	}
 

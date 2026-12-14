@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -174,7 +173,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 		})
 	}
 
-	homeFolderPath, err := os.UserHomeDir()
+	homeFolderPath, err := uninstallService.bridgeSettingsClient.HomeFolderPath()
 	if err != nil {
 		return append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: "The files of Fidi",
@@ -193,7 +192,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 			continue
 		}
 
-		if err := os.RemoveAll(fidiPath); err != nil {
+		if err := uninstallService.bridgeSettingsClient.DeleteFidiPath(fidiPath); err != nil {
 			leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 				ItemDescription: fidiPath,
 				DeleteFailure:   err,

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -235,23 +233,12 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		return nil, services.Internal(sentinel_errors.GithubAppCreationFailedErrCategory, err)
 	}
 
-	githubAppSettings := bridge_data.GithubAppSettingsByAgentKind[agentKind]
-
-	privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
-	if err != nil {
-		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(privateKeyPath), 0o700); err != nil {
-		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
-	}
-
-	if err := os.WriteFile(privateKeyPath, []byte(createdGithubApp.PrivateKeyPEM), 0o600); err != nil {
+	if err := githubAppSetupService.bridgeSettingsClient.SaveGithubAppPrivateKey(agentKind, createdGithubApp.PrivateKeyPEM); err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 	}
 
 	githubAppSettingValuesByName := map[string]string{
-		githubAppSettings.AppIdSettingName: fmt.Sprint(createdGithubApp.Id),
+		bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName: fmt.Sprint(createdGithubApp.Id),
 	}
 
 	if githubAppSetupService.bridgeSettingsClient.ReadSetting(githubWebhookSecretSettingName) == "" {
@@ -263,7 +250,7 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		githubAppSettingValuesByName[githubWebhookSecretSettingName] = githubWebhookSecret
 
 		// The next setup in this run must not make a second secret.
-		os.Setenv(githubWebhookSecretSettingName, githubWebhookSecret)
+		githubAppSetupService.bridgeSettingsClient.SetProcessSetting(githubWebhookSecretSettingName, githubWebhookSecret)
 	}
 
 	if err := githubAppSetupService.bridgeSettingsClient.SaveBridgeSettings(githubAppSettingValuesByName); err != nil {

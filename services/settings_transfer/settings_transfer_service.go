@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -94,22 +93,15 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 		}
 	}
 
-	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
-		privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
-		if err != nil {
-			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
-		}
-
-		privateKeyBytes, err := os.ReadFile(privateKeyPath)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-
+	for agentKind := range bridge_data.GithubAppSettingsByAgentKind {
+		privateKeyText, keyFileExists, err := settingsTransferService.bridgeSettingsClient.ReadGithubAppPrivateKey(agentKind)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, fmt.Errorf("read the key of the GitHub app of %s: %w", agentKind, err))
 		}
 
-		transferFile.GithubAppPrivateKeysByAgentKind[string(agentKind)] = string(privateKeyBytes)
+		if keyFileExists {
+			transferFile.GithubAppPrivateKeysByAgentKind[string(agentKind)] = privateKeyText
+		}
 	}
 
 	webhookRelay, err := settingsTransferService.webhookRelayReadRepo.GetWebhookRelay(ctx)
@@ -200,22 +192,13 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 
 	importResult := &ImportSettingsResult{}
 
-	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
+	for agentKind := range bridge_data.GithubAppSettingsByAgentKind {
 		privateKeyText, fileHasKey := transferFile.GithubAppPrivateKeysByAgentKind[string(agentKind)]
 		if !fileHasKey {
 			continue
 		}
 
-		privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
-		if err != nil {
-			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
-		}
-
-		if err := os.MkdirAll(filepath.Dir(privateKeyPath), 0o700); err != nil {
-			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
-		}
-
-		if err := os.WriteFile(privateKeyPath, []byte(privateKeyText), 0o600); err != nil {
+		if err := settingsTransferService.bridgeSettingsClient.SaveGithubAppPrivateKey(agentKind, privateKeyText); err != nil {
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, fmt.Errorf("write the key of the GitHub app of %s: %w", agentKind, err))
 		}
 
@@ -243,7 +226,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 
 	// A restart of the bridge on Linux keeps the environment of the old bridge, so the import also sets the values there.
 	for settingName, settingValue := range importedSettingValuesByName {
-		os.Setenv(settingName, settingValue)
+		settingsTransferService.bridgeSettingsClient.SetProcessSetting(settingName, settingValue)
 	}
 
 	if err := settingsTransferService.bridgeSettingsClient.ForgetComputerId(); err != nil {
