@@ -705,7 +705,7 @@ export class WebhookRelay {
     this.insertRelayedWebhook(relayMessageWebhook(issueHandoverRequestPath, { issueUuid }), [fromComputerId]);
 
     const fromComputer = this.ctx.storage.sql.exec("SELECT name FROM computers WHERE id = ?", fromComputerId).toArray()[0];
-    await this.postIssueThoughtOrLogFailure(issueUuid, `This issue moves from ${fromComputer?.name ?? "a removed computer"} to ${toComputer.name}.`);
+    await this.postIssueActivityOrLogFailure(issueUuid, "thought", `This issue moves from ${fromComputer?.name ?? "a removed computer"} to ${toComputer.name}.`);
 
     if (this.ctx.getWebSockets(fromComputerId).length === 0) {
       await this.finishIssueMove(issueUuid, "");
@@ -777,11 +777,16 @@ export class WebhookRelay {
 
     const toComputer = this.ctx.storage.sql.exec("SELECT name FROM computers WHERE id = ?", issueMove.to_computer_id).toArray()[0];
     const handoffText = handoffDocument ? "It starts from the handoff of the old computer." : "The old computer sent no handoff.";
-    await this.postIssueThoughtOrLogFailure(issueUuid, `${toComputer?.name ?? "The new computer"} works on this issue now. ${handoffText}`);
+    await this.postIssueActivityOrLogFailure(
+      issueUuid,
+      "response",
+      `${toComputer?.name ?? "The new computer"} works on this issue now. ${handoffText} Write a message here to continue the work.`,
+    );
   }
 
-  // postIssueThoughtOrLogFailure posts a thought in the newest agent session of the issue, when the relay knows one.
-  async postIssueThoughtOrLogFailure(issueUuid, thoughtText) {
+  // postIssueActivityOrLogFailure posts in the newest agent session of the issue, when the relay knows one.
+  // A thought keeps the session active in Linear, and a response ends it.
+  async postIssueActivityOrLogFailure(issueUuid, activityType, activityText) {
     const newestSession = this.ctx.storage.sql.exec(
       "SELECT session_uuid, agent_kind FROM agent_sessions WHERE issue_uuid = ? ORDER BY created_at_ms DESC LIMIT 1",
       issueUuid,
@@ -791,7 +796,7 @@ export class WebhookRelay {
     }
 
     try {
-      await this.postAgentActivity(newestSession, { content: { type: "thought", body: thoughtText } });
+      await this.postAgentActivity(newestSession, { content: { type: activityType, body: activityText } });
     } catch (err) {
       console.error(err);
     }

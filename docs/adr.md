@@ -888,8 +888,9 @@
 - Decision: The move ends at the answer, after 10 minutes, or at once when the old computer is offline. The relay then stores the new owner.
 - Decision: At the end, the new computer gets the handoff on the path `/api/v1/relay/issue-handover`. Then it gets the webhooks of the issue that the old computer did not confirm, and then the waiting webhooks. Each of these webhooks gets a new ID after the ID of the handoff.
 - Decision: When the label changes again during a move, only the new computer of the move changes.
-- Decision: The relay posts a thought at the start and at the end of a move, in the newest session of the issue.
+- Decision: The relay posts a thought at the start of a move, and a response at the end. It posts them in the newest session of the issue.
 - Why: The person moves an issue with the label, because the label is visible in Linear.
+- Why: Linear shows a session as active after a thought, and as complete after a response. The new computer does no work until the person writes again.
 - Why: Linear sends an Issue webhook for each change of an issue. Some of these webhooks arrive before the relay adds its own label. So an issue without a label keeps its owner.
 - Why: The relay reads the labels from Linear, because the documentation of Linear does not list the fields of an Issue webhook.
 - Why: The new computer must continue from the work of the old computer. The handoff and the pushed branch hold that work.

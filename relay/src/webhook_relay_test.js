@@ -895,7 +895,11 @@ test("a new Computer label moves the issue with the handoff of the old computer"
     handoffDocument: "The tests pass. The README is next.",
   });
   assert.equal(storedIssueOwner(), "computer-linux");
-  assert.equal(fakeLinear.postedActivities[1].content.body, "linux-test works on this issue now. It starts from the handoff of the old computer.");
+  assert.equal(
+    fakeLinear.postedActivities[1].content.body,
+    "linux-test works on this issue now. It starts from the handoff of the old computer. Write a message here to continue the work.",
+  );
+  assert.equal(fakeLinear.postedActivities[1].content.type, "response");
 
   await postSignedLinearWebhook(sessionPromptedWebhook("Thanks."));
   assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentActivity.content.body, "Thanks.");
