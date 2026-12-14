@@ -15,14 +15,19 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/davidh16/fidi" alt="MIT License"></a>
 </p>
 
-Fidi is a menu bar app for macOS and a tray app for Linux. You assign or mention an agent on a Linear issue, as you do with a teammate. Fidi runs the agent on your computer, with your repositories, your tools and your agent subscriptions.
+Fidi is a menu bar app for macOS and a tray app for Linux with GNOME. It runs Claude Code and Codex agents on Linear issues.
 
-- **The agent works like a teammate.** It writes the code, pushes a branch and opens a pull request under its own name. It reports its steps and its questions in Linear.
-- **The conversation stays in one session.** Your replies in Linear and your review comments on the pull request go back to the same agent session. The agent remembers what it did.
-- **Long work does not break.** When the context of the agent gets full, or its usage limit gets near, the agent writes a handoff and continues. After a restart of your computer, Fidi continues the unfinished runs.
-- **Your computer stays closed.** Fidi has no public address and no open port. A small relay in your own Cloudflare account keeps the webhooks until Fidi collects them.
+You assign a Linear issue to an agent, or you mention the agent, as you do with a teammate. Fidi then runs the agent on your computer. The agent uses your repositories, your tools and your agent subscriptions.
+
+- Each agent has its own Linear app and its own GitHub App. Its answers, commits and pull requests show under its own name.
+- Your replies in Linear and your review comments on GitHub go back to the same agent session.
+- Your computer needs no public address and no open port.
+- Several computers can share one setup. A label in Linear tells which computer works on an issue.
 
 The name comes from Pheidippides, the runner who carried the message from Marathon to Athens.
+
+> [!WARNING]
+> The agents run with no permission checks. An agent can do on your computer all that you can do. Use Fidi only with repositories and people that you trust.
 
 ## How it works
 
@@ -33,11 +38,11 @@ The name comes from Pheidippides, the runner who carried the message from Marath
   </picture>
 </p>
 
-1. Linear and GitHub send webhooks to the relay. The relay is a Cloudflare Worker in your own account, on the free plan. It keeps each webhook until Fidi collects it.
-2. Fidi connects to the relay over an outgoing WebSocket. Your computer needs no public address and no open port. When your computer sleeps, the webhooks wait in the relay.
-3. Fidi starts the CLI of the agent in the git worktree of the issue. Each issue has its own worktree and its own branch, so agents on different issues do not interfere.
-4. Fidi sends each step of the agent to Linear: the commands, the file edits and the thoughts. The final message of the agent becomes its answer in Linear.
-5. The agent pushes its branch and opens the pull request on GitHub. Each agent has its own GitHub App and its own Linear app, so its commits, pull requests and answers show under its own name.
+1. Linear and GitHub send webhooks to the relay. The relay is a Cloudflare Worker in your own Cloudflare account, on the free plan. It keeps each webhook until Fidi collects it.
+2. Fidi connects to the relay over an outgoing WebSocket. When your computer sleeps, the webhooks wait in the relay for up to 7 days.
+3. Fidi starts the agent CLI (`claude` or `codex`) in the git worktree of the issue. Each issue has its own worktree and its own branch.
+4. Fidi sends each step of the agent to Linear: the commands, the file edits and the thoughts. The last message of the agent becomes its answer in Linear.
+5. The agent pushes its branch and opens the pull request on GitHub with its own GitHub App.
 
 ### The life of an issue
 
@@ -48,165 +53,280 @@ The name comes from Pheidippides, the runner who carried the message from Marath
   </picture>
 </p>
 
-## How agents keep their work
-
-An agent keeps one CLI session for each issue. Fidi continues that session for every new message, so the agent keeps what it knows about the issue.
-
-- **Replies in Linear:** a reply in the agent session continues its CLI session. A new mention of the same agent on the issue also continues it.
-- **Pull request comments:** comments, review comments and reviews go to the newest agent session of the issue. Fidi waits 10 seconds after the last comment, and then sends all of them to the agent together. So the agent sees the whole review before it starts.
-- **Questions:** when the issue is not clear, the agent asks in Linear and stops. Your answer continues the same session.
-- **One run at a time:** each issue has at most one run. A new message waits until the current run ends. Linear shows that it waits.
-
-### Handoffs
-
-A handoff is a document that the agent writes about its work: the goal, what is done, what is open, the decisions and the important files. Fidi uses a handoff in two cases.
-
-- **Full context:** after each run, Fidi reads the context size of the CLI session. When it reaches the context handoff limit of the agent, the agent writes a handoff. Then Fidi starts a fresh CLI session from the handoff, and the work continues there. The Linear agent session stays the same. Set the limit with **Setup > Context handoff limit for claude…** (and for codex).
-- **Usage limit:** when a run ends at 95% or more of the subscription usage of the agent, the agent writes a handoff, and Fidi posts it in Linear. Then you can delegate the issue to the other agent, and it starts from the handoff.
-
-### Usage limits, restarts and stops
-
-- **At the usage limit:** when a run stops at the usage limit, Fidi posts the reset time in Linear. One minute after the reset, the agent continues by itself. If you delegated the issue to the other agent in the meantime, the agent does not continue.
-- **Restart:** Fidi stores each run until it ends. When Fidi stops, it tells each interrupted agent session in Linear. At the next start, the agents check their worktrees and continue.
-- **Stop:** stop the agent session in Linear. Fidi stops the run of that session, and removes its waiting messages. The worktree and the CLI session stay, so a new message continues the work.
-
-## Warning
-
-The agents run with no permission checks. An agent can do on your computer what you can do. Use Fidi only with repositories and people that you trust.
-
-Fidi sends a pull request comment to an agent only when the comment comes from an allowed GitHub login. Keep this list short.
-
 ## Requirements
 
-- macOS 13 or later, on Apple Silicon or Intel. Or Linux with GNOME, for example Ubuntu 24.04 or later, on Intel/AMD or ARM. See [Linux](#linux).
-- `git` and the GitHub CLI `gh`.
+- macOS 13 or later, on Apple Silicon or Intel.
+- Or Linux with GNOME, on Intel/AMD or ARM. The release packages need Ubuntu 24.04 or later, or a system with libraries of the same age.
+- `git`, with access to your repositories.
+- The GitHub CLI `gh`. Fidi does not need a `gh` login.
 - The CLI of each agent that you use: `claude` for Claude Code, `codex` for Codex. Log in to each CLI first.
 - A Linear workspace in which you are an admin.
+- A GitHub account that can create GitHub Apps and install them on your repositories.
 - A free Cloudflare account.
 
 ## Install
+
+Run this command on macOS or on Linux:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/davidh16/fidi/main/scripts/install.sh | bash
 ```
 
-The same command works on macOS and on Linux. The script downloads the latest release and checks its checksum. On macOS, it puts `Fidi.app` in `~/Applications` and opens it. The helmet icon shows in the menu bar.
+The script downloads the latest release and checks its checksum. Then it stops a running Fidi, installs the new Fidi and starts it. Run the same command again to update Fidi. The runs that did not finish continue after the update.
 
-Run the same command again to update Fidi. Runs that did not finish continue after the update.
+### macOS
 
-Apple did not notarize the app. When you download `Fidi.zip` from a browser, macOS blocks the app. Then allow it in System Settings > Privacy & Security. The curl install does not have this problem.
+The script puts `Fidi.app` in `~/Applications`. The helmet icon shows in the menu bar. The script warns you when `git`, `gh`, `claude` or `codex` is missing.
+
+Apple did not notarize the app. When you download `Fidi.zip` from a browser, macOS blocks the app. Allow the app in System Settings > Privacy & Security. The install with `curl` does not have this problem.
 
 ### Linux
 
-The dialogs use the GTK 4, libadwaita and json-glib libraries of the system. Ubuntu with GNOME has them already. When one is missing, the script stops and shows the command that installs it. On Ubuntu or Debian:
+The script puts the program in `~/.local/bin/fidi`. It adds Fidi to the app grid and starts it. The white helmet shows in the top bar.
+
+The dialogs use the GTK 4, libadwaita and json-glib libraries of the system. Ubuntu with GNOME has them. When a library is missing, the script stops and shows this command:
 
 ```sh
 sudo apt install libgtk-4-1 libadwaita-1-0 libjson-glib-1.0-0
 ```
 
-The script puts the program in `~/.local/bin/fidi`, adds Fidi to the app grid, and starts it. The white helmet shows in the top bar.
-
-On GNOME, the tray icon needs the AppIndicator extension. Ubuntu has it already. On other distributions, install the extension "AppIndicator and KStatusNotifierItem Support".
+On GNOME, the tray icon needs the AppIndicator extension. Ubuntu has it. On other distributions, install the extension "AppIndicator and KStatusNotifierItem Support".
 
 Fidi needs a graphical desktop. On a server with no desktop, the menu and the dialogs do not show.
 
+### From a clone of the repository
+
+Run `make install-app`. It builds Fidi from the clone, installs it in the same place as the release, and starts it. The build needs the tools in [Develop](#develop).
+
 ## Set up
 
-Do the setup from the menu bar, in this order. Each step opens a dialog that tells you what to do.
+Do the setup from the menu, in this order. Each item opens a dialog that tells you what to do. After each app or relay setup, Fidi restarts.
 
-1. **Setup > Set up webhook relay…** Fidi opens Cloudflare with the necessary permissions filled in. Create the token and paste it. Fidi then deploys the relay Worker by itself.
-2. **Setup > Set up Linear app for claude…** (and for codex). Fidi opens Linear, and puts the webhook URL on the clipboard. In the webhook settings, select “Agent session events” and “Issues”. Create the app, and paste the client ID and the two secrets.
-3. **Setup > Set up GitHub app for claude…** (and for codex). Fidi opens GitHub with the settings of the app filled in. Create the app, then install it on your repositories.
-4. **Setup > Allowed GitHub logins…** Enter the GitHub usernames whose pull request comments reach the agents, for example `your-login, teammate`.
-5. **Projects > Add project…** Link a Linear project to a clone of its repository on this computer. The GitHub apps of the agents must be installed on the repository. If they are not, Fidi shows their install pages.
-6. Optional: **Setup > Context handoff limit for claude…** (and for codex). The default is 250000 tokens. Use a lower limit, such as 150000, for a model with a context window of 200000 tokens.
+1. **Setup > Set up webhook relay…**
+   Fidi opens the Cloudflare token page with the permissions "Workers Scripts: Edit" and "Account Settings: Read". Create the token and paste it. Fidi deploys the relay Worker and shows the Linear webhook URLs.
+2. **Setup > Claude > Set up Linear app…** (and **Setup > Codex**)
+   Fidi copies the Linear webhook URL of the agent to the clipboard, and opens Linear. Create the app with these settings:
+   - Name: `claude` or `codex`. People assign and mention the agent with this name.
+   - Client credentials: on.
+   - Webhooks: on, with the webhook URL. Select "Agent session events" and "Issues".
 
-**Setup > Show setup details…** shows the relay addresses and the apps that are set up.
+   Then paste the client ID, the client secret and the webhook signing secret. Fidi checks the client ID and the secret with Linear before it saves them.
+3. **Setup > Claude > Set up GitHub app…** (and **Setup > Codex**)
+   Fidi opens GitHub with the settings of the app filled in. Create the app. Then choose the repositories on which the agent can work.
+4. **Setup > Allowed GitHub logins…**
+   Enter the GitHub logins whose pull request comments reach the agents. Separate them with commas, for example `your-login, teammate`. Keep this list short.
+5. **Projects > Add project…**
+   Choose the clone of the repository on this computer. Then paste the URL of the Linear project. Fidi reads the GitHub repository from the `origin` remote of the clone.
+6. Optional: **Setup > Claude > Context handoff limit…** (and **Setup > Codex**)
+   The default limit is 250000 tokens. The limit can be from 50000 to 1000000 tokens. For a model with a context window of 200000 tokens, use about 150000.
 
-To start Fidi at each login, choose **Open at Login** in the menu.
+Choose **Open at Login** in the menu to start Fidi when you log in.
 
-### Another computer
+**Setup > Setup details…** shows what is set up. It shows the relay address and the Linear webhook URLs, with buttons that copy them. A part that is not set up has a **Set Up…** button.
 
-You do the setup above only on the first computer. To add a second computer, copy the settings to it:
+### Projects
 
-1. On the first computer, choose **Setup > Export settings…**, and choose a file. Fidi makes a password for the file and shows it once. Copy the password.
-2. Copy the file to the second computer. The file holds all the secrets of Fidi, so copy it only to your own computers. Send the password by another way.
-3. Install Fidi on the second computer. Choose **Setup > Import settings…**, then the file, and paste the password. Fidi restarts.
-4. On the second computer, add its projects with **Projects > Add project…**.
+A project links one Linear project to one GitHub repository and one clone on this computer. Fidi ignores the issues of other Linear projects.
 
-The file holds the Linear apps, the GitHub apps and their keys, the relay, the Cloudflare token, the allowed GitHub logins and the context handoff limits. It does not hold the projects, the issues or the name of the computer.
+When you add a project, Fidi adds a webhook to the GitHub repository. The webhook sends the pull request events to the relay. To add the webhook, Fidi needs the GitHub App of one agent on the repository.
 
-The import gives the computer a new computer ID. So a computer that you removed from the relay can join it again with an import.
+Click a project in the **Projects** menu to see it or to remove it. The project dialog shows which GitHub Apps are installed on the repository. A missing app has an **Install** button.
 
-From a terminal, run `fidi settings export <file>` and `fidi settings import <file>`. The export prints the password. Stop Fidi before an import.
+A project with ⚠ has no GitHub webhook yet, so pull request comments do not reach the agents. Install the GitHub Apps, and click **Finish Setup** in the project dialog.
 
 ## Use
 
-- **Start work:** assign a Linear issue to an agent, or mention the agent in a comment.
-- **Answer a question:** reply in the agent session in Linear.
-- **Review:** comment on the pull request.
-- **Stop:** stop the agent session in Linear.
-- **Move to another computer:** set the Computer label of the issue to that computer. The agent on the old computer pushes its work and writes a handoff. The agent on the new computer continues from it.
+| To do this | Do this |
+| --- | --- |
+| Start work | Assign a Linear issue to an agent, or mention the agent in a comment. |
+| Answer a question of the agent | Reply in the agent session in Linear. |
+| Review the work | Comment on the pull request. |
+| Stop the work | Stop the agent session in Linear. |
+| Move the issue to another computer | Change the Computer label of the issue. See [Several computers](#several-computers). |
+
+Fidi sends a pull request comment to an agent only when the comment comes from an allowed GitHub login. Fidi ignores comments of bots and reviews with no text, such as an approval.
+
+### The menu
 
 The menu shows:
 
 - the state of the relay;
 - each run that works or waits, with its issue and its agent;
-- the last usage of each agent subscription;
-- the projects, and the Setup items.
+- the last usage of each agent subscription, and its reset time;
+- the **Projects** menu, the **Setup** menu, **Open at Login** and **Quit Fidi**.
 
-Click a project to see it, or to remove it. The project shows which GitHub apps are installed on its repository, and installs a missing app. A project with ⚠ has no GitHub webhook yet, so pull request comments do not reach the agents. Click it, install the GitHub apps, and click **Finish Setup**. In a terminal, `fidi project connect --github-repository <owner/name>` does the same.
+The number next to the helmet is the number of runs that work or wait for a usage limit.
 
-The number next to the helmet is the number of active runs.
+### How an agent keeps its work
+
+Each issue has its own git worktree and its own branch. The branch name is the issue identifier in lowercase, such as `eng-123`. An agent keeps one CLI session for each issue. Fidi continues that session for each new message, so the agent keeps what it knows about the issue.
+
+- **Replies in Linear:** a reply in the agent session continues its CLI session. A new mention of the same agent on the issue also continues it.
+- **Pull request comments:** comments, review comments and reviews go to the newest agent session of the issue. Fidi waits 10 seconds after the last comment. Then it sends all the comments to the agent together.
+- **Questions:** when the issue is not clear, the agent asks in Linear and stops. Your answer continues the same session.
+- **One run at a time:** each issue has at most one run. A new message waits until the current run ends. Linear shows that it waits.
+- **Time limit:** a run stops after 2 hours.
+
+### Handoffs
+
+A handoff is a document that the agent writes about its work. It holds the goal, the done work, the open work, the decisions and the important files. Fidi uses a handoff in three cases.
+
+- **Full context:** after each run, Fidi reads the context size of the CLI session. At the context handoff limit, the agent writes a handoff. Fidi then starts a fresh CLI session from the handoff. The Linear agent session stays the same.
+- **Near the usage limit:** when a run ends at 95% or more of the usage limit, the agent writes a handoff. Fidi posts it in Linear. When you then delegate the issue to the other agent, the other agent starts from the handoff.
+- **Move to another computer:** see [Several computers](#several-computers).
+
+### Usage limits, restarts and stops
+
+- **Usage limit:** when a run stops at the usage limit, Fidi posts the reset time in Linear. One minute after the reset, the agent continues. When the reset time is not known, the agent continues after 30 minutes. When you delegated the issue to the other agent in the meantime, the first agent does not continue.
+- **Restart:** Fidi stores each run until it ends. When Fidi stops, it tells each interrupted agent session in Linear. At the next start, the agents check their worktrees and continue.
+- **Stop:** when you stop the agent session in Linear, Fidi stops the run of that session. It also removes the waiting messages of that session. The worktree and the CLI session stay, so a new message continues the work.
+
+## Several computers
+
+Several computers can use one relay, with the same Linear apps and GitHub Apps. Each computer works on its own issues.
+
+- Each computer has a computer ID and a computer name. Fidi makes the name from the host name of the computer.
+- The relay keeps a list of the computers and of their projects.
+- In Linear, the relay keeps a label group "Computer". The group has one label for each computer, with the name of the computer.
+- An issue runs only on the computer of its Computer label.
+
+### Which computer gets an issue
+
+When a new agent session starts, the relay chooses the computer of the issue in this order:
+
+1. The computer of the Computer label of the issue.
+2. The only computer that has the project of the issue.
+3. The computer that you choose. The agent session asks "Which computer should work on this issue?", and you select a computer.
+
+Then the relay adds the label of that computer to the issue. When that computer is off, Linear shows that the work waits for it.
+
+### Move an issue to another computer
+
+Change the Computer label of the issue to the other computer. Then:
+
+1. The agent on the old computer stops. It commits its changes, pushes the branch and writes a handoff.
+2. The relay sends the handoff to the new computer.
+3. At your next message in Linear, the agent on the new computer continues from the handoff and the pushed branch.
+
+When the old computer is off, the move ends at once with no handoff. The relay waits at most 10 minutes for a handoff.
+
+### Add a computer
+
+Do the [setup](#set-up) only on the first computer. To add another computer, copy the shared settings to it:
+
+1. On the first computer, choose **Setup > Export settings…**, and choose a file. Fidi makes a password for the file and shows it one time. Copy the password.
+2. Copy the file to the new computer. Send the password by another way.
+3. Install Fidi on the new computer. Choose **Setup > Import settings…**, choose the file, and paste the password. Fidi restarts.
+4. On the new computer, add its projects with **Projects > Add project…**.
+
+The file holds these settings:
+
+- the Linear apps;
+- the GitHub Apps and their keys;
+- the relay and the Cloudflare token;
+- the allowed GitHub logins;
+- the context handoff limits.
+
+It does not hold the projects, the issues, the paths, or the ID and name of the computer. The file holds all the secrets of Fidi, so copy it only to your own computers.
+
+The import gives the computer a new computer ID. Thus a computer that you removed from the relay can join it again with an import.
+
+### Remove a computer
+
+**Setup > Computers…** shows each computer of the relay, with its state and its projects. Each computer has a **Remove** button. You can also remove this computer.
+
+When you remove a computer, the relay refuses its connections from then on. The relay deletes its Computer label. Its issues go to another computer at their next message. The work that it did not push stays on it.
+
+When no computer uses the relay, **Setup > Computers…** can delete the relay. You can:
+
+- keep the relay;
+- delete the relay Worker;
+- delete the relay Worker, the GitHub webhooks of the projects on this computer, and the Computer labels in Linear.
+
+Fidi does not know the projects of computers that you removed before. Delete their GitHub webhooks by hand.
+
+## Commands
+
+The `fidi` program also has commands for a terminal. On macOS, the program is `~/Applications/Fidi.app/Contents/MacOS/fidi`. On Linux, it is `~/.local/bin/fidi`.
+
+| Command | What it does |
+| --- | --- |
+| `fidi` | Starts Fidi. The app and the Linux desktop entry use this command. |
+| `fidi project add --linear-project <url, slug or ID> --local-path <folder> [--github-repository <owner/name>]` | Adds a project. Without `--github-repository`, Fidi reads the repository from the `origin` remote. |
+| `fidi project list` | Lists the projects. |
+| `fidi project connect --github-repository <owner/name>` | Sets the GitHub webhook of a project again. It also shows which GitHub Apps are missing on the repository. |
+| `fidi project remove --github-repository <owner/name>` | Removes a project. The clone stays. |
+| `CLOUDFLARE_API_TOKEN=<token> fidi relay setup` | Deploys the relay Worker, and sets the GitHub webhooks of the projects. |
+| `fidi settings export <file>` | Writes the shared settings to a file, and prints its password. |
+| `fidi settings import <file>` | Asks for the password, stops Fidi, and imports the settings. Start Fidi again after the import. |
+| `fidi uninstall` | Uninstalls Fidi. See [Uninstall](#uninstall). |
 
 ## Files
 
 | What | macOS | Linux |
 | --- | --- | --- |
-| App | `~/Applications/Fidi.app` | `~/.local/bin/fidi`, and `~/.local/share/applications/fidi.desktop` |
-| Data, settings and worktrees | `~/Library/Application Support/fidi` | `~/.config/fidi` |
+| App | `~/Applications/Fidi.app` | `~/.local/bin/fidi`, the desktop entry `~/.local/share/applications/fidi.desktop`, and the icons |
+| Data folder | `~/Library/Application Support/fidi` | `~/.config/fidi` |
 | Log | `~/Library/Logs/fidi.log` | `~/.local/state/fidi/fidi.log` |
+| Start at login | System Settings > General > Login Items | `~/.config/autostart/fidi.desktop` |
 
-Fidi saves the settings from the menu in `settings.env` in the data folder. A `.env` file in the same folder overrides them.
+The data folder holds:
+
+| File or folder | What it holds |
+| --- | --- |
+| `settings.env` | The settings that you make in the menu. Only Fidi writes this file. |
+| `.env` | Optional. Settings that you write by hand. A value in `.env` overrides the same value in `settings.env`. |
+| `bridge.db` | The database: projects, issues, agent sessions and runs. |
+| `github-apps/` | The private keys of the GitHub Apps. |
+| `worktrees/` | The worktree of each issue, at `worktrees/<owner>/<repository>/<issue>`. |
 
 ## Uninstall
 
-Choose **Setup > Uninstall Fidi…** in the menu. On Linux, you can also right-click Fidi in the app menu, and choose **Uninstall Fidi**.
+Choose **Setup > Uninstall Fidi…** in the menu. On Linux, you can also right-click Fidi in the app grid and choose **Uninstall Fidi**.
 
-From a terminal, run `fidi uninstall`. On macOS, the command is `~/Applications/Fidi.app/Contents/MacOS/fidi uninstall`. From a clone of the repository, `make uninstall-app` runs it.
+From a terminal, run `fidi uninstall`. From a clone of the repository, `make uninstall-app` runs this command. The command asks its questions in the terminal.
 
 The uninstall does these steps:
 
-1. It removes this computer from the relay.
-2. If no other computer uses the relay, it asks what to do with the relay. You can keep it, delete it, or delete it with the GitHub webhooks and the Linear labels.
-3. It stops Fidi and its agent runs.
-4. It deletes the app, the logs and the data folder. The data folder holds the settings, the secrets, the database and the worktrees.
+- It removes this computer from the relay.
+- When no other computer uses the relay, it asks what to do with the relay. You can keep it, delete it, or delete it with the GitHub webhooks and the Linear labels.
+- It stops Fidi and its agent runs.
+- It deletes the app, the start at login, the logs and the data folder. The data folder holds the settings, the secrets, the database and the worktrees.
+
+When the relay does not answer, the uninstall continues, and this computer stays in the relay. Remove it later with **Setup > Computers…** on another computer. When the remove from the relay fails, the uninstall stops and deletes nothing.
 
 The work that the agents did not push is lost. Your project repositories, the Claude and Codex logins, and the GitHub and Linear apps stay.
 
 ## Develop
 
-You need Go 1.26. On macOS, you also need the Xcode command line tools. On Linux, you also need gcc and the headers of GTK 4, libadwaita and json-glib:
+You need Go 1.26 and a C compiler. On macOS, install the Xcode command line tools. On Linux, install gcc and the headers of GTK 4, libadwaita and json-glib:
 
 ```sh
 sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libjson-glib-dev
 ```
 
 ```sh
-make install-app      # build Fidi from this clone, install it and open it
+make run              # run Fidi from this clone in a terminal
+make build            # build bin/fidi
+make install-app      # build Fidi, install it and start it
+make uninstall-app    # run "fidi uninstall" of the installed app
 make test             # unit tests
 make test-integration # integration tests
+make test-e2e         # end-to-end tests
+make test-all         # all tests, with the race detector
 ```
+
+The relay code is in `relay/`. The `fidi` program contains the Worker code. At each start, Fidi deploys the Worker again when its code or its secrets changed. To test the relay, run `npm test` in `relay/`. The tests need Node.js 22.13 or later.
 
 `scripts/build_app.sh <version> <app path>` builds a universal `Fidi.app` for Apple Silicon and Intel. `scripts/build_linux_package.sh <folder>` builds the Linux package for the architecture of the machine.
 
-To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests on macOS and Linux, builds the app and the Linux packages, and publishes a GitHub Release. The install script always takes the latest release.
+To release, push a tag such as `v0.2.0`. The GitHub Action runs the tests on macOS and Linux. It builds the app and the Linux packages for amd64 and arm64, and publishes a GitHub Release. The install script always takes the latest release.
 
 `docs/adr.md` records each decision and its reason.
 
 ## Status
 
-Fidi runs on macOS and on Linux.
+Fidi runs on macOS and on Linux with GNOME.
 
 ## License
 
