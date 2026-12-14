@@ -8,6 +8,12 @@ import (
 // The outbox keeps at most this many messages while the bridge has no connection to the relay.
 const maxWebhookRelayOutboxMessages = 64
 
+type issueHandoverMessage struct {
+	Type            string `json:"type"`
+	IssueUuid       string `json:"issueUuid"`
+	HandoffDocument string `json:"handoffDocument"`
+}
+
 type WebhookRelayOutboxInterface interface {
 	// SendIssueHandover tells the relay that this computer stopped the work on the issue, and gives the handoff for the new computer.
 	SendIssueHandover(linearIssueUuid string, handoffDocument string) error
@@ -49,10 +55,4 @@ func (webhookRelayOutbox *WebhookRelayOutbox) addWaitingMessage(relayMessage []b
 	default:
 		return false
 	}
-}
-
-type issueHandoverMessage struct {
-	Type            string `json:"type"`
-	IssueUuid       string `json:"issueUuid"`
-	HandoffDocument string `json:"handoffDocument"`
 }

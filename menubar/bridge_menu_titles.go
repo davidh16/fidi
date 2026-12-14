@@ -41,7 +41,7 @@ type BridgeMenuTitles struct {
 	AgentUsageTitles []string
 }
 
-// BuildBridgeMenuTitles turns the state of the bridge into the text of the menu. Times are shown in the zone of ReadAt.
+// BuildBridgeMenuTitles turns the state of the bridge into the text of the menu, with the times in the zone of ReadAt.
 func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 	bridgeMenuTitles := BridgeMenuTitles{}
 

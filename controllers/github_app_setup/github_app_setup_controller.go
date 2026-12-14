@@ -17,8 +17,8 @@ var githubAppSetupPageTemplate = template.Must(template.New("github_app_setup_pa
 <html lang="en">
 <head><meta charset="utf-8"><title>Create the GitHub App</title></head>
 <body style="font-family: -apple-system, sans-serif; margin: 3em;">
-<form id="github-app-manifest-form" method="post" action="{{.GithubFormURL}}">
-<input type="hidden" name="manifest" value="{{.ManifestJSON}}">
+<form id="github-app-manifest-form" method="post" action="{{.GithubFormUrl}}">
+<input type="hidden" name="manifest" value="{{.ManifestJson}}">
 <p>The bridge sends you to GitHub to create the app.</p>
 <button type="submit">Continue to GitHub</button>
 </form>
@@ -64,12 +64,12 @@ func (githubAppSetupController *GithubAppSetupController) ShowGithubAppSetupPage
 		return err
 	}
 
-	var setupPageHTML bytes.Buffer
-	if err := githubAppSetupPageTemplate.Execute(&setupPageHTML, githubAppManifestForm); err != nil {
+	var setupPageHtml bytes.Buffer
+	if err := githubAppSetupPageTemplate.Execute(&setupPageHtml, githubAppManifestForm); err != nil {
 		return err
 	}
 
-	return echoContext.HTMLBlob(http.StatusOK, setupPageHTML.Bytes())
+	return echoContext.HTMLBlob(http.StatusOK, setupPageHtml.Bytes())
 }
 
 // FinishGithubAppSetup saves the new app, and sends the browser to the GitHub page that installs it on repositories.
@@ -95,5 +95,5 @@ func (githubAppSetupController *GithubAppSetupController) FinishGithubAppSetup(e
 		return err
 	}
 
-	return echoContext.Redirect(http.StatusFound, finishSetupOutput.InstallationURL)
+	return echoContext.Redirect(http.StatusFound, finishSetupOutput.InstallationUrl)
 }

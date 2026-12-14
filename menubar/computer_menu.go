@@ -23,7 +23,6 @@ const (
 const computerLastSeenLayout = "2 Jan 2006, 15:04"
 
 // showRelayComputers shows each computer of the relay with its state and projects, and removes a computer after a confirmation.
-// After a removal, it shows the list again. When no computer is left, it offers to delete the relay.
 func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 	for {
 		relayComputers, err := bridgeMenu.webhookRelayService.ListRelayComputers(menuCtx)
@@ -32,14 +31,14 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 			return
 		}
 
-		thisComputerId := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState().ComputerId
+		thisComputerUuid := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState(menuCtx).ComputerUuid
 
 		computerBlocks := []infra.DialogBlock{
 			infra.DialogText("Each computer takes the issues whose Computer label in Linear has its name."),
 		}
 
 		for _, relayComputer := range relayComputers {
-			computerBlocks = append(computerBlocks, relayComputerSection(relayComputer, relayComputer.Id == thisComputerId))
+			computerBlocks = append(computerBlocks, relayComputerSection(relayComputer, relayComputer.Uuid == thisComputerUuid))
 		}
 
 		if len(relayComputers) == 0 {
@@ -74,24 +73,24 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 			return
 		}
 
-		removedComputerId, isRemoveAction := strings.CutPrefix(chosenActionId, removeComputerActionIdPrefix)
+		removedComputerUuid, isRemoveAction := strings.CutPrefix(chosenActionId, removeComputerActionIdPrefix)
 		if !isRemoveAction {
 			return
 		}
 
 		for _, relayComputer := range relayComputers {
-			if relayComputer.Id != removedComputerId {
+			if relayComputer.Uuid != removedComputerUuid {
 				continue
 			}
 
-			if !bridgeMenu.removeRelayComputerAfterConfirmation(menuCtx, relayComputer, relayComputer.Id == thisComputerId) {
+			if !bridgeMenu.removeRelayComputerAfterConfirmation(menuCtx, relayComputer, relayComputer.Uuid == thisComputerUuid) {
 				return
 			}
 		}
 	}
 }
 
-// removeRelayComputerAfterConfirmation removes the computer from the relay when the person confirms. It returns true after a removal.
+// removeRelayComputerAfterConfirmation removes the computer from the relay when the person confirms, and returns true after a removal.
 func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx context.Context, relayComputer webhookRelayServicePackage.RelayComputer, isThisComputer bool) bool {
 	removalBlocks := []infra.DialogBlock{
 		infra.DialogText("The relay stops sending work to this computer, and refuses its connections from then on. Its label in Linear is deleted."),
@@ -118,7 +117,7 @@ func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx conte
 	}
 
 	if err := bridgeMenu.webhookRelayService.RemoveRelayComputer(menuCtx, &webhookRelayServicePackage.RemoveRelayComputerInput{
-		RelayComputerId: relayComputer.Id,
+		RelayComputerUuid: relayComputer.Uuid,
 	}); err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The computer was not removed", err)
 		return false
@@ -128,7 +127,6 @@ func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx conte
 }
 
 // deleteWebhookRelayAfterChoice deletes the relay, and also the GitHub webhooks and the Linear labels when the person chooses it.
-// After the delete, Fidi restarts without the relay.
 func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Context) {
 	deleteChoiceBlocks := []infra.DialogBlock{
 		infra.DialogText("Fidi deletes the relay Worker from Cloudflare. Linear and GitHub then cannot send work to any computer."),
@@ -154,7 +152,7 @@ func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Cont
 		return
 	}
 
-	deleteResult, err := bridgeMenu.webhookRelayService.DeleteWebhookRelay(menuCtx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
+	deleteOutput, err := bridgeMenu.webhookRelayService.DeleteWebhookRelay(menuCtx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
 		DeletesGithubWebhooksAndLinearLabels: chosenActionId == deleteRelayWithWebhooksActionId,
 	})
 	if err != nil {
@@ -169,10 +167,10 @@ func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Cont
 		ConfirmButtonTitle: "Restart",
 	}
 
-	if len(deleteResult.LeftOverItems) > 0 {
+	if len(deleteOutput.LeftOverItems) > 0 {
 		leftOverRows := []infra.DialogBlock{}
 
-		for _, leftOverItem := range deleteResult.LeftOverItems {
+		for _, leftOverItem := range deleteOutput.LeftOverItems {
 			leftOverRows = append(leftOverRows, infra.DialogStatusRow(leftOverItem.ItemDescription, false, leftOverItem.DeleteFailure.Error()))
 		}
 
@@ -213,7 +211,7 @@ func relayComputerSection(relayComputer webhookRelayServicePackage.RelayComputer
 		infra.NoDialogSymbolEnum,
 		"Remove this computer",
 		"Remove…",
-		removeComputerActionIdPrefix+relayComputer.Id,
+		removeComputerActionIdPrefix+relayComputer.Uuid,
 	)
 
 	removeComputerRow.ActionIsDestructive = true

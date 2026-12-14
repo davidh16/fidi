@@ -11,7 +11,7 @@ import (
 )
 
 type ReceivedIssueHandoffReadRepoInterface interface {
-	GetReceivedIssueHandoff(ctx context.Context, linearIssueUuid string) (*receivedIssueHandoffModel.ReceivedIssueHandoff, error)
+	GetReceivedIssueHandoffByLinearIssueUuid(ctx context.Context, linearIssueUuid string) (*receivedIssueHandoffModel.ReceivedIssueHandoff, error)
 }
 
 type ReceivedIssueHandoffReadRepo struct {
@@ -24,8 +24,11 @@ func NewReceivedIssueHandoffReadRepo(database *gorm.DB) *ReceivedIssueHandoffRea
 	}
 }
 
-// GetReceivedIssueHandoff returns nil and no error when the issue has no received handoff.
-func (receivedIssueHandoffReadRepo *ReceivedIssueHandoffReadRepo) GetReceivedIssueHandoff(ctx context.Context, linearIssueUuid string) (*receivedIssueHandoffModel.ReceivedIssueHandoff, error) {
+// GetReceivedIssueHandoffByLinearIssueUuid returns nil and no error when the issue has no received handoff.
+func (receivedIssueHandoffReadRepo *ReceivedIssueHandoffReadRepo) GetReceivedIssueHandoffByLinearIssueUuid(
+	ctx context.Context,
+	linearIssueUuid string,
+) (*receivedIssueHandoffModel.ReceivedIssueHandoff, error) {
 	return optional_row.FindOptionalRow[receivedIssueHandoffModel.ReceivedIssueHandoff](
 		receivedIssueHandoffReadRepo.database.WithContext(ctx).
 			Where("linear_issue_uuid = ?", linearIssueUuid),

@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestRelayMessageOrigin_Success_WhenMessageCameThroughRelay(t *testing.T) {
-	relayMessageRequest := httptest.NewRequest(http.MethodPost, "/relay/issue-handover", strings.NewReader(`{"issueUuid":"linear-issue-1"}`))
+func TestCheckRelayMessageOrigin_Success_WhenMessageCameThroughRelay(t *testing.T) {
+	relayMessageRequest := httptest.NewRequest(http.MethodPost, "/relay/issue-handover", strings.NewReader(`{"issue_uuid":"linear-issue-1"}`))
 	relayMessageRequest = relayMessageRequest.WithContext(infra.ContextWithWebhookRelayReceivedAt(relayMessageRequest.Context(), time.Now()))
 
 	response := httptest.NewRecorder()
@@ -26,8 +26,8 @@ func TestRelayMessageOrigin_Success_WhenMessageCameThroughRelay(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 }
 
-func TestRelayMessageOrigin_NotFound_WhenMessageCameFromInternet(t *testing.T) {
-	relayMessageRequest := httptest.NewRequest(http.MethodPost, "/relay/issue-handover", strings.NewReader(`{"issueUuid":"linear-issue-1"}`))
+func TestCheckRelayMessageOrigin_NotFound_WhenMessageCameFromInternet(t *testing.T) {
+	relayMessageRequest := httptest.NewRequest(http.MethodPost, "/relay/issue-handover", strings.NewReader(`{"issue_uuid":"linear-issue-1"}`))
 
 	response := httptest.NewRecorder()
 	newRelayMessageTestRouter().ServeHTTP(response, relayMessageRequest)

@@ -25,7 +25,7 @@ type SettingsTransferCommand struct {
 	CommandInput            *os.File
 }
 
-// NewSettingsTransferCommand reads the password from commandInput. A terminal does not show it.
+// NewSettingsTransferCommand reads the password from commandInput without showing it in a terminal.
 func NewSettingsTransferCommand(
 	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface,
 	stopRunningBridge bridge_process.StopRunningBridge,
@@ -48,7 +48,7 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 
 	switch settingsArgs[0] {
 	case "export":
-		exportResult, err := settingsTransferCommand.SettingsTransferService.ExportSettings(ctx, &settingsTransferServicePackage.ExportSettingsInput{
+		exportOutput, err := settingsTransferCommand.SettingsTransferService.ExportSettings(ctx, &settingsTransferServicePackage.ExportSettingsInput{
 			SettingsFilePath: settingsFilePath,
 		})
 		if err != nil {
@@ -56,7 +56,7 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 		}
 
 		fmt.Fprintf(output, "The settings are in %s. The file holds all the secrets of Fidi. Copy it only to your own computers.\n", settingsFilePath)
-		fmt.Fprintf(output, "The import asks for this password. Fidi does not save it:\n\n  %s\n\n", exportResult.Password)
+		fmt.Fprintf(output, "The import asks for this password. Fidi does not save it:\n\n  %s\n\n", exportOutput.Password)
 
 		return nil
 	case "import":
@@ -69,7 +69,7 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 			return err
 		}
 
-		importResult, err := settingsTransferCommand.SettingsTransferService.ImportSettings(ctx, &settingsTransferServicePackage.ImportSettingsInput{
+		importOutput, err := settingsTransferCommand.SettingsTransferService.ImportSettings(ctx, &settingsTransferServicePackage.ImportSettingsInput{
 			SettingsFilePath: settingsFilePath,
 			Password:         password,
 		})
@@ -77,13 +77,13 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 			return err
 		}
 
-		fmt.Fprintf(output, "Imported settings: %s\n", strings.Join(importResult.ImportedSettingNames, ", "))
+		fmt.Fprintf(output, "Imported settings: %s\n", strings.Join(importOutput.ImportedSettingNames, ", "))
 
-		if len(importResult.ImportedGithubAppAgentKinds) > 0 {
-			fmt.Fprintf(output, "Imported GitHub app keys: %s\n", strings.Join(importResult.ImportedGithubAppAgentKinds, ", "))
+		if len(importOutput.ImportedGithubAppAgentKinds) > 0 {
+			fmt.Fprintf(output, "Imported GitHub app keys: %s\n", strings.Join(importOutput.ImportedGithubAppAgentKinds, ", "))
 		}
 
-		if importResult.ImportedWebhookRelay {
+		if importOutput.ImportedWebhookRelay {
 			fmt.Fprintln(output, "Imported the webhook relay. This computer joins it with a new computer ID.")
 		}
 
@@ -95,7 +95,7 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 	}
 }
 
-// readPassword asks for the password of the file, and reads one line. From a terminal, it does not show the typed text.
+// readPassword reads one line as the password of the file, and hides the typed text in a terminal.
 func (settingsTransferCommand *SettingsTransferCommand) readPassword(output io.Writer) (string, error) {
 	fmt.Fprint(output, "Password of the file: ")
 

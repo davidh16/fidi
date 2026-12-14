@@ -684,11 +684,11 @@ import (
 	"unsafe"
 )
 
-const openURLProgram = "open"
+const openUrlProgram = "open"
 
-// showDialogWindow shows the dialog that dialogSpecJSON describes in an AppKit window, and returns the result as JSON.
-func showDialogWindow(dialogSpecJSON string) (string, error) {
-	dialogSpecCString := C.CString(dialogSpecJSON)
+// showDialogWindow shows the dialog that dialogSpecJson describes in an AppKit window, and returns the result as JSON.
+func showDialogWindow(dialogSpecJson string) (string, error) {
+	dialogSpecCString := C.CString(dialogSpecJson)
 	defer C.free(unsafe.Pointer(dialogSpecCString))
 
 	dialogResultCString := C.runDialog(dialogSpecCString)
@@ -697,8 +697,8 @@ func showDialogWindow(dialogSpecJSON string) (string, error) {
 	return C.GoString(dialogResultCString), nil
 }
 
-// choosePathInPanel shows an NSOpenPanel, or an NSSavePanel for saveFileFilePanelKind. It returns false when the person cancels.
-func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
+// choosePathInPanel shows an NSOpenPanel, or an NSSavePanel for saveFileFilePanelKindEnum, and returns false when the person cancels.
+func choosePathInPanel(panelKind filePanelKindEnum, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
 	panelMessageCString := C.CString(panelMessage)
 	defer C.free(unsafe.Pointer(panelMessageCString))
 
@@ -708,7 +708,12 @@ func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButto
 	suggestedFileNameCString := C.CString(suggestedFileName)
 	defer C.free(unsafe.Pointer(suggestedFileNameCString))
 
-	chosenPath := C.choosePath(C.int(panelKind), panelMessageCString, chooseButtonTitleCString, suggestedFileNameCString)
+	chosenPath := C.choosePath(
+		C.int(panelKind),
+		panelMessageCString,
+		chooseButtonTitleCString,
+		suggestedFileNameCString,
+	)
 	if chosenPath == nil {
 		return "", false, nil
 	}

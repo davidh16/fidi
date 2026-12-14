@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -73,18 +72,25 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 		)
 	}
 
-	if _, err := os.Stat(filepath.Join(localRepositoryPath, ".git")); err != nil {
+	gitFolderPath := filepath.Join(localRepositoryPath, ".git")
+	if !projectService.gitClient.PathExists(gitFolderPath) {
 		return nil, services.BadRequest(
 			sentinel_errors.InvalidLocalRepositoryPathErrCategory,
 			sentinel_errors.InvalidLocalRepositoryPathErrMessage,
-			err,
+			fmt.Errorf("%s does not exist", gitFolderPath),
 		)
 	}
 
 	githubRepository := input.GithubRepository
 
 	if githubRepository == "" {
-		originRemoteURL, err := projectService.gitClient.RunGitCommand(ctx, localRepositoryPath, "remote", "get-url", "origin")
+		originRemoteUrl, err := projectService.gitClient.RunGitCommand(
+			ctx,
+			localRepositoryPath,
+			"remote",
+			"get-url",
+			"origin",
+		)
 		if err != nil {
 			return nil, services.BadRequest(
 				sentinel_errors.GithubRemoteNotFoundErrCategory,
@@ -93,7 +99,7 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 			)
 		}
 
-		githubRepository = githubRepositoryFromRemoteURL(originRemoteURL)
+		githubRepository = githubRepositoryFromRemoteUrl(originRemoteUrl)
 	}
 
 	if !githubRepositoryPattern.MatchString(githubRepository) {
@@ -104,7 +110,7 @@ func (projectService *ProjectService) CreateProject(ctx context.Context, input *
 		)
 	}
 
-	linearProject, err := projectService.linearClient.GetProject(ctx, linearProjectReferenceFromURL(input.LinearProjectReference))
+	linearProject, err := projectService.linearClient.GetProject(ctx, linearProjectReferenceFromUrl(input.LinearProjectReference))
 	if err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.LinearProjectLookupFailedErrCategory,
@@ -172,15 +178,14 @@ func (projectService *ProjectService) DeleteProject(ctx context.Context, input *
 	return nil
 }
 
-// linearProjectReferenceFromURL returns the slug ID of a Linear project URL, and any other reference unchanged.
-// A Linear project URL looks like https://linear.app/<team>/project/<name>-<slugId>/overview.
-func linearProjectReferenceFromURL(linearProjectReference string) string {
-	linearProjectURL, err := url.Parse(linearProjectReference)
-	if err != nil || linearProjectURL.Host == "" {
+// linearProjectReferenceFromUrl returns the slug ID of a Linear project URL such as https://linear.app/<team>/project/<name>-<slugId>/overview, and any other reference unchanged.
+func linearProjectReferenceFromUrl(linearProjectReference string) string {
+	linearProjectUrl, err := url.Parse(linearProjectReference)
+	if err != nil || linearProjectUrl.Host == "" {
 		return linearProjectReference
 	}
 
-	_, projectPathPart, found := strings.Cut(linearProjectURL.Path, "/project/")
+	_, projectPathPart, found := strings.Cut(linearProjectUrl.Path, "/project/")
 	if !found {
 		return linearProjectReference
 	}
@@ -190,18 +195,17 @@ func linearProjectReferenceFromURL(linearProjectReference string) string {
 	return projectSlug[strings.LastIndex(projectSlug, "-")+1:]
 }
 
-// githubRepositoryFromRemoteURL returns "owner/name" from a GitHub remote URL, and "" for a remote of another host.
-// It reads git@github.com:owner/name.git, ssh://git@github.com/owner/name.git and https://github.com/owner/name.git.
-func githubRepositoryFromRemoteURL(remoteURL string) string {
-	repositoryPath, found := strings.CutPrefix(remoteURL, "git@github.com:")
+// githubRepositoryFromRemoteUrl returns "owner/name" from a git@, ssh:// or https:// remote URL of GitHub, and "" for another host.
+func githubRepositoryFromRemoteUrl(remoteUrl string) string {
+	repositoryPath, found := strings.CutPrefix(remoteUrl, "git@github.com:")
 
 	if !found {
-		parsedRemoteURL, err := url.Parse(remoteURL)
-		if err != nil || parsedRemoteURL.Hostname() != "github.com" {
+		parsedRemoteUrl, err := url.Parse(remoteUrl)
+		if err != nil || parsedRemoteUrl.Hostname() != "github.com" {
 			return ""
 		}
 
-		repositoryPath = strings.TrimPrefix(parsedRemoteURL.Path, "/")
+		repositoryPath = strings.TrimPrefix(parsedRemoteUrl.Path, "/")
 	}
 
 	return strings.TrimSuffix(strings.TrimSuffix(repositoryPath, "/"), ".git")

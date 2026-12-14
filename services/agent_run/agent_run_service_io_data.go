@@ -40,7 +40,7 @@ const (
 	QueuedAgentRunStateEnum               AgentRunStateEnum = "queued"
 )
 
-// AgentRunStatus is one run that works or waits. ContinuesAt is set only for a run that waits for the usage limit.
+// AgentRunStatus is one run that works or waits, and ContinuesAt is set only for a run that waits for the usage limit.
 type AgentRunStatus struct {
 	AgentKind       agentSessionModel.AgentKindEnum
 	IssueIdentifier string

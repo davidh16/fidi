@@ -10,6 +10,7 @@ import (
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	"github.com/davidh16/fidi/services/central_service"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
@@ -40,51 +41,45 @@ type BridgeMenu struct {
 	dialogClient            infra.DialogClientInterface
 	loginItemClient         infra.LoginItemClientInterface
 	appLogger               *logger.Logger
+	runsAsDesktopApp        bool
 	quitBridge              func()
 	restartBridge           func()
 	uninstallBridge         func()
 	projectMenu             *projectMenu
-	// setupDialogMutex is held while the dialogs of a setup are open. A click while it is held does nothing.
+	// setupDialogMutex is held while the dialogs of a setup are open, and a click then does nothing.
 	setupDialogMutex sync.Mutex
 }
 
-// quitBridge starts the shutdown of the bridge, and restartBridge starts it again after the shutdown.
-// uninstallBridge starts the shutdown, and deletes the files of Fidi after it.
+// NewBridgeMenu gets runsAsDesktopApp true when the installed app runs the bridge.
 func NewBridgeMenu(
-	agentRunService agentRunServicePackage.AgentRunServiceInterface,
-	projectService projectServicePackage.ProjectServiceInterface,
-	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
-	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
-	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
-	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
-	uninstallService uninstallServicePackage.UninstallServiceInterface,
-	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface,
-	dialogClient infra.DialogClientInterface,
-	loginItemClient infra.LoginItemClientInterface,
+	centralService *central_service.CentralService,
+	centralInfra *infra.CentralInfra,
 	appLogger *logger.Logger,
+	runsAsDesktopApp bool,
 	quitBridge func(),
 	restartBridge func(),
 	uninstallBridge func(),
 ) *BridgeMenu {
 	return &BridgeMenu{
-		agentRunService:         agentRunService,
-		projectService:          projectService,
-		webhookRelayService:     webhookRelayService,
-		githubAppSetupService:   githubAppSetupService,
-		linearAppSetupService:   linearAppSetupService,
-		githubWebhookService:    githubWebhookService,
-		uninstallService:        uninstallService,
-		settingsTransferService: settingsTransferService,
-		dialogClient:            dialogClient,
-		loginItemClient:         loginItemClient,
+		agentRunService:         centralService.AgentRunService,
+		projectService:          centralService.ProjectService,
+		webhookRelayService:     centralService.WebhookRelayService,
+		githubAppSetupService:   centralService.GithubAppSetupService,
+		linearAppSetupService:   centralService.LinearAppSetupService,
+		githubWebhookService:    centralService.GithubWebhookService,
+		uninstallService:        centralService.UninstallService,
+		settingsTransferService: centralService.SettingsTransferService,
+		dialogClient:            centralInfra.DialogClient,
+		loginItemClient:         centralInfra.LoginItemClient,
 		appLogger:               appLogger,
+		runsAsDesktopApp:        runsAsDesktopApp,
 		quitBridge:              quitBridge,
 		restartBridge:           restartBridge,
 		uninstallBridge:         uninstallBridge,
 	}
 }
 
-// ShowBridgeMenu builds the menu, and updates it until menuCtx ends. Call it from the onReady function of systray.Run.
+// ShowBridgeMenu builds the menu and updates it until menuCtx ends, from the onReady function of systray.Run.
 func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 	setMenuBarIcon()
 	systray.SetTooltip("Fidi")
@@ -180,12 +175,12 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 
 func (bridgeMenu *BridgeMenu) readBridgeMenuState(menuCtx context.Context) *BridgeMenuState {
 	bridgeMenuState := &BridgeMenuState{
-		LatestAgentUsagesByAgentKind: bridgeMenu.agentRunService.GetLatestAgentUsages(),
+		LatestAgentUsagesByAgentKind: bridgeMenu.agentRunService.GetLatestAgentUsages(menuCtx),
 		WebhookRelayState:            NotSetUpWebhookRelayStateEnum,
 		ReadAt:                       time.Now(),
 	}
 
-	webhookRelayConnectionState := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState()
+	webhookRelayConnectionState := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState(menuCtx)
 
 	if webhookRelayConnectionState.RelayIsSetUp {
 		bridgeMenuState.WebhookRelayState = ConnectingWebhookRelayStateEnum

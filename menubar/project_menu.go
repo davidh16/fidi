@@ -23,13 +23,13 @@ import (
 // The Projects submenu shows at most this many projects.
 const maxShownProjects = 20
 
-// The action IDs of the project dialog. An install action ID is the prefix and the agent kind.
+// The action IDs of the project dialog, in which an install action ID is the prefix and the agent kind.
 const (
 	removeProjectActionId          = "remove-project"
 	installGithubAppActionIdPrefix = "install-github-app:"
 )
 
-// projectMenu is the Projects submenu. Its items show the projects of shownProjects, in the same order.
+// projectMenu is the Projects submenu, with the items of shownProjects in the same order.
 type projectMenu struct {
 	projectsItem       *systray.MenuItem
 	addProjectItem     *systray.MenuItem
@@ -37,7 +37,7 @@ type projectMenu struct {
 	projectItems       []*systray.MenuItem
 	shownProjectsMutex sync.Mutex
 	shownProjects      []projectModel.Project
-	// openDialogMutex is held while a dialog of the submenu is open. A click while it is held does nothing.
+	// openDialogMutex is held while a dialog of the submenu is open, and a click then does nothing.
 	openDialogMutex sync.Mutex
 }
 
@@ -71,7 +71,7 @@ func addProjectMenu() *projectMenu {
 type projectDialogState struct {
 	webhookRelaySetUp                 bool
 	githubAppInstallStatesByAgentKind map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState
-	// githubAppInstallStatesRead is false when GitHub did not answer. The dialog then shows no app rows.
+	// githubAppInstallStatesRead is false when GitHub did not answer, and the dialog then shows no app rows.
 	githubAppInstallStatesRead bool
 	githubAppInstallPageOpened bool
 	projectJustAdded           bool
@@ -127,7 +127,7 @@ func (bridgeMenu *BridgeMenu) listenToProjectMenu(menuCtx context.Context) {
 	}
 }
 
-// refreshProjectMenu reads the projects and shows them. It keeps the shown projects when the read fails.
+// refreshProjectMenu reads the projects and shows them, and keeps the shown projects when the read fails.
 func (bridgeMenu *BridgeMenu) refreshProjectMenu(menuCtx context.Context) {
 	readCtx, cancelRead := context.WithTimeout(menuCtx, bridgeMenuReadTimeout)
 	defer cancelRead()
@@ -216,16 +216,16 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 		return
 	}
 
+	var connectBusinessError *services.BusinessError
+
 	connectedToRelay, err := bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
 		GithubRepository: createdProject.GithubRepository,
 	})
+	githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
 
 	bridgeMenu.refreshProjectMenu(menuCtx)
 
-	var connectBusinessError *services.BusinessError
-	githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
-
-	// The project stays when the webhook fails. The project dialog then offers the install pages and Finish Setup.
+	// The project stays when the webhook fails, and the project dialog offers the install pages and Finish Setup.
 	if err == nil || githubAppNotInstalled {
 		createdProject.GithubWebhookSet = connectedToRelay
 		bridgeMenu.showProjectDialog(menuCtx, *createdProject, true)
@@ -251,9 +251,7 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 	})
 }
 
-// showProjectDialog shows the project until the person closes the dialog. The dialog shows whether the GitHub app of each agent
-// is installed on the repository, and opens the install page of a missing app. When the webhook of the project is not set,
-// Finish Setup sets it again. The dialog also removes the project.
+// showProjectDialog shows the project until the person closes the dialog.
 func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project projectModel.Project, projectJustAdded bool) {
 	githubAppInstallPageOpened := false
 
@@ -303,7 +301,7 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 				continue
 			}
 
-			if err := bridgeMenu.dialogClient.OpenURL(menuCtx, githubAppInstallState.InstallPageURL); err != nil {
+			if err := bridgeMenu.dialogClient.OpenUrl(menuCtx, githubAppInstallState.InstallPageUrl); err != nil {
 				bridgeMenu.showDialogError(menuCtx, "The GitHub page was not opened", err)
 				return
 			}
@@ -324,14 +322,14 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 			continue
 		}
 
+		var connectBusinessError *services.BusinessError
+
 		_, err = bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
 			GithubRepository: project.GithubRepository,
 		})
+		githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
 
 		bridgeMenu.refreshProjectMenu(menuCtx)
-
-		var connectBusinessError *services.BusinessError
-		githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
 
 		if githubAppNotInstalled {
 			continue
@@ -346,7 +344,7 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 	}
 }
 
-// removeProjectAfterConfirmation removes the project like "project remove", when the user confirms.
+// removeProjectAfterConfirmation removes the project like "project remove", when the person confirms.
 func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Context, project *projectModel.Project) {
 	if err := bridgeMenu.dialogClient.AskForConfirmation(menuCtx, infra.Dialog{
 		Title: fmt.Sprintf("Remove “%s”?", project.Name),
@@ -377,8 +375,7 @@ func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Con
 	bridgeMenu.refreshProjectMenu(menuCtx)
 }
 
-// projectDialog shows the repository, the clone and the webhook state of the project, the install state of each GitHub app,
-// and the Remove button.
+// projectDialog shows the repository, the clone, the webhook state, the install state of each GitHub app, and the Remove button.
 func projectDialog(project *projectModel.Project, dialogState *projectDialogState) infra.Dialog {
 	setupUnfinished := dialogState.webhookRelaySetUp && !project.GithubWebhookSet
 
@@ -422,7 +419,12 @@ func projectDialog(project *projectModel.Project, dialogState *projectDialogStat
 		}
 
 		githubAppMissing = true
-		githubAppRows = append(githubAppRows, infra.DialogActionRow(githubAppLabel, false, "Install…", installGithubAppActionIdPrefix+string(agentKind)))
+		githubAppRows = append(githubAppRows, infra.DialogActionRow(
+			githubAppLabel,
+			false,
+			"Install…",
+			installGithubAppActionIdPrefix+string(agentKind),
+		))
 	}
 
 	if len(githubAppRows) > 0 {
@@ -445,7 +447,12 @@ func projectDialog(project *projectModel.Project, dialogState *projectDialogStat
 		projectBlocks = append(projectBlocks, infra.DialogNote("On GitHub, add the repository to the app. Then click Check Again."))
 	}
 
-	removeProjectRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Remove this project", "Remove…", removeProjectActionId)
+	removeProjectRow := infra.DialogItemActionRow(
+		infra.NoDialogSymbolEnum,
+		"Remove this project",
+		"Remove…",
+		removeProjectActionId,
+	)
 	removeProjectRow.ActionIsDestructive = true
 	projectBlocks = append(projectBlocks, infra.DialogSection("", removeProjectRow))
 

@@ -35,10 +35,10 @@ func (webhookProvider *WebhookProviderEnum) UnmarshalJSON(jsonBytes []byte) erro
 		return err
 	}
 
-	return webhookProvider.UnmarshalParam(webhookProviderText)
+	return webhookProvider.webhookProviderText(webhookProviderText)
 }
 
-func (webhookProvider *WebhookProviderEnum) UnmarshalParam(param string) error {
+func (webhookProvider *WebhookProviderEnum) webhookProviderText(param string) error {
 	parsedWebhookProvider := WebhookProviderEnum(param)
 	_, known := webhookProviderEnumMap[parsedWebhookProvider]
 	if !known {

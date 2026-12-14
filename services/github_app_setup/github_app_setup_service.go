@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
@@ -26,11 +25,9 @@ const githubAppSetupPagePath = "/setup/github-app/"
 // GithubAppSetupCallbackPath is where GitHub sends the browser back after the person creates the app.
 const GithubAppSetupCallbackPath = "/setup/github-app/callback"
 
-const bridgeHomepageURL = "https://github.com/davidh16/fidi"
+const bridgeHomepageUrl = "https://github.com/davidh16/fidi"
 
-const githubWebhookSecretSettingName = "GITHUB_WEBHOOK_SECRET"
-
-// The permissions that the installation tokens of the bridge ask for. Metadata read is part of every app.
+// The permissions that the installation tokens of the bridge ask for.
 var githubAppPermissions = map[string]string{
 	"contents":         "write",
 	"pull_requests":    "write",
@@ -39,18 +36,18 @@ var githubAppPermissions = map[string]string{
 }
 
 type GithubAppSetupServiceInterface interface {
-	IsGithubAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool
+	IsGithubAppSetUp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum) bool
 	StartGithubAppSetup(ctx context.Context, input *StartGithubAppSetupInput) (*StartGithubAppSetupOutput, error)
 	GetGithubAppManifestForm(ctx context.Context, input *GetGithubAppManifestFormInput) (*GithubAppManifestForm, error)
 	FinishGithubAppSetup(ctx context.Context, input *FinishGithubAppSetupInput) (*FinishGithubAppSetupOutput, error)
 }
 
-// pendingGithubAppSetup is the one setup that waits for the browser. A new setup replaces it.
+// pendingGithubAppSetup is the one setup that waits for the browser, and a new setup replaces it.
 type pendingGithubAppSetup struct {
 	setupState           string
 	agentKind            agentSessionModel.AgentKindEnum
 	startedAt            time.Time
-	githubAppSetupResult chan GithubAppSetupResult
+	githubAppSetupOutput chan GithubAppSetupOutput
 }
 
 type GithubAppSetupService struct {
@@ -77,8 +74,8 @@ func NewGithubAppSetupService(
 }
 
 // IsGithubAppSetUp is true when the settings of the bridge had an app ID for agentKind at the start.
-func (githubAppSetupService *GithubAppSetupService) IsGithubAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
-	return githubAppSetupService.bridgeSettingsClient.ReadSetting(bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName) != ""
+func (githubAppSetupService *GithubAppSetupService) IsGithubAppSetUp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum) bool {
+	return githubAppSetupService.bridgeSettingsClient.ReadSetting(githubAppSetupService.bridgeSettingsClient.GithubAppIdSettingName(agentKind)) != ""
 }
 
 func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx context.Context, input *StartGithubAppSetupInput) (*StartGithubAppSetupOutput, error) {
@@ -91,7 +88,7 @@ func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx cont
 	}
 
 	// The bridge does not replace an app.
-	if githubAppSetupService.IsGithubAppSetUp(input.AgentKind) {
+	if githubAppSetupService.IsGithubAppSetUp(ctx, input.AgentKind) {
 		return nil, services.Conflict(
 			sentinel_errors.GithubAppAlreadySetUpErrCategory,
 			sentinel_errors.GithubAppAlreadySetUpErrMessage,
@@ -108,7 +105,7 @@ func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx cont
 		setupState:           setupState,
 		agentKind:            input.AgentKind,
 		startedAt:            time.Now(),
-		githubAppSetupResult: make(chan GithubAppSetupResult, 1),
+		githubAppSetupOutput: make(chan GithubAppSetupOutput, 1),
 	}
 
 	githubAppSetupService.pendingSetupMutex.Lock()
@@ -117,15 +114,15 @@ func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx cont
 	githubAppSetupService.pendingSetupMutex.Unlock()
 
 	if replacedSetup != nil {
-		replacedSetup.githubAppSetupResult <- GithubAppSetupResult{
-			AgentKind: replacedSetup.agentKind,
-			Err:       context.Canceled,
+		replacedSetup.githubAppSetupOutput <- GithubAppSetupOutput{
+			AgentKind:  replacedSetup.agentKind,
+			SetupError: context.Canceled,
 		}
 	}
 
 	return &StartGithubAppSetupOutput{
-		SetupPageURL:         bridge_data.LocalServerBaseURL() + githubAppSetupPagePath + setupState,
-		GithubAppSetupResult: newPendingSetup.githubAppSetupResult,
+		SetupPageUrl:         githubAppSetupService.bridgeSettingsClient.LocalServerBaseUrl() + githubAppSetupPagePath + setupState,
+		GithubAppSetupOutput: newPendingSetup.githubAppSetupOutput,
 	}, nil
 }
 
@@ -151,17 +148,17 @@ func (githubAppSetupService *GithubAppSetupService) GetGithubAppManifestForm(ctx
 		)
 	}
 
-	// The name gets a random part. The person can change the name on the GitHub page.
+	// The name gets a random part.
 	appNameSuffix, err := services.NewRandomHex(3)
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppCreationFailedErrCategory, err)
 	}
 
-	manifestJSON, err := json.Marshal(&infra.GithubAppManifest{
+	manifestJson, err := json.Marshal(&infra.GithubAppManifest{
 		Name:               fmt.Sprintf("%s agent %s", pendingSetup.agentKind, appNameSuffix),
-		URL:                bridgeHomepageURL,
+		Url:                bridgeHomepageUrl,
 		Description:        fmt.Sprintf("Pushes branches and opens pull requests for the %s agent of Fidi.", pendingSetup.agentKind),
-		RedirectURL:        bridge_data.LocalServerBaseURL() + GithubAppSetupCallbackPath,
+		RedirectUrl:        githubAppSetupService.bridgeSettingsClient.LocalServerBaseUrl() + GithubAppSetupCallbackPath,
 		Public:             false,
 		DefaultPermissions: githubAppPermissions,
 		DefaultEvents:      []string{},
@@ -171,13 +168,12 @@ func (githubAppSetupService *GithubAppSetupService) GetGithubAppManifestForm(ctx
 	}
 
 	return &GithubAppManifestForm{
-		GithubFormURL: infra.GithubWebBaseURL + "/settings/apps/new?state=" + url.QueryEscape(pendingSetup.setupState),
-		ManifestJSON:  string(manifestJSON),
+		GithubFormUrl: infra.GithubWebBaseUrl + "/settings/apps/new?state=" + url.QueryEscape(pendingSetup.setupState),
+		ManifestJson:  string(manifestJson),
 	}, nil
 }
 
-// FinishGithubAppSetup gets the new app from GitHub, and saves its ID and private key for the next start.
-// It also creates GITHUB_WEBHOOK_SECRET when the bridge has none.
+// FinishGithubAppSetup saves the ID and the private key of the new app for the next start, and creates GITHUB_WEBHOOK_SECRET when the bridge has none.
 func (githubAppSetupService *GithubAppSetupService) FinishGithubAppSetup(ctx context.Context, input *FinishGithubAppSetupInput) (*FinishGithubAppSetupOutput, error) {
 	if err := githubAppSetupService.inputValidator.Struct(input); err != nil {
 		return nil, services.BadRequest(
@@ -207,23 +203,23 @@ func (githubAppSetupService *GithubAppSetupService) FinishGithubAppSetup(ctx con
 
 	createdGithubApp, err := githubAppSetupService.saveCreatedGithubApp(ctx, pendingSetup.agentKind, input.ManifestCode)
 
-	githubAppSetupResult := GithubAppSetupResult{
-		AgentKind: pendingSetup.agentKind,
-		Err:       err,
+	githubAppSetupOutput := GithubAppSetupOutput{
+		AgentKind:  pendingSetup.agentKind,
+		SetupError: err,
 	}
 
 	if createdGithubApp != nil {
-		githubAppSetupResult.AppSlug = createdGithubApp.Slug
+		githubAppSetupOutput.AppSlug = createdGithubApp.Slug
 	}
 
-	pendingSetup.githubAppSetupResult <- githubAppSetupResult
+	pendingSetup.githubAppSetupOutput <- githubAppSetupOutput
 
 	if err != nil {
 		return nil, err
 	}
 
 	return &FinishGithubAppSetupOutput{
-		InstallationURL: infra.GithubWebBaseURL + "/apps/" + url.PathEscape(createdGithubApp.Slug) + "/installations/new",
+		InstallationUrl: infra.GithubWebBaseUrl + "/apps/" + url.PathEscape(createdGithubApp.Slug) + "/installations/new",
 	}, nil
 }
 
@@ -233,24 +229,26 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		return nil, services.Internal(sentinel_errors.GithubAppCreationFailedErrCategory, err)
 	}
 
-	if err := githubAppSetupService.bridgeSettingsClient.SaveGithubAppPrivateKey(agentKind, createdGithubApp.PrivateKeyPEM); err != nil {
+	if err := githubAppSetupService.bridgeSettingsClient.SaveGithubAppPrivateKey(agentKind, createdGithubApp.PrivateKeyPem); err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 	}
 
 	githubAppSettingValuesByName := map[string]string{
-		bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName: fmt.Sprint(createdGithubApp.Id),
+		githubAppSetupService.bridgeSettingsClient.GithubAppIdSettingName(agentKind): fmt.Sprint(createdGithubApp.Id),
 	}
 
-	if githubAppSetupService.bridgeSettingsClient.ReadSetting(githubWebhookSecretSettingName) == "" {
+	if githubAppSetupService.bridgeSettingsClient.ReadSetting(infra.GithubWebhookSecretSettingName) == "" {
 		githubWebhookSecret, err := services.NewRandomHex(32)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 		}
 
-		githubAppSettingValuesByName[githubWebhookSecretSettingName] = githubWebhookSecret
+		githubAppSettingValuesByName[infra.GithubWebhookSecretSettingName] = githubWebhookSecret
 
-		// The next setup in this run must not make a second secret.
-		githubAppSetupService.bridgeSettingsClient.SetProcessSetting(githubWebhookSecretSettingName, githubWebhookSecret)
+		// The process setting gives the secret to the next setup in this run.
+		if err := githubAppSetupService.bridgeSettingsClient.SetProcessSetting(infra.GithubWebhookSecretSettingName, githubWebhookSecret); err != nil {
+			return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
+		}
 	}
 
 	if err := githubAppSetupService.bridgeSettingsClient.SaveBridgeSettings(githubAppSettingValuesByName); err != nil {

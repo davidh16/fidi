@@ -24,11 +24,14 @@ func NewPendingAgentRunReadRepo(database *gorm.DB) *PendingAgentRunReadRepo {
 
 // ListPendingAgentRuns returns the runs from the oldest to the newest.
 func (pendingAgentRunReadRepo *PendingAgentRunReadRepo) ListPendingAgentRuns(ctx context.Context) ([]pendingAgentRunModel.PendingAgentRun, error) {
-	var pendingAgentRuns []pendingAgentRunModel.PendingAgentRun
+	pendingAgentRuns := []pendingAgentRunModel.PendingAgentRun{}
 
 	err := pendingAgentRunReadRepo.database.WithContext(ctx).
 		Order("created_at ASC").
 		Find(&pendingAgentRuns).Error
+	if err != nil {
+		return nil, err
+	}
 
-	return pendingAgentRuns, err
+	return pendingAgentRuns, nil
 }

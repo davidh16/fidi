@@ -5,16 +5,14 @@ import (
 
 	"fyne.io/systray"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 )
 
-// addOpenAtLoginItem adds the "Open at Login" item at the current end of the menu, and answers its clicks until menuCtx ends.
-// It returns a function that shows the current login item state.
+// addOpenAtLoginItem adds the "Open at Login" item and answers its clicks until menuCtx ends, and returns a function that shows the current state.
 func (bridgeMenu *BridgeMenu) addOpenAtLoginItem(menuCtx context.Context) func() {
 	openAtLoginItem := systray.AddMenuItemCheckbox("Open at Login", "Open Fidi when you log in to this computer.", false)
 
-	if !bridge_data.RunsAsDesktopApp() {
+	if !bridgeMenu.runsAsDesktopApp {
 		openAtLoginItem.SetTooltip("Only the installed app can open at login.")
 		openAtLoginItem.Disable()
 

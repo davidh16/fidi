@@ -40,7 +40,7 @@ const serverShutdownTimeout = 10 * time.Second
 // A restarted bridge sets this setting, and waits until the old bridge releases the lock.
 const restartedBridgeSettingName = "BRIDGE_RESTARTED"
 
-// The desktop entry action "Uninstall Fidi" sets this setting. The bridge then stops the running bridge, and opens the uninstall dialog.
+// The desktop entry action "Uninstall Fidi" sets this setting to stop the running bridge and open the uninstall dialog.
 const uninstallAtStartSettingName = "FIDI_UNINSTALL"
 
 // The new bridge waits up to this long for the lock of the old bridge.
@@ -55,20 +55,20 @@ func main() {
 	signalCtx, stopSignalNotification := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignalNotification()
 
-	// quitBridge starts the same shutdown as a signal. The menu bar uses it.
+	// quitBridge starts the same shutdown as a signal, for the menu bar.
 	appCtx, quitBridge := context.WithCancel(signalCtx)
 	defer quitBridge()
 
 	var restartRequested atomic.Bool
 	var uninstallRequested atomic.Bool
 
-	// restartBridge stops the bridge like quitBridge. The app then opens a new copy of itself.
+	// restartBridge stops the bridge like quitBridge, and then the app opens a new copy of itself.
 	restartBridge := func() {
 		restartRequested.Store(true)
 		quitBridge()
 	}
 
-	// uninstallBridge stops the bridge like quitBridge. The bridge then deletes its files.
+	// uninstallBridge stops the bridge like quitBridge, and then deletes the files of the bridge.
 	uninstallBridge := func() {
 		uninstallRequested.Store(true)
 		quitBridge()
@@ -77,8 +77,7 @@ func main() {
 	var serverWaitGroup sync.WaitGroup
 	serverErrors := make(chan error, 1)
 
-	// The first .env that exists is loaded, then the settings file of the bridge.
-	// A value that the shell sets wins over .env, and .env wins over the settings file.
+	// The first .env that exists loads before the settings file of the bridge, and a value that is set already wins.
 	envFilePaths := []string{bridge_data.EnvFileName}
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
@@ -116,14 +115,17 @@ func main() {
 			fmt.Fprintln(os.Stderr, "failed to open the log file:", err)
 			os.Exit(1)
 		}
-
-		os.Setenv("MENU_BAR", "true")
 	}
+
+	showsMenuBar := runsAsDesktopApp || os.Getenv("MENU_BAR") == "true"
 
 	appLogger := logger.NewLogger()
 
+	// The infra clients find the agent programs in the PATH of the login shell.
+	desktopAppClient := infra.NewDesktopAppClient()
+
 	if runsAsDesktopApp {
-		if err := bridge_data.LoadLoginShellPath(appCtx); err != nil {
+		if err := desktopAppClient.LoadLoginShellPath(appCtx); err != nil {
 			appLogger.Warn().Err(err).Msg("the agents may not find their programs")
 		}
 	}
@@ -133,7 +135,7 @@ func main() {
 		appLogger.Fatal().Err(err).Msg("failed to create the validator")
 	}
 
-	database, err := databases.NewSQLiteDatabase()
+	database, err := databases.NewSqliteDatabase()
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to open the database")
 	}
@@ -152,12 +154,18 @@ func main() {
 
 	centralRepo := repos.NewCentralRepo(database)
 
-	centralService, err := central_service.NewCentralService(appCtx, inputValidator, appLogger, centralRepo, centralInfra)
+	centralService, err := central_service.NewCentralService(
+		appCtx,
+		inputValidator,
+		appLogger,
+		centralRepo,
+		centralInfra,
+	)
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to create the services")
 	}
 
-	databasePath, err := databases.SQLiteDatabasePath()
+	databasePath, err := databases.SqliteDatabasePath()
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to find the database")
 	}
@@ -294,7 +302,7 @@ func main() {
 		serverWaitGroup.Wait()
 
 		// The bridge hands over the collected comments after the server and the relay stop.
-		centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
+		centralService.GithubWebhookService.HandOverCollectedPullRequestComments(shutdownCtx)
 
 		agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)
 		defer cancelAgentRunsStop()
@@ -312,19 +320,12 @@ func main() {
 
 	serverFailed := false
 
-	if os.Getenv("MENU_BAR") == "true" {
+	if showsMenuBar {
 		bridgeMenu := menubar.NewBridgeMenu(
-			centralService.AgentRunService,
-			centralService.ProjectService,
-			centralService.WebhookRelayService,
-			centralService.GithubAppSetupService,
-			centralService.LinearAppSetupService,
-			centralService.GithubWebhookService,
-			centralService.UninstallService,
-			centralService.SettingsTransferService,
-			centralInfra.DialogClient,
-			centralInfra.LoginItemClient,
+			centralService,
+			centralInfra,
 			appLogger,
+			runsAsDesktopApp,
 			quitBridge,
 			restartBridge,
 			uninstallBridge,
@@ -356,7 +357,8 @@ func main() {
 	if uninstallRequested.Load() {
 		sqlDatabase.Close()
 
-		for _, leftOverFidiItem := range centralService.UninstallService.DeleteFidiFiles() {
+		// appCtx has ended at this point.
+		for _, leftOverFidiItem := range centralService.UninstallService.DeleteFidiFiles(context.Background()) {
 			appLogger.Error().Err(leftOverFidiItem.DeleteFailure).Str("item", leftOverFidiItem.ItemDescription).Msg("the uninstall did not delete this item")
 		}
 
@@ -371,7 +373,7 @@ func main() {
 			return
 		}
 
-		if err := bridge_data.StartDesktopAppAgain(restartedBridgeSettingName); err != nil {
+		if err := desktopAppClient.StartDesktopAppAgain(restartedBridgeSettingName); err != nil {
 			appLogger.Error().Err(err).Msg("failed to open the app again")
 			os.Exit(1)
 		}
@@ -385,7 +387,7 @@ func main() {
 	}
 }
 
-// lockBridge takes the bridge lock. A restarted bridge waits for the lock.
+// lockBridge takes the bridge lock, for which a restarted bridge waits.
 func lockBridge(ctx context.Context, bridgeLockFile *os.File, waitForOldBridge bool) error {
 	lockWaitDeadline := time.Now().Add(restartLockWaitTimeout)
 
@@ -403,7 +405,7 @@ func lockBridge(ctx context.Context, bridgeLockFile *os.File, waitForOldBridge b
 	}
 }
 
-// writeBridgeProcessId writes the process ID of this bridge into the lock file, so stopRunningBridge can find it.
+// writeBridgeProcessId writes the process ID of this bridge into the lock file for stopRunningBridge.
 func writeBridgeProcessId(bridgeLockFile *os.File) error {
 	if err := bridgeLockFile.Truncate(0); err != nil {
 		return err
@@ -414,7 +416,7 @@ func writeBridgeProcessId(bridgeLockFile *os.File) error {
 	return err
 }
 
-// stopRunningBridge stops the bridge that holds the lock, and takes the lock. It does nothing when no bridge runs.
+// stopRunningBridge stops the bridge that holds the lock and takes the lock, or does nothing when no bridge runs.
 func stopRunningBridge(ctx context.Context, bridgeLockFile *os.File) error {
 	if err := lockBridge(ctx, bridgeLockFile, false); err == nil {
 		return nil

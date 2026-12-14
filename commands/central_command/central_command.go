@@ -31,9 +31,18 @@ type CentralCommand struct {
 // NewCentralCommand takes the terminal input for the questions of a command.
 func NewCentralCommand(centralService *central_service.CentralService, stopRunningBridge bridge_process.StopRunningBridge, commandInput *os.File) *CentralCommand {
 	return &CentralCommand{
-		ProjectCommand:      projectCommandPackage.NewProjectCommand(centralService.ProjectService, centralService.WebhookRelayService),
-		WebhookRelayCommand: webhookRelayCommandPackage.NewWebhookRelayCommand(centralService.WebhookRelayService),
-		UninstallCommand:    uninstallCommandPackage.NewUninstallCommand(centralService.UninstallService, stopRunningBridge, commandInput),
+		ProjectCommand: projectCommandPackage.NewProjectCommand(
+			centralService.ProjectService,
+			centralService.WebhookRelayService,
+		),
+		WebhookRelayCommand: webhookRelayCommandPackage.NewWebhookRelayCommand(
+			centralService.WebhookRelayService,
+		),
+		UninstallCommand: uninstallCommandPackage.NewUninstallCommand(
+			centralService.UninstallService,
+			stopRunningBridge,
+			commandInput,
+		),
 		SettingsTransferCommand: settingsTransferCommandPackage.NewSettingsTransferCommand(
 			centralService.SettingsTransferService,
 			stopRunningBridge,

@@ -17,12 +17,11 @@ import (
 
 type UninstallServiceInterface interface {
 	// GetUninstallState says whether this computer uses a relay, whether it is the last computer there, and which files the uninstall deletes.
-	GetUninstallState(ctx context.Context) (*UninstallState, error)
-	// LeaveWebhookRelay removes this computer from the relay. It also deletes the relay when input chooses it and no other computer uses the relay.
-	// It does nothing when no relay is set up. It returns the items that the relay delete did not delete.
+	GetUninstallState(ctx context.Context) (*GetUninstallStateOutput, error)
+	// LeaveWebhookRelay removes this computer from the relay, deletes the relay when input chooses it and no other computer uses it, and returns what the delete left.
 	LeaveWebhookRelay(ctx context.Context, input *LeaveWebhookRelayInput) ([]LeftOverFidiItem, error)
-	// DeleteFidiFiles stops the start at login, and deletes the app, its logs and its data folder. Call it after the bridge stopped.
-	DeleteFidiFiles() []LeftOverFidiItem
+	// DeleteFidiFiles stops the start at login and deletes the app, its logs and its data folder, after the bridge stopped.
+	DeleteFidiFiles(ctx context.Context) []LeftOverFidiItem
 }
 
 type UninstallService struct {
@@ -49,7 +48,7 @@ func NewUninstallService(
 	}
 }
 
-func (uninstallService *UninstallService) GetUninstallState(ctx context.Context) (*UninstallState, error) {
+func (uninstallService *UninstallService) GetUninstallState(ctx context.Context) (*GetUninstallStateOutput, error) {
 	computerIdentity, err := uninstallService.bridgeSettingsClient.LoadComputerIdentity()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
@@ -60,7 +59,7 @@ func (uninstallService *UninstallService) GetUninstallState(ctx context.Context)
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
 
-	uninstallState := &UninstallState{
+	uninstallState := &GetUninstallStateOutput{
 		ComputerName:      computerIdentity.ComputerName,
 		FidiPathsToDelete: installedFidiPaths,
 	}
@@ -87,7 +86,7 @@ func (uninstallService *UninstallService) GetUninstallState(ctx context.Context)
 	uninstallState.IsLastRelayComputer = true
 
 	for _, relayComputer := range relayComputers {
-		if relayComputer.Id != computerIdentity.ComputerId {
+		if relayComputer.Uuid != computerIdentity.ComputerUuid {
 			uninstallState.IsLastRelayComputer = false
 		}
 	}
@@ -118,11 +117,11 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
 
-	err = uninstallService.webhookRelayService.RemoveRelayComputer(ctx, &webhookRelayServicePackage.RemoveRelayComputerInput{
-		RelayComputerId: computerIdentity.ComputerId,
-	})
-
 	var removeBusinessError *services.BusinessError
+
+	err = uninstallService.webhookRelayService.RemoveRelayComputer(ctx, &webhookRelayServicePackage.RemoveRelayComputerInput{
+		RelayComputerUuid: computerIdentity.ComputerUuid,
+	})
 	computerWasRemovedBefore := errors.As(err, &removeBusinessError) && removeBusinessError.ErrorCategory == sentinel_errors.RelayComputerNotFoundErrCategory
 
 	if err != nil && !computerWasRemovedBefore {
@@ -133,7 +132,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 		return nil, nil
 	}
 
-	deleteResult, err := uninstallService.webhookRelayService.DeleteWebhookRelay(ctx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
+	deleteOutput, err := uninstallService.webhookRelayService.DeleteWebhookRelay(ctx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
 		DeletesGithubWebhooksAndLinearLabels: input.RelayDeleteChoice == DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 	})
 	if err != nil {
@@ -142,7 +141,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 
 	leftOverFidiItems := []LeftOverFidiItem{}
 
-	for _, leftOverRelayItem := range deleteResult.LeftOverItems {
+	for _, leftOverRelayItem := range deleteOutput.LeftOverItems {
 		leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: leftOverRelayItem.ItemDescription,
 			DeleteFailure:   leftOverRelayItem.DeleteFailure,
@@ -152,7 +151,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 	return leftOverFidiItems, nil
 }
 
-func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
+func (uninstallService *UninstallService) DeleteFidiFiles(ctx context.Context) []LeftOverFidiItem {
 	leftOverFidiItems := []LeftOverFidiItem{}
 
 	loginItemStatus := uninstallService.loginItemClient.GetLoginItemStatus()
@@ -182,7 +181,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 	}
 
 	for _, fidiPath := range installedFidiPaths {
-		// A Fidi path is always inside the home folder. Any other path shows a wrong setting, and stays.
+		// A path outside the home folder stays.
 		if !strings.HasPrefix(filepath.Clean(fidiPath), filepath.Clean(homeFolderPath)+string(filepath.Separator)) {
 			leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 				ItemDescription: fidiPath,

@@ -9,11 +9,11 @@ const (
 	DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum RelayDeleteChoiceEnum = "relay-webhooks-labels"
 )
 
-// UninstallState says what the uninstall of Fidi from this computer does.
-type UninstallState struct {
+// GetUninstallStateOutput says what the uninstall of Fidi from this computer does.
+type GetUninstallStateOutput struct {
 	ComputerName string
 	RelayIsSetUp bool
-	// RelayDoesNotAnswer is true when the relay did not list its computers. The uninstall then cannot remove this computer from the relay.
+	// RelayDoesNotAnswer is true when the relay did not list its computers, and the uninstall then cannot remove this computer from the relay.
 	RelayDoesNotAnswer bool
 	// IsLastRelayComputer is true when no other computer uses the relay.
 	IsLastRelayComputer bool
@@ -25,7 +25,7 @@ type LeaveWebhookRelayInput struct {
 	RelayDeleteChoice RelayDeleteChoiceEnum `validate:"required,oneof=keep relay relay-webhooks-labels"`
 }
 
-// LeftOverFidiItem is an item that the uninstall did not delete. The person deletes it by hand.
+// LeftOverFidiItem is an item that the uninstall did not delete, for the person to delete by hand.
 type LeftOverFidiItem struct {
 	ItemDescription string
 	DeleteFailure   error

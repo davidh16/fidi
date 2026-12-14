@@ -9,7 +9,7 @@ import (
 	"github.com/davidh16/fidi/services"
 )
 
-// showDialogError shows failureTitle and the error in a dialog. A canceled dialog shows nothing.
+// showDialogError shows failureTitle and the error in a dialog, and nothing for a canceled dialog.
 func (bridgeMenu *BridgeMenu) showDialogError(menuCtx context.Context, failureTitle string, err error) {
 	if errors.Is(err, infra.ErrDialogCanceled) {
 		return
@@ -31,7 +31,7 @@ func (bridgeMenu *BridgeMenu) showMessage(menuCtx context.Context, dialog infra.
 	}
 }
 
-// errorDialogBlocks shows the message of the error and its cause. It leaves out the general message of an internal error.
+// errorDialogBlocks shows the message of the error and its cause, without the general message of an internal error.
 func errorDialogBlocks(err error) []infra.DialogBlock {
 	var businessError *services.BusinessError
 	if !errors.As(err, &businessError) || businessError.OriginalError == nil {
@@ -48,7 +48,7 @@ func errorDialogBlocks(err error) []infra.DialogBlock {
 	}
 }
 
-// sentenceCase starts the text with a capital letter. Go error texts start in lowercase, and a dialog shows them as sentences.
+// sentenceCase starts the text with a capital letter.
 func sentenceCase(sentenceText string) string {
 	if sentenceText == "" {
 		return sentenceText

@@ -810,7 +810,7 @@ export class WebhookRelay {
       ownedSessionState,
     );
 
-    this.insertRelayedWebhook(relayMessageWebhook(issueHandoverRequestPath, { issueUuid }), [fromComputerId]);
+    this.insertRelayedWebhook(relayMessageWebhook(issueHandoverRequestPath, { issue_uuid: issueUuid }), [fromComputerId]);
 
     const fromComputer = this.queryFirstRow("SELECT name FROM computers WHERE id = ?", fromComputerId);
     await this.postIssueActivityOrLogFailure(issueUuid, "thought", `This issue moves from ${fromComputer?.name ?? "a removed computer"} to ${toComputer.name}.`);
@@ -837,7 +837,7 @@ export class WebhookRelay {
     const movedWebhooks = [];
 
     if (issueMove.to_computer_id !== issueMove.from_computer_id) {
-      this.insertRelayedWebhook(relayMessageWebhook(issueHandoverPath, { issueUuid, handoffDocument }), [issueMove.to_computer_id]);
+      this.insertRelayedWebhook(relayMessageWebhook(issueHandoverPath, { issue_uuid: issueUuid, handoff_document: handoffDocument }), [issueMove.to_computer_id]);
 
       const unconfirmedWebhooks = this.pendingWebhooksOfComputer(issueMove.from_computer_id);
 

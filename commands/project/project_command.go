@@ -44,114 +44,137 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 
 	switch projectArgs[0] {
 	case "add":
-		addFlags := flag.NewFlagSet("project add", flag.ContinueOnError)
-		addFlags.SetOutput(output)
-
-		linearProjectReference := addFlags.String("linear-project", "", "the URL, slug or UUID of the Linear project")
-		githubRepository := addFlags.String("github-repository", "", "the GitHub repository as owner/name; empty reads the origin remote of --local-path")
-		localRepositoryPath := addFlags.String("local-path", "", "the folder of the repository clone on this computer")
-
-		if err := addFlags.Parse(projectArgs[1:]); err != nil {
-			return err
-		}
-
-		createdProject, err := projectCommand.ProjectService.CreateProject(ctx, &projectServicePackage.CreateProjectInput{
-			LinearProjectReference: *linearProjectReference,
-			GithubRepository:       *githubRepository,
-			LocalRepositoryPath:    *localRepositoryPath,
-		})
-		if err != nil {
-			return err
-		}
-
-		fmt.Fprintf(output, "added project %q: %s -> %s\n", createdProject.Name, createdProject.GithubRepository, createdProject.LocalRepositoryPath)
-
-		// The project stays when the webhook fails. The person sets it later with "project connect".
-		_ = projectCommand.connectGithubRepositoryToRelay(ctx, createdProject.GithubRepository, output)
-
-		return nil
+		return projectCommand.addProject(ctx, projectArgs[1:], output)
 	case "connect":
-		connectFlags := flag.NewFlagSet("project connect", flag.ContinueOnError)
-		connectFlags.SetOutput(output)
-
-		githubRepository := connectFlags.String("github-repository", "", "the GitHub repository of the project as owner/name")
-
-		if err := connectFlags.Parse(projectArgs[1:]); err != nil {
-			return err
-		}
-
-		err := projectCommand.connectGithubRepositoryToRelay(ctx, *githubRepository, output)
-		var businessError *services.BusinessError
-		if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.ProjectNotFoundErrCategory {
-			return err
-		}
-
-		// The output already shows the cause, so the error only makes the command fail.
-		if err != nil {
-			return errGithubWebhookNotSet
-		}
-
-		return nil
+		return projectCommand.connectProject(ctx, projectArgs[1:], output)
 	case "list":
-		projects, err := projectCommand.ProjectService.ListProjects(ctx)
-		if err != nil {
-			return err
-		}
-
-		projectTable := tabwriter.NewWriter(output, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(projectTable, "NAME\tGITHUB REPOSITORY\tGITHUB WEBHOOK\tLOCAL PATH\tLINEAR PROJECT UUID")
-
-		for _, project := range projects {
-			githubWebhookState := "not set"
-
-			if project.GithubWebhookSet {
-				githubWebhookState = "set"
-			}
-
-			fmt.Fprintf(
-				projectTable,
-				"%s\t%s\t%s\t%s\t%s\n",
-				project.Name,
-				project.GithubRepository,
-				githubWebhookState,
-				project.LocalRepositoryPath,
-				project.LinearProjectUuid,
-			)
-		}
-
-		return projectTable.Flush()
+		return projectCommand.listProjects(ctx, output)
 	case "remove":
-		removeFlags := flag.NewFlagSet("project remove", flag.ContinueOnError)
-		removeFlags.SetOutput(output)
-
-		githubRepository := removeFlags.String("github-repository", "", "the GitHub repository as owner/name")
-
-		if err := removeFlags.Parse(projectArgs[1:]); err != nil {
-			return err
-		}
-
-		err := projectCommand.ProjectService.DeleteProject(ctx, &projectServicePackage.DeleteProjectInput{
-			GithubRepository: *githubRepository,
-		})
-		if err != nil {
-			return err
-		}
-
-		fmt.Fprintf(output, "removed project of %s\n", *githubRepository)
-
-		return nil
+		return projectCommand.removeProject(ctx, projectArgs[1:], output)
 	default:
 		return errors.New(projectCommandUsage)
 	}
 }
 
+func (projectCommand *ProjectCommand) addProject(ctx context.Context, addArgs []string, output io.Writer) error {
+	addFlags := flag.NewFlagSet("project add", flag.ContinueOnError)
+	addFlags.SetOutput(output)
+
+	linearProjectReference := addFlags.String("linear-project", "", "the URL, slug or UUID of the Linear project")
+	githubRepository := addFlags.String("github-repository", "", "the GitHub repository as owner/name; empty reads the origin remote of --local-path")
+	localRepositoryPath := addFlags.String("local-path", "", "the folder of the repository clone on this computer")
+
+	if err := addFlags.Parse(addArgs); err != nil {
+		return err
+	}
+
+	createdProject, err := projectCommand.ProjectService.CreateProject(ctx, &projectServicePackage.CreateProjectInput{
+		LinearProjectReference: *linearProjectReference,
+		GithubRepository:       *githubRepository,
+		LocalRepositoryPath:    *localRepositoryPath,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(
+		output,
+		"added project %q: %s -> %s\n",
+		createdProject.Name,
+		createdProject.GithubRepository,
+		createdProject.LocalRepositoryPath,
+	)
+
+	// The project stays when the webhook fails, and "project connect" sets the webhook later.
+	_ = projectCommand.connectGithubRepositoryToRelay(ctx, createdProject.GithubRepository, output)
+
+	return nil
+}
+
+func (projectCommand *ProjectCommand) connectProject(ctx context.Context, connectArgs []string, output io.Writer) error {
+	connectFlags := flag.NewFlagSet("project connect", flag.ContinueOnError)
+	connectFlags.SetOutput(output)
+
+	githubRepository := connectFlags.String("github-repository", "", "the GitHub repository of the project as owner/name")
+
+	if err := connectFlags.Parse(connectArgs); err != nil {
+		return err
+	}
+
+	var businessError *services.BusinessError
+
+	err := projectCommand.connectGithubRepositoryToRelay(ctx, *githubRepository, output)
+	if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.ProjectNotFoundErrCategory {
+		return err
+	}
+
+	// The output shows the cause, and the error only makes the command fail.
+	if err != nil {
+		return errGithubWebhookNotSet
+	}
+
+	return nil
+}
+
+func (projectCommand *ProjectCommand) listProjects(ctx context.Context, output io.Writer) error {
+	projects, err := projectCommand.ProjectService.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+
+	projectTable := tabwriter.NewWriter(output, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(projectTable, "NAME\tGITHUB REPOSITORY\tGITHUB WEBHOOK\tLOCAL PATH\tLINEAR PROJECT UUID")
+
+	for _, project := range projects {
+		githubWebhookState := "not set"
+
+		if project.GithubWebhookSet {
+			githubWebhookState = "set"
+		}
+
+		fmt.Fprintf(
+			projectTable,
+			"%s\t%s\t%s\t%s\t%s\n",
+			project.Name,
+			project.GithubRepository,
+			githubWebhookState,
+			project.LocalRepositoryPath,
+			project.LinearProjectUuid,
+		)
+	}
+
+	return projectTable.Flush()
+}
+
+func (projectCommand *ProjectCommand) removeProject(ctx context.Context, removeArgs []string, output io.Writer) error {
+	removeFlags := flag.NewFlagSet("project remove", flag.ContinueOnError)
+	removeFlags.SetOutput(output)
+
+	githubRepository := removeFlags.String("github-repository", "", "the GitHub repository as owner/name")
+
+	if err := removeFlags.Parse(removeArgs); err != nil {
+		return err
+	}
+
+	err := projectCommand.ProjectService.DeleteProject(ctx, &projectServicePackage.DeleteProjectInput{
+		GithubRepository: *githubRepository,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(output, "removed project of %s\n", *githubRepository)
+
+	return nil
+}
+
 // connectGithubRepositoryToRelay sets the webhook of the project of githubRepository, prints the result, and returns the error.
-// When the GitHub apps are not installed on the repository, it prints their install pages. It prints no unknown project.
 func (projectCommand *ProjectCommand) connectGithubRepositoryToRelay(ctx context.Context, githubRepository string, output io.Writer) error {
+	var businessError *services.BusinessError
+
 	connectedToRelay, err := projectCommand.WebhookRelayService.ConnectGithubRepositoryToRelay(ctx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
 		GithubRepository: githubRepository,
 	})
-	var businessError *services.BusinessError
 	if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.ProjectNotFoundErrCategory {
 		return err
 	}
@@ -159,13 +182,23 @@ func (projectCommand *ProjectCommand) connectGithubRepositoryToRelay(ctx context
 	if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory {
 		fmt.Fprintf(output, "the GitHub webhook of %s was not set, because the GitHub apps of the agents are not installed on it\n", githubRepository)
 		projectCommand.printGithubAppInstallStates(ctx, githubRepository, output)
-		fmt.Fprintf(output, "add %s to the missing apps, then run \"fidi project connect --github-repository %s\"\n", githubRepository, githubRepository)
+		fmt.Fprintf(
+			output,
+			"add %s to the missing apps, then run \"fidi project connect --github-repository %s\"\n",
+			githubRepository,
+			githubRepository,
+		)
 
 		return err
 	}
 
 	if err != nil {
-		fmt.Fprintf(output, "the GitHub webhook of %s was not set: %v\n", githubRepository, errors.Unwrap(err))
+		fmt.Fprintf(
+			output,
+			"the GitHub webhook of %s was not set: %v\n",
+			githubRepository,
+			errors.Unwrap(err),
+		)
 		fmt.Fprintf(output, "after you fix it, run \"fidi project connect --github-repository %s\"\n", githubRepository)
 
 		return err
@@ -198,6 +231,11 @@ func (projectCommand *ProjectCommand) printGithubAppInstallStates(ctx context.Co
 			continue
 		}
 
-		fmt.Fprintf(output, "  %s: not installed, install it at %s\n", agentKind, githubAppInstallState.InstallPageURL)
+		fmt.Fprintf(
+			output,
+			"  %s: not installed, install it at %s\n",
+			agentKind,
+			githubAppInstallState.InstallPageUrl,
+		)
 	}
 }

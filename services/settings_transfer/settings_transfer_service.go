@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"time"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
@@ -22,7 +20,7 @@ import (
 
 const settingsTransferFormatVersion = 1
 
-// The settings that every computer of one Fidi setup shares. The export takes only these, and the import accepts only these.
+// The settings that every computer of one Fidi setup shares, and the only settings that the export and the import take.
 var sharedSettingNames = []string{
 	"LINEAR_CLAUDE_WEBHOOK_SECRET",
 	"LINEAR_CLAUDE_CLIENT_ID",
@@ -39,12 +37,27 @@ var sharedSettingNames = []string{
 	"CONTEXT_HANDOFF_CODEX_TOKENS",
 }
 
+// settingsTransferFile is the JSON inside a sealed settings file.
+type settingsTransferFile struct {
+	FormatVersion                   int                      `json:"formatVersion"`
+	SettingValuesByName             map[string]string        `json:"settingValuesByName"`
+	GithubAppPrivateKeysByAgentKind map[string]string        `json:"githubAppPrivateKeysByAgentKind"`
+	WebhookRelay                    *transferredWebhookRelay `json:"webhookRelay,omitempty"`
+}
+
+type transferredWebhookRelay struct {
+	Uuid                string `json:"uuid"`
+	CloudflareAccountId string `json:"cloudflareAccountId"`
+	WorkerUrl           string `json:"workerUrl"`
+	RelaySecret         string `json:"relaySecret"`
+	WorkerDeployHash    string `json:"workerDeployHash"`
+}
+
 type SettingsTransferServiceInterface interface {
 	// ExportSettings writes the shared settings, the GitHub app keys and the relay into a file that a new random password seals.
-	ExportSettings(ctx context.Context, input *ExportSettingsInput) (*ExportSettingsResult, error)
-	// ImportSettings applies a file of ExportSettings to this computer, and gives this computer a new computer ID.
-	// The settings take effect at the next start of the bridge.
-	ImportSettings(ctx context.Context, input *ImportSettingsInput) (*ImportSettingsResult, error)
+	ExportSettings(ctx context.Context, input *ExportSettingsInput) (*ExportSettingsOutput, error)
+	// ImportSettings applies a file of ExportSettings for the next start of the bridge, and gives this computer a new computer ID.
+	ImportSettings(ctx context.Context, input *ImportSettingsInput) (*ImportSettingsOutput, error)
 }
 
 type SettingsTransferService struct {
@@ -53,6 +66,7 @@ type SettingsTransferService struct {
 	webhookRelayReadRepo  webhookRelayRepo.WebhookRelayReadRepoInterface
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface
 	bridgeSettingsClient  infra.BridgeSettingsClientInterface
+	passwordSealClient    infra.PasswordSealClientInterface
 }
 
 func NewSettingsTransferService(
@@ -61,6 +75,7 @@ func NewSettingsTransferService(
 	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
 	bridgeSettingsClient infra.BridgeSettingsClientInterface,
+	passwordSealClient infra.PasswordSealClientInterface,
 ) *SettingsTransferService {
 	return &SettingsTransferService{
 		inputValidator:        inputValidator,
@@ -68,10 +83,11 @@ func NewSettingsTransferService(
 		webhookRelayReadRepo:  webhookRelayReadRepo,
 		webhookRelayWriteRepo: webhookRelayWriteRepo,
 		bridgeSettingsClient:  bridgeSettingsClient,
+		passwordSealClient:    passwordSealClient,
 	}
 }
 
-func (settingsTransferService *SettingsTransferService) ExportSettings(ctx context.Context, input *ExportSettingsInput) (*ExportSettingsResult, error) {
+func (settingsTransferService *SettingsTransferService) ExportSettings(ctx context.Context, input *ExportSettingsInput) (*ExportSettingsOutput, error) {
 	if err := settingsTransferService.inputValidator.Struct(input); err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.InvalidSettingsExportInputErrCategory,
@@ -93,7 +109,7 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 		}
 	}
 
-	for agentKind := range bridge_data.GithubAppSettingsByAgentKind {
+	for _, agentKind := range settingsTransferService.bridgeSettingsClient.GithubAppAgentKinds() {
 		privateKeyText, keyFileExists, err := settingsTransferService.bridgeSettingsClient.ReadGithubAppPrivateKey(agentKind)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, fmt.Errorf("read the key of the GitHub app of %s: %w", agentKind, err))
@@ -113,34 +129,29 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 		transferFile.WebhookRelay = &transferredWebhookRelay{
 			Uuid:                webhookRelay.Uuid,
 			CloudflareAccountId: webhookRelay.CloudflareAccountId,
-			WorkerURL:           webhookRelay.WorkerURL,
+			WorkerUrl:           webhookRelay.WorkerUrl,
 			RelaySecret:         webhookRelay.RelaySecret,
 			WorkerDeployHash:    webhookRelay.WorkerDeployHash,
 		}
 	}
 
-	transferFileJSON, err := json.Marshal(transferFile)
+	transferFileJson, err := json.Marshal(transferFile)
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
-	settingsFilePassword, err := infra.GenerateSealPassword()
+	settingsFilePassword, err := settingsTransferService.passwordSealClient.GenerateSealPassword()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
-	sealedSettings, err := infra.SealWithPassword(transferFileJSON, settingsFilePassword)
+	sealedSettings, err := settingsTransferService.passwordSealClient.SealWithPassword(transferFileJson, settingsFilePassword)
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
-	if err := os.WriteFile(input.SettingsFilePath, sealedSettings, 0o600); err != nil {
+	if err := settingsTransferService.bridgeSettingsClient.WriteSettingsTransferFile(input.SettingsFilePath, sealedSettings); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, fmt.Errorf("write the settings file: %w", err))
-	}
-
-	// WriteFile keeps the mode of a file that exists, so the export sets it again.
-	if err := os.Chmod(input.SettingsFilePath, 0o600); err != nil {
-		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
 	settingsTransferService.appLogger.Info().
@@ -149,12 +160,12 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 		Bool("webhook_relay", transferFile.WebhookRelay != nil).
 		Msg("settings exported")
 
-	return &ExportSettingsResult{
+	return &ExportSettingsOutput{
 		Password: settingsFilePassword,
 	}, nil
 }
 
-func (settingsTransferService *SettingsTransferService) ImportSettings(ctx context.Context, input *ImportSettingsInput) (*ImportSettingsResult, error) {
+func (settingsTransferService *SettingsTransferService) ImportSettings(ctx context.Context, input *ImportSettingsInput) (*ImportSettingsOutput, error) {
 	if err := settingsTransferService.inputValidator.Struct(input); err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.InvalidSettingsImportInputErrCategory,
@@ -163,7 +174,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		)
 	}
 
-	sealedSettings, err := os.ReadFile(input.SettingsFilePath)
+	sealedSettings, err := settingsTransferService.bridgeSettingsClient.ReadSettingsTransferFile(input.SettingsFilePath)
 	if err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.SettingsFileUnreadableErrCategory,
@@ -172,7 +183,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		)
 	}
 
-	transferFileJSON, err := infra.OpenWithPassword(sealedSettings, input.Password)
+	transferFileJson, err := settingsTransferService.passwordSealClient.OpenWithPassword(sealedSettings, input.Password)
 	if err != nil {
 		return nil, services.BadRequest(
 			sentinel_errors.SettingsFileUnreadableErrCategory,
@@ -182,7 +193,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 	}
 
 	var transferFile settingsTransferFile
-	if err := json.Unmarshal(transferFileJSON, &transferFile); err != nil || transferFile.FormatVersion != settingsTransferFormatVersion {
+	if err := json.Unmarshal(transferFileJson, &transferFile); err != nil || transferFile.FormatVersion != settingsTransferFormatVersion {
 		return nil, services.BadRequest(
 			sentinel_errors.SettingsFileUnreadableErrCategory,
 			sentinel_errors.SettingsFileUnreadableErrMessage,
@@ -190,9 +201,9 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		)
 	}
 
-	importResult := &ImportSettingsResult{}
+	importOutput := &ImportSettingsOutput{}
 
-	for agentKind := range bridge_data.GithubAppSettingsByAgentKind {
+	for _, agentKind := range settingsTransferService.bridgeSettingsClient.GithubAppAgentKinds() {
 		privateKeyText, fileHasKey := transferFile.GithubAppPrivateKeysByAgentKind[string(agentKind)]
 		if !fileHasKey {
 			continue
@@ -202,7 +213,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, fmt.Errorf("write the key of the GitHub app of %s: %w", agentKind, err))
 		}
 
-		importResult.ImportedGithubAppAgentKinds = append(importResult.ImportedGithubAppAgentKinds, string(agentKind))
+		importOutput.ImportedGithubAppAgentKinds = append(importOutput.ImportedGithubAppAgentKinds, string(agentKind))
 	}
 
 	importedSettingValuesByName := map[string]string{}
@@ -217,19 +228,21 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
-	importResult.ImportedSettingNames = slices.Sorted(maps.Keys(importedSettingValuesByName))
+	importOutput.ImportedSettingNames = slices.Sorted(maps.Keys(importedSettingValuesByName))
 
-	// A value in the .env file of the data folder wins over the settings file, so the import removes the old value there.
-	if err := settingsTransferService.bridgeSettingsClient.RemoveSettingsFromDataFolderEnvFile(importResult.ImportedSettingNames); err != nil {
+	// The import removes the old values from the .env file of the data folder.
+	if err := settingsTransferService.bridgeSettingsClient.RemoveSettingsFromDataFolderEnvFile(importOutput.ImportedSettingNames); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
-	// A restart of the bridge on Linux keeps the environment of the old bridge, so the import also sets the values there.
+	// The import also sets the values in the running bridge.
 	for settingName, settingValue := range importedSettingValuesByName {
-		settingsTransferService.bridgeSettingsClient.SetProcessSetting(settingName, settingValue)
+		if err := settingsTransferService.bridgeSettingsClient.SetProcessSetting(settingName, settingValue); err != nil {
+			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
+		}
 	}
 
-	if err := settingsTransferService.bridgeSettingsClient.ForgetComputerId(); err != nil {
+	if err := settingsTransferService.bridgeSettingsClient.ForgetComputerUuid(); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
@@ -251,7 +264,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		if err := settingsTransferService.webhookRelayWriteRepo.SaveWebhookRelay(ctx, &webhookRelayModel.WebhookRelay{
 			Uuid:                transferFile.WebhookRelay.Uuid,
 			CloudflareAccountId: transferFile.WebhookRelay.CloudflareAccountId,
-			WorkerURL:           transferFile.WebhookRelay.WorkerURL,
+			WorkerUrl:           transferFile.WebhookRelay.WorkerUrl,
 			RelaySecret:         transferFile.WebhookRelay.RelaySecret,
 			WorkerDeployHash:    transferFile.WebhookRelay.WorkerDeployHash,
 			CreatedAt:           importTime,
@@ -260,32 +273,16 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 		}
 
-		importResult.ImportedWebhookRelay = true
+		importOutput.ImportedWebhookRelay = true
 	}
 
-	slices.Sort(importResult.ImportedGithubAppAgentKinds)
+	slices.Sort(importOutput.ImportedGithubAppAgentKinds)
 
 	settingsTransferService.appLogger.Info().
-		Strs("setting_names", importResult.ImportedSettingNames).
-		Strs("github_app_agent_kinds", importResult.ImportedGithubAppAgentKinds).
-		Bool("webhook_relay", importResult.ImportedWebhookRelay).
+		Strs("setting_names", importOutput.ImportedSettingNames).
+		Strs("github_app_agent_kinds", importOutput.ImportedGithubAppAgentKinds).
+		Bool("webhook_relay", importOutput.ImportedWebhookRelay).
 		Msg("settings imported")
 
-	return importResult, nil
-}
-
-// settingsTransferFile is the JSON inside a sealed settings file.
-type settingsTransferFile struct {
-	FormatVersion                   int                      `json:"formatVersion"`
-	SettingValuesByName             map[string]string        `json:"settingValuesByName"`
-	GithubAppPrivateKeysByAgentKind map[string]string        `json:"githubAppPrivateKeysByAgentKind"`
-	WebhookRelay                    *transferredWebhookRelay `json:"webhookRelay,omitempty"`
-}
-
-type transferredWebhookRelay struct {
-	Uuid                string `json:"uuid"`
-	CloudflareAccountId string `json:"cloudflareAccountId"`
-	WorkerURL           string `json:"workerUrl"`
-	RelaySecret         string `json:"relaySecret"`
-	WorkerDeployHash    string `json:"workerDeployHash"`
+	return importOutput, nil
 }

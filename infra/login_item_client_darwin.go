@@ -51,8 +51,7 @@ import (
 	"unsafe"
 )
 
-// LoginItemClient makes macOS open the running app at login, through SMAppService.
-// It works only when the bridge runs from an app.
+// LoginItemClient makes macOS open the running app at login through SMAppService, when the bridge runs from an app.
 type LoginItemClient struct{}
 
 func NewLoginItemClient() *LoginItemClient {

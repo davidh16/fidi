@@ -1,4 +1,4 @@
-// Package relay holds the Cloudflare Worker that keeps the webhooks, so the bridge can upload it.
+// Package relay embeds the Cloudflare Worker that keeps the webhooks, for the bridge to upload.
 package relay
 
 import (

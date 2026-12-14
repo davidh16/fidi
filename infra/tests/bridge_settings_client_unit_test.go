@@ -58,10 +58,10 @@ func TestLoadComputerIdentity_Success_WhenFirstStartSavesIdentity(t *testing.T) 
 	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
 	require.NoError(t, err)
 
-	assert.Len(t, firstComputerIdentity.ComputerId, 36)
+	assert.Len(t, firstComputerIdentity.ComputerUuid, 36)
 	assert.NotEmpty(t, firstComputerIdentity.ComputerName)
 	assert.Equal(t, firstComputerIdentity, secondComputerIdentity)
-	assert.Equal(t, firstComputerIdentity.ComputerId, savedSettingValuesByName["FIDI_COMPUTER_ID"])
+	assert.Equal(t, firstComputerIdentity.ComputerUuid, savedSettingValuesByName["FIDI_COMPUTER_ID"])
 	assert.Equal(t, firstComputerIdentity.ComputerName, savedSettingValuesByName["FIDI_COMPUTER_NAME"])
 }
 
@@ -75,7 +75,7 @@ func TestLoadComputerIdentity_Success_WhenIdentityIsSet(t *testing.T) {
 	require.NoError(t, err)
 
 	expectedComputerIdentity := &bridge_data.ComputerIdentity{
-		ComputerId:   "computer-mac",
+		ComputerUuid: "computer-mac",
 		ComputerName: "mac",
 	}
 

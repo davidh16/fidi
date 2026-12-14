@@ -13,8 +13,8 @@ import (
 	"github.com/davidh16/fidi/validator"
 )
 
-// LinearNewAppPageURL is the Linear page that creates an OAuth app.
-const LinearNewAppPageURL = "https://linear.app/settings/api/applications/new"
+// LinearNewAppPageUrl is the Linear page that creates an OAuth app.
+const LinearNewAppPageUrl = "https://linear.app/settings/api/applications/new"
 
 // linearAppSettingNames are the names of the settings that hold the Linear app of one agent.
 type linearAppSettingNames struct {
@@ -24,7 +24,7 @@ type linearAppSettingNames struct {
 }
 
 type LinearAppSetupServiceInterface interface {
-	IsLinearAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool
+	IsLinearAppSetUp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum) bool
 	// SaveLinearApp checks the client ID and secret with Linear, and saves the app in the settings file.
 	SaveLinearApp(ctx context.Context, input *SaveLinearAppInput) error
 }
@@ -51,7 +51,7 @@ func NewLinearAppSetupService(
 }
 
 // IsLinearAppSetUp is true when the settings of the bridge had the client ID, the client secret and the webhook secret of agentKind at the start.
-func (linearAppSetupService *LinearAppSetupService) IsLinearAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
+func (linearAppSetupService *LinearAppSetupService) IsLinearAppSetUp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum) bool {
 	settingNames := linearAppSettingNamesOfAgent(agentKind)
 
 	return linearAppSetupService.bridgeSettingsClient.ReadSetting(settingNames.clientIdSettingName) != "" &&

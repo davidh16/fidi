@@ -48,7 +48,7 @@ func (issueReadRepo *IssueReadRepo) GetIssueByLinearIssueUuid(ctx context.Contex
 	)
 }
 
-// GetIssueByProjectAndIdentifier returns nil and no error when no issue matches. The identifier match ignores case.
+// GetIssueByProjectAndIdentifier ignores the case of the identifier, and returns nil and no error when no issue matches.
 func (issueReadRepo *IssueReadRepo) GetIssueByProjectAndIdentifier(ctx context.Context, projectUuid string, issueIdentifier string) (*issueModel.Issue, error) {
 	return optional_row.FindOptionalRow[issueModel.Issue](
 		issueReadRepo.database.WithContext(ctx).

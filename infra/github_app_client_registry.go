@@ -3,7 +3,9 @@ package infra
 import (
 	"fmt"
 	"maps"
+	"os"
 
+	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
@@ -20,6 +22,32 @@ func NewGithubAppClientRegistry(githubAppClientsByAgentKind map[agentSessionMode
 	return &GithubAppClientRegistry{
 		githubAppClientsByAgentKind: githubAppClientsByAgentKind,
 	}
+}
+
+// NewGithubAppClientRegistryFromSettings reads the app ID and the private key path of each agent.
+func NewGithubAppClientRegistryFromSettings() (*GithubAppClientRegistry, error) {
+	githubAppClientsByAgentKind := map[agentSessionModel.AgentKindEnum]GithubAppClientInterface{}
+
+	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
+		githubAppId := os.Getenv(githubAppSettings.AppIdSettingName)
+		githubAppPrivateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
+		if err != nil {
+			return nil, err
+		}
+
+		if githubAppId == "" {
+			continue
+		}
+
+		githubAppClient, err := NewGithubAppClient(GithubApiBaseUrl, githubAppId, githubAppPrivateKeyPath)
+		if err != nil {
+			return nil, err
+		}
+
+		githubAppClientsByAgentKind[agentKind] = githubAppClient
+	}
+
+	return NewGithubAppClientRegistry(githubAppClientsByAgentKind), nil
 }
 
 func (githubAppClientRegistry *GithubAppClientRegistry) GetGithubAppClient(agentKind agentSessionModel.AgentKindEnum) (GithubAppClientInterface, error) {

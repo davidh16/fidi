@@ -25,7 +25,12 @@ type agentGithubLogin struct {
 }
 
 // newAgentGithubLogin creates the folder of the login and writes the first token into it.
-func newAgentGithubLogin(ctx context.Context, agentGithubLoginClient infra.AgentGithubLoginClientInterface, githubAppClient infra.GithubAppClientInterface, githubRepository string) (*agentGithubLogin, error) {
+func newAgentGithubLogin(
+	ctx context.Context,
+	agentGithubLoginClient infra.AgentGithubLoginClientInterface,
+	githubAppClient infra.GithubAppClientInterface,
+	githubRepository string,
+) (*agentGithubLogin, error) {
 	loginFolder, err := agentGithubLoginClient.CreateAgentGithubLoginFolder()
 	if err != nil {
 		return nil, err

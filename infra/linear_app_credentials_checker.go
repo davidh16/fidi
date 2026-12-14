@@ -8,18 +8,18 @@ type LinearAppCredentialsCheckerInterface interface {
 }
 
 type LinearAppCredentialsChecker struct {
-	apiBaseURL string
+	apiBaseUrl string
 }
 
-func NewLinearAppCredentialsChecker(apiBaseURL string) *LinearAppCredentialsChecker {
+func NewLinearAppCredentialsChecker(apiBaseUrl string) *LinearAppCredentialsChecker {
 	return &LinearAppCredentialsChecker{
-		apiBaseURL: apiBaseURL,
+		apiBaseUrl: apiBaseUrl,
 	}
 }
 
-// CheckLinearAppCredentials requests an access token. The request also installs the app in the workspace.
+// CheckLinearAppCredentials requests an access token, which also installs the app in the workspace.
 func (linearAppCredentialsChecker *LinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientId string, clientSecret string) error {
-	_, err := NewLinearClient(linearAppCredentialsChecker.apiBaseURL, clientId, clientSecret).getAccessToken(ctx)
+	_, err := NewLinearClient(linearAppCredentialsChecker.apiBaseUrl, clientId, clientSecret).getAccessToken(ctx)
 
 	return err
 }

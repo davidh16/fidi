@@ -68,7 +68,12 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 
 	fmt.Fprint(output, "\nType yes to uninstall Fidi: ")
 
-	confirmationAnswer, _ := answerReader.ReadString('\n')
+	// An input that ends without a line break still gives its text, with io.EOF.
+	confirmationAnswer, err := answerReader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read the confirmation: %w", err)
+	}
+
 	if strings.TrimSpace(confirmationAnswer) != "yes" {
 		fmt.Fprintln(output, "Fidi was not uninstalled.")
 		return nil
@@ -79,7 +84,10 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 	if uninstallState.IsLastRelayComputer {
 		fmt.Fprint(output, "\nNo other computer uses the relay. Keep it (k), delete it (r), or delete it with the GitHub webhooks and the Linear labels (a)? [k/r/a]: ")
 
-		relayAnswer, _ := answerReader.ReadString('\n')
+		relayAnswer, err := answerReader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("read the relay choice: %w", err)
+		}
 
 		chosenRelayDeleteChoice, answerIsKnown := relayDeleteChoicesByAnswer[strings.TrimSpace(relayAnswer)]
 		if !answerIsKnown {
@@ -107,13 +115,18 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 		leftOverFidiItems = append(leftOverFidiItems, relayLeftOverItems...)
 	}
 
-	leftOverFidiItems = append(leftOverFidiItems, uninstallCommand.UninstallService.DeleteFidiFiles()...)
+	leftOverFidiItems = append(leftOverFidiItems, uninstallCommand.UninstallService.DeleteFidiFiles(ctx)...)
 
 	if len(leftOverFidiItems) > 0 {
 		fmt.Fprintln(output, "\nFidi did not delete these items. Delete them by hand:")
 
 		for _, leftOverFidiItem := range leftOverFidiItems {
-			fmt.Fprintf(output, "  %s: %v\n", leftOverFidiItem.ItemDescription, leftOverFidiItem.DeleteFailure)
+			fmt.Fprintf(
+				output,
+				"  %s: %v\n",
+				leftOverFidiItem.ItemDescription,
+				leftOverFidiItem.DeleteFailure,
+			)
 		}
 	}
 

@@ -9,58 +9,13 @@ import (
 	"testing"
 
 	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/infra/infratest"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func newProjectTestService(t *testing.T) (*projectServicePackage.ProjectService, string) {
-	t.Helper()
-
-	testDependencies := infrastructure.NewTestDependencies(t)
-
-	localRepositoryPath := newTestGitRepository(t, "git@github.com:davidh16/political-spotlight.git")
-
-	fakeLinearClient := &infrastructure.FakeLinearClient{
-		ProjectsByReference: map[string]*infra.LinearProject{
-			"8a6b3c2d1e0f": {
-				Uuid: "linear-project-1",
-				Name: "Bridge",
-			},
-		},
-		LinearProjectErr: errors.New("Entity not found"),
-	}
-
-	projectService := projectServicePackage.NewProjectService(
-		testDependencies.InputValidator,
-		testDependencies.CentralRepo.ProjectReadRepo,
-		testDependencies.CentralRepo.ProjectWriteRepo,
-		fakeLinearClient,
-		infra.NewGitClient(),
-	)
-
-	return projectService, localRepositoryPath
-}
-
-// newTestGitRepository creates a git repository with the origin remote originRemoteURL. Empty adds no remote.
-func newTestGitRepository(t *testing.T, originRemoteURL string) string {
-	t.Helper()
-
-	localRepositoryPath := t.TempDir()
-	gitClient := infra.NewGitClient()
-
-	_, err := gitClient.RunGitCommand(context.Background(), localRepositoryPath, "init", "--quiet")
-	require.NoError(t, err)
-
-	if originRemoteURL != "" {
-		_, err = gitClient.RunGitCommand(context.Background(), localRepositoryPath, "remote", "add", "origin", originRemoteURL)
-		require.NoError(t, err)
-	}
-
-	return localRepositoryPath
-}
 
 func TestCreateProject_Success_WhenInputIsValid(t *testing.T) {
 	projectService, localRepositoryPath := newProjectTestService(t)
@@ -87,19 +42,19 @@ func TestCreateProject_Success_WhenRepositoryComesFromOriginRemote(t *testing.T)
 
 	testCases := []struct {
 		name            string
-		originRemoteURL string
+		originRemoteUrl string
 	}{
 		{
 			name:            "SSH remote",
-			originRemoteURL: "git@github.com:davidh16/political-spotlight.git",
+			originRemoteUrl: "git@github.com:davidh16/political-spotlight.git",
 		},
 		{
 			name:            "SSH URL remote",
-			originRemoteURL: "ssh://git@github.com/davidh16/political-spotlight.git",
+			originRemoteUrl: "ssh://git@github.com/davidh16/political-spotlight.git",
 		},
 		{
 			name:            "HTTPS remote",
-			originRemoteURL: "https://github.com/davidh16/political-spotlight",
+			originRemoteUrl: "https://github.com/davidh16/political-spotlight",
 		},
 	}
 
@@ -107,7 +62,7 @@ func TestCreateProject_Success_WhenRepositoryComesFromOriginRemote(t *testing.T)
 		t.Run(testCase.name, func(t *testing.T) {
 			createdProject, err := projectService.CreateProject(context.Background(), &projectServicePackage.CreateProjectInput{
 				LinearProjectReference: "https://linear.app/team/project/bridge-8a6b3c2d1e0f/overview",
-				LocalRepositoryPath:    newTestGitRepository(t, testCase.originRemoteURL),
+				LocalRepositoryPath:    newTestGitRepository(t, testCase.originRemoteUrl),
 			})
 			require.NoError(t, err)
 
@@ -202,4 +157,50 @@ func TestDeleteProject_Failure_WhenRepositoryIsUnknown(t *testing.T) {
 		GithubRepository: "davidh16/unknown",
 	})
 	infrastructure.RequireBusinessStatus(t, err, http.StatusNotFound)
+}
+
+func newProjectTestService(t *testing.T) (*projectServicePackage.ProjectService, string) {
+	t.Helper()
+
+	testDependencies := infrastructure.NewTestDependencies(t)
+
+	localRepositoryPath := newTestGitRepository(t, "git@github.com:davidh16/political-spotlight.git")
+
+	fakeLinearClient := &infratest.FakeLinearClient{
+		ProjectsByReference: map[string]*infra.LinearProject{
+			"8a6b3c2d1e0f": {
+				Uuid: "linear-project-1",
+				Name: "Bridge",
+			},
+		},
+		LinearProjectErr: errors.New("Entity not found"),
+	}
+
+	projectService := projectServicePackage.NewProjectService(
+		testDependencies.InputValidator,
+		testDependencies.CentralRepo.ProjectReadRepo,
+		testDependencies.CentralRepo.ProjectWriteRepo,
+		fakeLinearClient,
+		infra.NewGitClient(),
+	)
+
+	return projectService, localRepositoryPath
+}
+
+// newTestGitRepository creates a git repository with the origin remote originRemoteUrl, or with no remote when it is empty.
+func newTestGitRepository(t *testing.T, originRemoteUrl string) string {
+	t.Helper()
+
+	localRepositoryPath := t.TempDir()
+	gitClient := infra.NewGitClient()
+
+	_, err := gitClient.RunGitCommand(context.Background(), localRepositoryPath, "init", "--quiet")
+	require.NoError(t, err)
+
+	if originRemoteUrl != "" {
+		_, err = gitClient.RunGitCommand(context.Background(), localRepositoryPath, "remote", "add", "origin", originRemoteUrl)
+		require.NoError(t, err)
+	}
+
+	return localRepositoryPath
 }

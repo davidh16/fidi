@@ -22,7 +22,7 @@ import (
 const testWebhookRelaySecret = "relay-test-secret"
 
 const (
-	testComputerId   = "computer-mac"
+	testComputerUuid = "computer-mac"
 	testComputerName = "mac"
 )
 
@@ -37,6 +37,19 @@ var (
 		GithubRepository:  "davidh16/other",
 	}
 )
+
+type issueHandoverTestMessage struct {
+	issueUuid       string
+	handoffDocument string
+}
+
+type receivedWebhookRequest struct {
+	path             string
+	body             string
+	headers          http.Header
+	relayReceivedAt  time.Time
+	cameThroughRelay bool
+}
 
 // fakeWebhookRelay accepts the bridge, sends the queued webhooks on each connection, and collects the acks.
 type fakeWebhookRelay struct {
@@ -166,17 +179,153 @@ func (webhookRelay *fakeWebhookRelay) collectBridgeMessage(bridgeMessage []byte)
 	return false
 }
 
-type issueHandoverTestMessage struct {
-	issueUuid       string
-	handoffDocument string
+func TestRunWebhookRelay_Success_WhenRelayedWebhookReachesHandler(t *testing.T) {
+	relayReceivedAt := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
+		relayedTestWebhook(7, "/api/v1/webhooks/linear/claude", `{"text":"čćž"}`, relayReceivedAt),
+	}, false)
+
+	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusOK)
+
+	receivedWebhook := <-receivedWebhooks
+	assert.Equal(t, "/api/v1/webhooks/linear/claude", receivedWebhook.path)
+	assert.Equal(t, `{"text":"čćž"}`, receivedWebhook.body)
+	assert.Equal(t, "signature-1", receivedWebhook.headers.Get("Linear-Signature"))
+	assert.True(t, receivedWebhook.cameThroughRelay)
+	assert.True(t, relayReceivedAt.Equal(receivedWebhook.relayReceivedAt))
+
+	assert.Equal(t, int64(7), <-webhookRelay.ackedWebhookIds)
+
+	assert.Equal(t, []infra.ComputerProject{firstTestProject, secondTestProject}, <-webhookRelay.computerProjectLists)
+
+	webhookRelay.mutex.Lock()
+	defer webhookRelay.mutex.Unlock()
+
+	assert.Equal(t, "Bearer "+testWebhookRelaySecret, webhookRelay.connectHeaders[0].Get("Authorization"))
+	assert.Equal(t, testComputerUuid, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Id"))
+	assert.Equal(t, testComputerName, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Name"))
 }
 
-type receivedWebhookRequest struct {
-	path             string
-	body             string
-	headers          http.Header
-	relayReceivedAt  time.Time
-	cameThroughRelay bool
+func TestRunWebhookRelay_Success_WhenRefusedWebhookIsConfirmed(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
+		relayedTestWebhook(3, "/api/v1/webhooks/github", "{}", time.Now()),
+	}, false)
+
+	runTestWebhookRelay(t, webhookRelay, http.StatusUnauthorized)
+
+	assert.Equal(t, int64(3), <-webhookRelay.ackedWebhookIds)
+}
+
+func TestRunWebhookRelay_Failure_WhenServerErrorKeepsWebhook(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
+		relayedTestWebhook(4, "/api/v1/webhooks/github", "{}", time.Now()),
+	}, false)
+
+	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusInternalServerError)
+	<-receivedWebhooks
+
+	select {
+	case ackedWebhookId := <-webhookRelay.ackedWebhookIds:
+		t.Fatalf("the client confirmed webhook %d after a server error", ackedWebhookId)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+func TestRunWebhookRelay_Success_WhenRelayClosesConnection(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
+		relayedTestWebhook(5, "/api/v1/webhooks/github", "{}", time.Now()),
+	}, true)
+
+	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusOK)
+
+	assert.Equal(t, 1, <-webhookRelay.acceptedConnectionNumbers)
+	<-receivedWebhooks
+
+	select {
+	case secondConnection := <-webhookRelay.acceptedConnectionNumbers:
+		assert.Equal(t, 2, secondConnection)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client did not connect again")
+	}
+}
+
+func TestRunWebhookRelay_Success_WhenContextEndsRunStops(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
+
+	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
+
+	assert.False(t, webhookRelayClient.IsConnected())
+
+	<-webhookRelay.acceptedConnectionNumbers
+	require.Eventually(t, webhookRelayClient.IsConnected, 5*time.Second, 10*time.Millisecond)
+
+	stopWebhookRelay()
+
+	select {
+	case <-relayStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay client did not stop")
+	}
+
+	assert.False(t, webhookRelayClient.IsConnected())
+}
+
+func TestRunWebhookRelay_Failure_WhenRelayRefusesComputer(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelay.refusalStatus = http.StatusForbidden
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
+
+	relayStopped := startTestWebhookRelayClient(context.Background(), webhookRelayClient, http.NotFoundHandler())
+
+	select {
+	case <-relayStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the relay client did not stop after the refusal")
+	}
+
+	relayRefusal := webhookRelayClient.RelayRefusal()
+	require.NotNil(t, relayRefusal)
+	assert.Equal(t, http.StatusForbidden, relayRefusal.StatusCode)
+	assert.Equal(t, "This computer was removed from the relay.", relayRefusal.RefusalReason)
+	assert.False(t, webhookRelayClient.IsConnected())
+}
+
+func TestRunWebhookRelay_Success_WhenEmptyProjectListIsSent(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
+
+	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
+
+	t.Cleanup(func() {
+		stopWebhookRelay()
+		<-relayStopped
+	})
+
+	assert.Equal(t, []infra.ComputerProject{}, <-webhookRelay.computerProjectLists)
+}
+
+func TestRunWebhookRelay_Success_WhenOutboxMessageIsSentAfterConnect(t *testing.T) {
+	webhookRelay := newFakeWebhookRelay(t, nil, false)
+	webhookRelayOutbox := infra.NewWebhookRelayOutbox()
+	require.NoError(t, webhookRelayOutbox.SendIssueHandover("linear-issue-1", "The tests pass."))
+
+	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, webhookRelayOutbox)
+
+	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
+
+	t.Cleanup(func() {
+		stopWebhookRelay()
+		<-relayStopped
+	})
+
+	assert.Equal(t, issueHandoverTestMessage{
+		issueUuid:       "linear-issue-1",
+		handoffDocument: "The tests pass.",
+	}, <-webhookRelay.handoverMessages)
 }
 
 func relayedTestWebhook(webhookId int64, webhookPath string, webhookBody string, receivedAt time.Time) map[string]any {
@@ -201,9 +350,9 @@ func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, com
 
 	webhookRelayClient := infra.NewWebhookRelayClient(webhookRelayOutbox, logger.NewLogger())
 	webhookRelayClient.PrepareWebhookRelayConnection(&infra.WebhookRelayConnectionSettings{
-		RelayURL:             webhookRelay.server.URL,
+		RelayUrl:             webhookRelay.server.URL,
 		RelaySecret:          testWebhookRelaySecret,
-		ComputerId:           testComputerId,
+		ComputerUuid:         testComputerUuid,
 		ComputerName:         testComputerName,
 		ListComputerProjects: listComputerProjects,
 	})
@@ -244,7 +393,7 @@ func runTestWebhookRelay(t *testing.T, webhookRelay *fakeWebhookRelay, responseS
 	return receivedWebhooks
 }
 
-// startTestWebhookRelayClient runs the relay client until relayCtx ends. It closes the returned channel when the run stops.
+// startTestWebhookRelayClient runs the relay client until relayCtx ends, and closes the returned channel when the run stops.
 func startTestWebhookRelayClient(relayCtx context.Context, webhookRelayClient *infra.WebhookRelayClient, webhookHandler http.Handler) <-chan struct{} {
 	relayStopped := make(chan struct{})
 
@@ -255,153 +404,4 @@ func startTestWebhookRelayClient(relayCtx context.Context, webhookRelayClient *i
 	}()
 
 	return relayStopped
-}
-
-func TestWebhookRelayClient_Success_WhenRelayedWebhookReachesHandler(t *testing.T) {
-	relayReceivedAt := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
-		relayedTestWebhook(7, "/api/v1/webhooks/linear/claude", `{"text":"čćž"}`, relayReceivedAt),
-	}, false)
-
-	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusOK)
-
-	receivedWebhook := <-receivedWebhooks
-	assert.Equal(t, "/api/v1/webhooks/linear/claude", receivedWebhook.path)
-	assert.Equal(t, `{"text":"čćž"}`, receivedWebhook.body)
-	assert.Equal(t, "signature-1", receivedWebhook.headers.Get("Linear-Signature"))
-	assert.True(t, receivedWebhook.cameThroughRelay)
-	assert.True(t, relayReceivedAt.Equal(receivedWebhook.relayReceivedAt))
-
-	assert.Equal(t, int64(7), <-webhookRelay.ackedWebhookIds)
-
-	assert.Equal(t, []infra.ComputerProject{firstTestProject, secondTestProject}, <-webhookRelay.computerProjectLists)
-
-	webhookRelay.mutex.Lock()
-	defer webhookRelay.mutex.Unlock()
-
-	assert.Equal(t, "Bearer "+testWebhookRelaySecret, webhookRelay.connectHeaders[0].Get("Authorization"))
-	assert.Equal(t, testComputerId, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Id"))
-	assert.Equal(t, testComputerName, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Name"))
-}
-
-func TestWebhookRelayClient_Success_WhenRefusedWebhookIsConfirmed(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
-		relayedTestWebhook(3, "/api/v1/webhooks/github", "{}", time.Now()),
-	}, false)
-
-	runTestWebhookRelay(t, webhookRelay, http.StatusUnauthorized)
-
-	assert.Equal(t, int64(3), <-webhookRelay.ackedWebhookIds)
-}
-
-func TestWebhookRelayClient_Failure_WhenServerErrorKeepsWebhook(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
-		relayedTestWebhook(4, "/api/v1/webhooks/github", "{}", time.Now()),
-	}, false)
-
-	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusInternalServerError)
-	<-receivedWebhooks
-
-	select {
-	case ackedWebhookId := <-webhookRelay.ackedWebhookIds:
-		t.Fatalf("the client confirmed webhook %d after a server error", ackedWebhookId)
-	case <-time.After(500 * time.Millisecond):
-	}
-}
-
-func TestWebhookRelayClient_Success_WhenRelayClosesConnection(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, []map[string]any{
-		relayedTestWebhook(5, "/api/v1/webhooks/github", "{}", time.Now()),
-	}, true)
-
-	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusOK)
-
-	assert.Equal(t, 1, <-webhookRelay.acceptedConnectionNumbers)
-	<-receivedWebhooks
-
-	select {
-	case secondConnection := <-webhookRelay.acceptedConnectionNumbers:
-		assert.Equal(t, 2, secondConnection)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the client did not connect again")
-	}
-}
-
-func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
-
-	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
-
-	assert.False(t, webhookRelayClient.IsConnected())
-
-	<-webhookRelay.acceptedConnectionNumbers
-	require.Eventually(t, webhookRelayClient.IsConnected, 5*time.Second, 10*time.Millisecond)
-
-	stopWebhookRelay()
-
-	select {
-	case <-relayStopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the relay client did not stop")
-	}
-
-	assert.False(t, webhookRelayClient.IsConnected())
-}
-
-func TestWebhookRelayClient_Failure_WhenRelayRefusesComputer(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelay.refusalStatus = http.StatusForbidden
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
-
-	relayStopped := startTestWebhookRelayClient(context.Background(), webhookRelayClient, http.NotFoundHandler())
-
-	select {
-	case <-relayStopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the relay client did not stop after the refusal")
-	}
-
-	relayRefusal := webhookRelayClient.RelayRefusal()
-	require.NotNil(t, relayRefusal)
-	assert.Equal(t, http.StatusForbidden, relayRefusal.StatusCode)
-	assert.Equal(t, "This computer was removed from the relay.", relayRefusal.RefusalReason)
-	assert.False(t, webhookRelayClient.IsConnected())
-}
-
-func TestWebhookRelayClient_Success_WhenEmptyProjectListIsSent(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
-
-	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
-
-	t.Cleanup(func() {
-		stopWebhookRelay()
-		<-relayStopped
-	})
-
-	assert.Equal(t, []infra.ComputerProject{}, <-webhookRelay.computerProjectLists)
-}
-
-func TestWebhookRelayClient_Success_WhenOutboxMessageIsSentAfterConnect(t *testing.T) {
-	webhookRelay := newFakeWebhookRelay(t, nil, false)
-	webhookRelayOutbox := infra.NewWebhookRelayOutbox()
-	require.NoError(t, webhookRelayOutbox.SendIssueHandover("linear-issue-1", "The tests pass."))
-
-	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, webhookRelayOutbox)
-
-	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
-
-	t.Cleanup(func() {
-		stopWebhookRelay()
-		<-relayStopped
-	})
-
-	assert.Equal(t, issueHandoverTestMessage{
-		issueUuid:       "linear-issue-1",
-		handoffDocument: "The tests pass.",
-	}, <-webhookRelay.handoverMessages)
 }

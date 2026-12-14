@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The settings of the computer that exports. Each test clears them before the import.
+// The settings of the computer that exports, which each test clears before the import.
 var exportedTestSettingValuesByName = map[string]string{
 	"LINEAR_CLAUDE_CLIENT_ID":     "linear-claude-client",
 	"LINEAR_CLAUDE_CLIENT_SECRET": "linear-claude-secret",
@@ -64,48 +64,9 @@ func newSettingsTransferTestComputer(t *testing.T) *settingsTransferTestComputer
 			testDependencies.CentralRepo.WebhookRelayReadRepo,
 			testDependencies.CentralRepo.WebhookRelayWriteRepo,
 			infra.NewBridgeSettingsClient(),
+			infra.NewPasswordSealClient(),
 		),
 	}
-}
-
-// exportTestSettings sets up a computer with settings, a GitHub app key and a relay, and exports its settings into a file outside its home folder.
-// It returns the path of the file and its password.
-func exportTestSettings(t *testing.T) (string, string) {
-	t.Helper()
-
-	exportingComputer := newSettingsTransferTestComputer(t)
-
-	for settingName, settingValue := range exportedTestSettingValuesByName {
-		t.Setenv(settingName, settingValue)
-	}
-
-	t.Setenv("FIDI_COMPUTER_ID", "computer-mac")
-	t.Setenv("DATABASE_PATH", "/somewhere/else/bridge.db")
-
-	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Join(bridgeDataFolderPath, "github-apps"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(bridgeDataFolderPath, "github-apps", "claude.pem"), []byte("claude key"), 0o600))
-
-	require.NoError(t, exportingComputer.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), &webhookRelayModel.WebhookRelay{
-		Uuid:                "relay-uuid",
-		CloudflareAccountId: "account-1",
-		WorkerURL:           "https://relay.example.workers.dev",
-		RelaySecret:         "relay-secret",
-		WorkerDeployHash:    "deploy-hash",
-		CreatedAt:           time.Now(),
-		UpdatedAt:           time.Now(),
-	}))
-
-	settingsFilePath := filepath.Join(t.TempDir(), "fidi-settings.fidi")
-
-	exportResult, err := exportingComputer.settingsTransferService.ExportSettings(context.Background(), &settingsTransferServicePackage.ExportSettingsInput{
-		SettingsFilePath: settingsFilePath,
-	})
-	require.NoError(t, err)
-	require.Regexp(t, `^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){4}$`, exportResult.Password)
-
-	return settingsFilePath, exportResult.Password
 }
 
 func TestExportAndImportSettings_Success_WhenSecondComputerImports(t *testing.T) {
@@ -123,15 +84,15 @@ func TestExportAndImportSettings_Success_WhenSecondComputerImports(t *testing.T)
 	require.NoError(t, os.WriteFile(filepath.Join(bridgeDataFolderPath, ".env"), []byte("# old app\nGITHUB_CLAUDE_APP_ID=7\nLOG_LEVEL=debug\n"), 0o600))
 	require.NoError(t, infra.NewBridgeSettingsClient().SaveBridgeSettings(map[string]string{"FIDI_COMPUTER_ID": "old-removed-id", "FIDI_COMPUTER_NAME": "linux"}))
 
-	importResult, err := importingComputer.settingsTransferService.ImportSettings(context.Background(), &settingsTransferServicePackage.ImportSettingsInput{
+	importOutput, err := importingComputer.settingsTransferService.ImportSettings(context.Background(), &settingsTransferServicePackage.ImportSettingsInput{
 		SettingsFilePath: settingsFilePath,
 		Password:         settingsFilePassword,
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, []string{"CLOUDFLARE_API_TOKEN", "GITHUB_CLAUDE_APP_ID", "GITHUB_WEBHOOK_SECRET", "LINEAR_CLAUDE_CLIENT_ID", "LINEAR_CLAUDE_CLIENT_SECRET"}, importResult.ImportedSettingNames)
-	assert.Equal(t, []string{"claude"}, importResult.ImportedGithubAppAgentKinds)
-	assert.True(t, importResult.ImportedWebhookRelay)
+	assert.Equal(t, []string{"CLOUDFLARE_API_TOKEN", "GITHUB_CLAUDE_APP_ID", "GITHUB_WEBHOOK_SECRET", "LINEAR_CLAUDE_CLIENT_ID", "LINEAR_CLAUDE_CLIENT_SECRET"}, importOutput.ImportedSettingNames)
+	assert.Equal(t, []string{"claude"}, importOutput.ImportedGithubAppAgentKinds)
+	assert.True(t, importOutput.ImportedWebhookRelay)
 
 	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
 	require.NoError(t, err)
@@ -172,7 +133,7 @@ func TestImportSettings_Success_WhenComputerHasAnotherRelay(t *testing.T) {
 	require.NoError(t, importingComputer.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), &webhookRelayModel.WebhookRelay{
 		Uuid:                "old-relay-uuid",
 		CloudflareAccountId: "account-2",
-		WorkerURL:           "https://old-relay.example.workers.dev",
+		WorkerUrl:           "https://old-relay.example.workers.dev",
 		RelaySecret:         "old-secret",
 		WorkerDeployHash:    "old-hash",
 		CreatedAt:           time.Now(),
@@ -225,4 +186,43 @@ func TestExportSettings_Failure_WhenFilePathIsEmpty(t *testing.T) {
 
 	_, err := exportingComputer.settingsTransferService.ExportSettings(context.Background(), &settingsTransferServicePackage.ExportSettingsInput{})
 	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.InvalidSettingsExportInputErrCategory)
+}
+
+// exportTestSettings exports a computer with settings, a GitHub app key and a relay into a file outside its home folder, and returns the file path and the password.
+func exportTestSettings(t *testing.T) (string, string) {
+	t.Helper()
+
+	exportingComputer := newSettingsTransferTestComputer(t)
+
+	for settingName, settingValue := range exportedTestSettingValuesByName {
+		t.Setenv(settingName, settingValue)
+	}
+
+	t.Setenv("FIDI_COMPUTER_ID", "computer-mac")
+	t.Setenv("DATABASE_PATH", "/somewhere/else/bridge.db")
+
+	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(bridgeDataFolderPath, "github-apps"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(bridgeDataFolderPath, "github-apps", "claude.pem"), []byte("claude key"), 0o600))
+
+	require.NoError(t, exportingComputer.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), &webhookRelayModel.WebhookRelay{
+		Uuid:                "relay-uuid",
+		CloudflareAccountId: "account-1",
+		WorkerUrl:           "https://relay.example.workers.dev",
+		RelaySecret:         "relay-secret",
+		WorkerDeployHash:    "deploy-hash",
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
+	}))
+
+	settingsFilePath := filepath.Join(t.TempDir(), "fidi-settings.fidi")
+
+	exportOutput, err := exportingComputer.settingsTransferService.ExportSettings(context.Background(), &settingsTransferServicePackage.ExportSettingsInput{
+		SettingsFilePath: settingsFilePath,
+	})
+	require.NoError(t, err)
+	require.Regexp(t, `^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){4}$`, exportOutput.Password)
+
+	return settingsFilePath, exportOutput.Password
 }

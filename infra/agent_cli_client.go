@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,7 +39,7 @@ const codexUsageLimitId = "codex"
 // The error text of Codex at its limit, such as "You've hit your usage limit. ... try again at 11:57 PM.", in lowercase.
 const codexUsageLimitText = "hit your usage limit"
 
-// Codex marks a message between its actions with this phase. Its final message has the phase "final_answer".
+// Codex marks a message between its actions with this phase, and its final message with "final_answer".
 const codexCommentaryPhase = "commentary"
 
 // Codex runs each command as "<shell> -lc '<command>'".
@@ -59,13 +60,13 @@ var agentHiddenEnvironmentPrefixes = []string{
 	"CONTEXT_HANDOFF_",
 }
 
-type AgentCLIClientInterface interface {
+type AgentCliClientInterface interface {
 	RunAgent(ctx context.Context, agentRunRequest *AgentRunRequest) (*AgentRunResult, error)
 }
 
 type AgentRunRequest struct {
 	AgentKind agentSessionModel.AgentKindEnum
-	// ResumeCliSessionId continues that CLI session. Empty starts a new session.
+	// ResumeCliSessionId continues that CLI session, and empty starts a new session.
 	ResumeCliSessionId string
 	WorkingDirectory   string
 	Prompt             string
@@ -74,13 +75,13 @@ type AgentRunRequest struct {
 	AgentEnvironment []string
 	// CliSessionStarted receives the session ID of the CLI as soon as the bridge knows it.
 	CliSessionStarted func(cliSessionId string)
-	// AgentStepTaken receives each step of the agent while it works. It must return fast. Nil ignores the steps.
+	// AgentStepTaken receives each step while the agent works, must return fast, and may be nil.
 	AgentStepTaken func(agentStep *AgentStep)
 }
 
 // AgentStep is an action of the agent, such as a command, or a message of the agent between its actions.
 type AgentStep struct {
-	// Action is a verb such as "Ran". It is empty for a message.
+	// Action is a verb such as "Ran", and empty for a message.
 	Action    string
 	Parameter string
 	Message   string
@@ -89,7 +90,7 @@ type AgentStep struct {
 type AgentRunResult struct {
 	CliSessionId string
 	FinalMessage string
-	// ContextTokens is the size of the context of the CLI session at the end of the run. Zero means unknown.
+	// ContextTokens is the context size of the CLI session at the end of the run, and zero when unknown.
 	ContextTokens int
 	// Usage is nil when the CLI did not report it.
 	Usage *AgentUsage
@@ -113,270 +114,17 @@ func (usageLimitError *AgentUsageLimitError) Error() string {
 	return fmt.Sprintf("the %s CLI reached its usage limit: %s", usageLimitError.AgentKind, usageLimitError.LimitMessage)
 }
 
-type AgentCLIClient struct {
-	claudeExecutable string
-	codexExecutable  string
-}
-
-func NewAgentCLIClient(claudeExecutable string, codexExecutable string) *AgentCLIClient {
-	return &AgentCLIClient{
-		claudeExecutable: claudeExecutable,
-		codexExecutable:  codexExecutable,
-	}
-}
-
-// RunAgent runs one agent turn, in a new or a resumed CLI session, with no person present, and waits until it ends.
-func (agentCLIClient *AgentCLIClient) RunAgent(ctx context.Context, agentRunRequest *AgentRunRequest) (*AgentRunResult, error) {
-	var agentCommand *exec.Cmd
-
-	cliSessionId := agentRunRequest.ResumeCliSessionId
-
-	agentStepTaken := agentRunRequest.AgentStepTaken
-	if agentStepTaken == nil {
-		agentStepTaken = func(agentStep *AgentStep) {}
-	}
-
-	switch agentRunRequest.AgentKind {
-	case agentSessionModel.ClaudeAgentKindEnum:
-		claudeArgs := []string{
-			"-p",
-			"--output-format", "stream-json",
-			"--verbose",
-			"--dangerously-skip-permissions",
-			"--append-system-prompt", agentRunRequest.BridgeInstructions,
-		}
-
-		if cliSessionId == "" {
-			cliSessionId = uuid.NewString()
-			claudeArgs = append(claudeArgs, "--session-id", cliSessionId)
-		} else {
-			claudeArgs = append(claudeArgs, "--resume", cliSessionId)
-		}
-
-		agentCommand = exec.CommandContext(ctx, agentCLIClient.claudeExecutable, claudeArgs...)
-		agentCommand.Stdin = strings.NewReader(agentRunRequest.Prompt)
-	case agentSessionModel.CodexAgentKindEnum:
-		codexArgs := []string{"exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-"}
-		codexPrompt := agentRunRequest.BridgeInstructions + "\n\n" + agentRunRequest.Prompt
-
-		// A resumed Codex session gets only the prompt.
-		if cliSessionId != "" {
-			codexArgs = []string{"exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", cliSessionId, "-"}
-			codexPrompt = agentRunRequest.Prompt
-		}
-
-		agentCommand = exec.CommandContext(ctx, agentCLIClient.codexExecutable, codexArgs...)
-		agentCommand.Stdin = strings.NewReader(codexPrompt)
-	default:
-		return nil, fmt.Errorf("unknown agent kind %q", agentRunRequest.AgentKind)
-	}
-
-	agentEnvironment := environmentWithoutPrefixes(os.Environ(), agentHiddenEnvironmentPrefixes)
-	agentEnvironment = append(agentEnvironment, agentRunRequest.AgentEnvironment...)
-
-	agentCommand.Dir = agentRunRequest.WorkingDirectory
-	agentCommand.Env = agentEnvironment
-	agentCommand.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid: true,
-	}
-
-	agentCommand.Cancel = func() error {
-		return syscall.Kill(-agentCommand.Process.Pid, syscall.SIGTERM)
-	}
-
-	agentCommand.WaitDelay = agentStopGracePeriod
-
-	var agentStderr bytes.Buffer
-	agentCommand.Stderr = &agentStderr
-
-	agentStdout, err := agentCommand.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("connect to the agent output: %w", err)
-	}
-
-	if err := agentCommand.Start(); err != nil {
-		return nil, fmt.Errorf("start the %s CLI: %w", agentRunRequest.AgentKind, err)
-	}
-
-	if agentRunRequest.AgentKind == agentSessionModel.ClaudeAgentKindEnum {
-		agentRunRequest.CliSessionStarted(cliSessionId)
-	}
-
-	finalMessage := ""
-	resultIsError := false
-	turnFailureMessage := ""
-	lastErrorMessage := ""
-
-	contextTokens := 0
-
-	var agentUsage *AgentUsage
-
-	claudeUsageLimitReached := false
-
-	// A Claude text becomes a step only when another step follows it.
-	pendingClaudeMessage := ""
-
-	agentOutputScanner := bufio.NewScanner(agentStdout)
-	agentOutputScanner.Buffer(make([]byte, 0, 64*1024), agentOutputLineMaxBytes)
-
-	for agentOutputScanner.Scan() {
-		var outputLine agentOutputLine
-		if err := json.Unmarshal(agentOutputScanner.Bytes(), &outputLine); err != nil {
-			continue
-		}
-
-		switch outputLine.Type {
-		case "assistant":
-			var assistantMessage claudeAssistantMessage
-			if err := json.Unmarshal(outputLine.Message, &assistantMessage); err != nil {
-				continue
-			}
-
-			if assistantMessage.Usage != nil && outputLine.ParentToolUseId == nil {
-				contextTokens = assistantMessage.Usage.InputTokens +
-					assistantMessage.Usage.CacheCreationInputTokens +
-					assistantMessage.Usage.CacheReadInputTokens +
-					assistantMessage.Usage.OutputTokens
-			}
-
-			for _, contentBlock := range assistantMessage.Content {
-				if contentBlock.Type != "text" && contentBlock.Type != "tool_use" {
-					continue
-				}
-
-				if pendingClaudeMessage != "" {
-					agentStepTaken(&AgentStep{
-						Message: pendingClaudeMessage,
-					})
-
-					pendingClaudeMessage = ""
-				}
-
-				if contentBlock.Type == "text" {
-					pendingClaudeMessage = strings.TrimSpace(contentBlock.Text)
-					continue
-				}
-
-				agentStepTaken(claudeToolStep(contentBlock.Name, contentBlock.Input.Command, contentBlock.Input.FilePath, contentBlock.Input.Pattern))
-			}
-		case "rate_limit_event":
-			if outputLine.RateLimitInfo != nil {
-				agentUsage, claudeUsageLimitReached = readClaudeUsage(outputLine.RateLimitInfo)
-			}
-		case "result":
-			finalMessage = outputLine.Result
-			resultIsError = outputLine.IsError
-		case "thread.started":
-			if outputLine.ThreadId != cliSessionId {
-				cliSessionId = outputLine.ThreadId
-				agentRunRequest.CliSessionStarted(cliSessionId)
-			}
-		case "item.started":
-			if outputLine.Item != nil && outputLine.Item.Type == "command_execution" {
-				agentStepTaken(&AgentStep{
-					Action:    "Ran",
-					Parameter: shortenStepParameter(unwrapCodexShellCommand(outputLine.Item.Command)),
-				})
-			}
-		case "item.completed":
-			if outputLine.Item == nil {
-				continue
-			}
-
-			switch outputLine.Item.Type {
-			case "agent_message":
-				finalMessage = outputLine.Item.Text
-
-				if outputLine.Item.Phase == codexCommentaryPhase {
-					agentStepTaken(&AgentStep{
-						Message: strings.TrimSpace(outputLine.Item.Text),
-					})
-				}
-			case "file_change":
-				for _, fileChange := range outputLine.Item.Changes {
-					agentStepTaken(&AgentStep{
-						Action:    "Edited",
-						Parameter: shortenStepParameter(fileChange.Path),
-					})
-				}
-			}
-		case "turn.failed":
-			if outputLine.Error != nil {
-				turnFailureMessage = outputLine.Error.Message
-			}
-		case "error":
-			_ = json.Unmarshal(outputLine.Message, &lastErrorMessage)
-		}
-	}
-
-	agentOutputReadErr := agentOutputScanner.Err()
-	agentWaitErr := agentCommand.Wait()
-
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("the agent run stopped: %w", ctx.Err())
-	}
-
-	if agentRunRequest.AgentKind == agentSessionModel.CodexAgentKindEnum {
-		contextTokens, agentUsage = readCodexSessionLog(cliSessionId)
-	}
-
-	agentErrorOutput := agentStderr.String()
-	if len(agentErrorOutput) > agentErrorOutputTailBytes {
-		agentErrorOutput = agentErrorOutput[len(agentErrorOutput)-agentErrorOutputTailBytes:]
-	}
-
-	agentFailureMessage := strings.TrimSpace(strings.Join([]string{turnFailureMessage, lastErrorMessage, agentErrorOutput}, " "))
-
-	if resultIsError {
-		agentFailureMessage = finalMessage
-	}
-
-	agentRunFailed := agentWaitErr != nil || resultIsError || turnFailureMessage != ""
-
-	// The error text of Codex also counts as the usage limit.
-	usageLimitReached := claudeUsageLimitReached ||
-		(agentUsage != nil && agentUsage.UsedPercent >= 100) ||
-		strings.Contains(strings.ToLower(agentFailureMessage), codexUsageLimitText)
-
-	if agentRunFailed && usageLimitReached {
-		usageLimitError := &AgentUsageLimitError{
-			AgentKind:    agentRunRequest.AgentKind,
-			LimitMessage: agentFailureMessage,
-		}
-
-		if agentUsage != nil {
-			usageLimitError.ResetsAt = agentUsage.ResetsAt
-		}
-
-		return nil, usageLimitError
-	}
-
-	if agentWaitErr != nil {
-		return nil, fmt.Errorf("the %s CLI failed: %w: %s", agentRunRequest.AgentKind, agentWaitErr, agentFailureMessage)
-	}
-
-	if agentOutputReadErr != nil {
-		return nil, fmt.Errorf("read the agent output: %w", agentOutputReadErr)
-	}
-
-	if resultIsError {
-		return nil, fmt.Errorf("the %s CLI reported an error: %s", agentRunRequest.AgentKind, finalMessage)
-	}
-
-	if turnFailureMessage != "" {
-		return nil, fmt.Errorf("the %s CLI reported an error: %s", agentRunRequest.AgentKind, turnFailureMessage)
-	}
-
-	if finalMessage == "" {
-		return nil, errors.New("the agent ended with no final message")
-	}
-
-	return &AgentRunResult{
-		CliSessionId:  cliSessionId,
-		FinalMessage:  finalMessage,
-		ContextTokens: contextTokens,
-		Usage:         agentUsage,
-	}, nil
+// agentOutputSummary is what the bridge reads from the output lines of one run.
+type agentOutputSummary struct {
+	cliSessionId            string
+	finalMessage            string
+	resultIsError           bool
+	turnFailureMessage      string
+	lastErrorMessage        string
+	contextTokens           int
+	agentUsage              *AgentUsage
+	claudeUsageLimitReached bool
+	outputReadErr           error
 }
 
 // agentOutputLine holds the fields that the bridge reads from the JSON lines of both CLIs.
@@ -463,6 +211,298 @@ type codexUsageWindow struct {
 	ResetsAt    int64   `json:"resets_at"`
 }
 
+type AgentCliClient struct {
+	claudeExecutable string
+	codexExecutable  string
+}
+
+func NewAgentCliClient(claudeExecutable string, codexExecutable string) *AgentCliClient {
+	return &AgentCliClient{
+		claudeExecutable: claudeExecutable,
+		codexExecutable:  codexExecutable,
+	}
+}
+
+// RunAgent runs one agent turn, in a new or a resumed CLI session, with no person present, and waits until it ends.
+func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequest *AgentRunRequest) (*AgentRunResult, error) {
+	agentCommand, cliSessionId, err := agentCliClient.newAgentCommand(ctx, agentRunRequest)
+	if err != nil {
+		return nil, err
+	}
+
+	var agentStderr bytes.Buffer
+	agentCommand.Stderr = &agentStderr
+
+	agentStdout, err := agentCommand.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("connect to the agent output: %w", err)
+	}
+
+	if err := agentCommand.Start(); err != nil {
+		return nil, fmt.Errorf("start the %s CLI: %w", agentRunRequest.AgentKind, err)
+	}
+
+	if agentRunRequest.AgentKind == agentSessionModel.ClaudeAgentKindEnum {
+		agentRunRequest.CliSessionStarted(cliSessionId)
+	}
+
+	agentOutput := readAgentOutput(agentStdout, agentRunRequest, cliSessionId)
+	agentWaitErr := agentCommand.Wait()
+
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("the agent run stopped: %w", ctx.Err())
+	}
+
+	contextTokens := agentOutput.contextTokens
+	agentUsage := agentOutput.agentUsage
+
+	if agentRunRequest.AgentKind == agentSessionModel.CodexAgentKindEnum {
+		contextTokens, agentUsage = readCodexSessionLog(agentOutput.cliSessionId)
+	}
+
+	agentErrorOutput := agentStderr.String()
+	if len(agentErrorOutput) > agentErrorOutputTailBytes {
+		agentErrorOutput = agentErrorOutput[len(agentErrorOutput)-agentErrorOutputTailBytes:]
+	}
+
+	agentFailureMessage := strings.TrimSpace(strings.Join([]string{agentOutput.turnFailureMessage, agentOutput.lastErrorMessage, agentErrorOutput}, " "))
+
+	if agentOutput.resultIsError {
+		agentFailureMessage = agentOutput.finalMessage
+	}
+
+	agentRunFailed := agentWaitErr != nil || agentOutput.resultIsError || agentOutput.turnFailureMessage != ""
+
+	// The error text of Codex also counts as the usage limit.
+	usageLimitReached := agentOutput.claudeUsageLimitReached ||
+		(agentUsage != nil && agentUsage.UsedPercent >= 100) ||
+		strings.Contains(strings.ToLower(agentFailureMessage), codexUsageLimitText)
+
+	if agentRunFailed && usageLimitReached {
+		usageLimitError := &AgentUsageLimitError{
+			AgentKind:    agentRunRequest.AgentKind,
+			LimitMessage: agentFailureMessage,
+		}
+
+		if agentUsage != nil {
+			usageLimitError.ResetsAt = agentUsage.ResetsAt
+		}
+
+		return nil, usageLimitError
+	}
+
+	if agentWaitErr != nil {
+		return nil, fmt.Errorf(
+			"the %s CLI failed: %w: %s",
+			agentRunRequest.AgentKind,
+			agentWaitErr,
+			agentFailureMessage,
+		)
+	}
+
+	if agentOutput.outputReadErr != nil {
+		return nil, fmt.Errorf("read the agent output: %w", agentOutput.outputReadErr)
+	}
+
+	if agentOutput.resultIsError {
+		return nil, fmt.Errorf("the %s CLI reported an error: %s", agentRunRequest.AgentKind, agentOutput.finalMessage)
+	}
+
+	if agentOutput.turnFailureMessage != "" {
+		return nil, fmt.Errorf("the %s CLI reported an error: %s", agentRunRequest.AgentKind, agentOutput.turnFailureMessage)
+	}
+
+	if agentOutput.finalMessage == "" {
+		return nil, errors.New("the agent ended with no final message")
+	}
+
+	return &AgentRunResult{
+		CliSessionId:  agentOutput.cliSessionId,
+		FinalMessage:  agentOutput.finalMessage,
+		ContextTokens: contextTokens,
+		Usage:         agentUsage,
+	}, nil
+}
+
+// newAgentCommand builds the CLI command of the agent, and returns the CLI session ID that Claude starts with.
+func (agentCliClient *AgentCliClient) newAgentCommand(ctx context.Context, agentRunRequest *AgentRunRequest) (*exec.Cmd, string, error) {
+	var agentCommand *exec.Cmd
+
+	cliSessionId := agentRunRequest.ResumeCliSessionId
+
+	switch agentRunRequest.AgentKind {
+	case agentSessionModel.ClaudeAgentKindEnum:
+		claudeArgs := []string{
+			"-p",
+			"--output-format", "stream-json",
+			"--verbose",
+			"--dangerously-skip-permissions",
+			"--append-system-prompt", agentRunRequest.BridgeInstructions,
+		}
+
+		if cliSessionId == "" {
+			cliSessionId = uuid.NewString()
+			claudeArgs = append(claudeArgs, "--session-id", cliSessionId)
+		} else {
+			claudeArgs = append(claudeArgs, "--resume", cliSessionId)
+		}
+
+		agentCommand = exec.CommandContext(ctx, agentCliClient.claudeExecutable, claudeArgs...)
+		agentCommand.Stdin = strings.NewReader(agentRunRequest.Prompt)
+	case agentSessionModel.CodexAgentKindEnum:
+		codexArgs := []string{"exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "-"}
+		codexPrompt := agentRunRequest.BridgeInstructions + "\n\n" + agentRunRequest.Prompt
+
+		// A resumed Codex session gets only the prompt.
+		if cliSessionId != "" {
+			codexArgs = []string{"exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", cliSessionId, "-"}
+			codexPrompt = agentRunRequest.Prompt
+		}
+
+		agentCommand = exec.CommandContext(ctx, agentCliClient.codexExecutable, codexArgs...)
+		agentCommand.Stdin = strings.NewReader(codexPrompt)
+	default:
+		return nil, "", fmt.Errorf("unknown agent kind %q", agentRunRequest.AgentKind)
+	}
+
+	agentEnvironment := environmentWithoutPrefixes(os.Environ(), agentHiddenEnvironmentPrefixes)
+	agentEnvironment = append(agentEnvironment, agentRunRequest.AgentEnvironment...)
+
+	agentCommand.Dir = agentRunRequest.WorkingDirectory
+	agentCommand.Env = agentEnvironment
+	agentCommand.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid: true,
+	}
+
+	agentCommand.Cancel = func() error {
+		return syscall.Kill(-agentCommand.Process.Pid, syscall.SIGTERM)
+	}
+
+	agentCommand.WaitDelay = agentStopGracePeriod
+
+	return agentCommand, cliSessionId, nil
+}
+
+// readAgentOutput reads the JSON output lines of the agent, and passes each step to AgentStepTaken.
+func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cliSessionId string) *agentOutputSummary {
+	agentOutput := &agentOutputSummary{
+		cliSessionId: cliSessionId,
+	}
+
+	agentStepTaken := agentRunRequest.AgentStepTaken
+	if agentStepTaken == nil {
+		agentStepTaken = func(agentStep *AgentStep) {}
+	}
+
+	// A Claude text becomes a step only when another step follows it.
+	pendingClaudeMessage := ""
+
+	agentOutputScanner := bufio.NewScanner(agentStdout)
+	agentOutputScanner.Buffer(make([]byte, 0, 64*1024), agentOutputLineMaxBytes)
+
+	for agentOutputScanner.Scan() {
+		var outputLine agentOutputLine
+		if err := json.Unmarshal(agentOutputScanner.Bytes(), &outputLine); err != nil {
+			continue
+		}
+
+		switch outputLine.Type {
+		case "assistant":
+			var assistantMessage claudeAssistantMessage
+			if err := json.Unmarshal(outputLine.Message, &assistantMessage); err != nil {
+				continue
+			}
+
+			if assistantMessage.Usage != nil && outputLine.ParentToolUseId == nil {
+				agentOutput.contextTokens = assistantMessage.Usage.InputTokens +
+					assistantMessage.Usage.CacheCreationInputTokens +
+					assistantMessage.Usage.CacheReadInputTokens +
+					assistantMessage.Usage.OutputTokens
+			}
+
+			for _, contentBlock := range assistantMessage.Content {
+				if contentBlock.Type != "text" && contentBlock.Type != "tool_use" {
+					continue
+				}
+
+				if pendingClaudeMessage != "" {
+					agentStepTaken(&AgentStep{
+						Message: pendingClaudeMessage,
+					})
+
+					pendingClaudeMessage = ""
+				}
+
+				if contentBlock.Type == "text" {
+					pendingClaudeMessage = strings.TrimSpace(contentBlock.Text)
+					continue
+				}
+
+				agentStepTaken(claudeToolStep(
+					contentBlock.Name,
+					contentBlock.Input.Command,
+					contentBlock.Input.FilePath,
+					contentBlock.Input.Pattern,
+				))
+			}
+		case "rate_limit_event":
+			if outputLine.RateLimitInfo != nil {
+				agentOutput.agentUsage, agentOutput.claudeUsageLimitReached = readClaudeUsage(outputLine.RateLimitInfo)
+			}
+		case "result":
+			agentOutput.finalMessage = outputLine.Result
+			agentOutput.resultIsError = outputLine.IsError
+		case "thread.started":
+			if outputLine.ThreadId != agentOutput.cliSessionId {
+				agentOutput.cliSessionId = outputLine.ThreadId
+				agentRunRequest.CliSessionStarted(agentOutput.cliSessionId)
+			}
+		case "item.started":
+			if outputLine.Item != nil && outputLine.Item.Type == "command_execution" {
+				agentStepTaken(&AgentStep{
+					Action:    "Ran",
+					Parameter: shortenStepParameter(unwrapCodexShellCommand(outputLine.Item.Command)),
+				})
+			}
+		case "item.completed":
+			if outputLine.Item == nil {
+				continue
+			}
+
+			switch outputLine.Item.Type {
+			case "agent_message":
+				agentOutput.finalMessage = outputLine.Item.Text
+
+				if outputLine.Item.Phase == codexCommentaryPhase {
+					agentStepTaken(&AgentStep{
+						Message: strings.TrimSpace(outputLine.Item.Text),
+					})
+				}
+			case "file_change":
+				for _, fileChange := range outputLine.Item.Changes {
+					agentStepTaken(&AgentStep{
+						Action:    "Edited",
+						Parameter: shortenStepParameter(fileChange.Path),
+					})
+				}
+			}
+		case "turn.failed":
+			if outputLine.Error != nil {
+				agentOutput.turnFailureMessage = outputLine.Error.Message
+			}
+		case "error":
+			// A message that is not a JSON string keeps the last error message, as other unreadable lines do.
+			if err := json.Unmarshal(outputLine.Message, &agentOutput.lastErrorMessage); err != nil {
+				continue
+			}
+		}
+	}
+
+	agentOutput.outputReadErr = agentOutputScanner.Err()
+
+	return agentOutput
+}
+
 // readClaudeUsage returns the usage of the fullest window, and whether a window is at its limit.
 func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) (*AgentUsage, bool) {
 	usageLimitReached := rateLimitInfo.Status == claudeRejectedStatus
@@ -495,8 +535,7 @@ func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) (*AgentUsage, bool) {
 	return fullestUsage, usageLimitReached
 }
 
-// readCodexSessionLog reads the last context size and the last usage from the Codex session log of the thread.
-// It returns 0 and nil for what it does not find.
+// readCodexSessionLog reads the last context size and the last usage from the Codex session log of the thread, with 0 and nil for what it does not find.
 func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *AgentUsage) {
 	codexHomePath := os.Getenv("CODEX_HOME")
 
@@ -509,7 +548,14 @@ func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *A
 		codexHomePath = filepath.Join(userHomePath, ".codex")
 	}
 
-	codexLogPaths, err := filepath.Glob(filepath.Join(codexHomePath, "sessions", "*", "*", "*", "rollout-*-"+codexThreadId+".jsonl"))
+	codexLogPaths, err := filepath.Glob(filepath.Join(
+		codexHomePath,
+		"sessions",
+		"*",
+		"*",
+		"*",
+		"rollout-*-"+codexThreadId+".jsonl",
+	))
 	if err != nil || len(codexLogPaths) == 0 {
 		return 0, nil
 	}

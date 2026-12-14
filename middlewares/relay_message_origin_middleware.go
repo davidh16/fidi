@@ -8,8 +8,7 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// NewRelayMessageOriginMiddleware lets through only the requests that the relay client hands to the router.
-// Other requests get "not found".
+// NewRelayMessageOriginMiddleware lets through only the requests that the relay client hands to the router, and answers "not found" to the others.
 func NewRelayMessageOriginMiddleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(echoContext echo.Context) error {

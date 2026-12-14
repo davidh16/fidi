@@ -31,38 +31,47 @@ func (webhookRelayCommand *WebhookRelayCommand) RunWebhookRelayCommand(ctx conte
 		return errors.New(webhookRelayCommandUsage)
 	}
 
-	// The token comes from CLOUDFLARE_API_TOKEN.
-	cloudflareAPIToken := os.Getenv("CLOUDFLARE_API_TOKEN")
-	if cloudflareAPIToken == "" {
-		return fmt.Errorf("set CLOUDFLARE_API_TOKEN to a Cloudflare API token. Create one at:\n%s", webhookRelayServicePackage.CloudflareAPITokenPageURL)
+	cloudflareApiToken := os.Getenv("CLOUDFLARE_API_TOKEN")
+	if cloudflareApiToken == "" {
+		return fmt.Errorf("set CLOUDFLARE_API_TOKEN to a Cloudflare API token. Create one at:\n%s", webhookRelayServicePackage.CloudflareApiTokenPageUrl)
 	}
 
-	setUpResult, err := webhookRelayCommand.WebhookRelayService.SetUpWebhookRelay(ctx, &webhookRelayServicePackage.SetUpWebhookRelayInput{
-		CloudflareAPIToken: cloudflareAPIToken,
+	setUpOutput, err := webhookRelayCommand.WebhookRelayService.SetUpWebhookRelay(ctx, &webhookRelayServicePackage.SetUpWebhookRelayInput{
+		CloudflareApiToken: cloudflareApiToken,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Fprintf(output, "The webhook relay runs at %s\n\n", setUpResult.WorkerURL)
+	fmt.Fprintf(output, "The webhook relay runs at %s\n\n", setUpOutput.WorkerUrl)
 
-	for _, githubRepository := range setUpResult.ConnectedGithubRepositories {
-		fmt.Fprintf(output, "%s: its webhook sends to %s now.\n", githubRepository, setUpResult.GithubWebhookURL)
+	for _, githubRepository := range setUpOutput.ConnectedGithubRepositories {
+		fmt.Fprintf(
+			output,
+			"%s: its webhook sends to %s now.\n",
+			githubRepository,
+			setUpOutput.GithubWebhookUrl,
+		)
 	}
 
-	for _, githubRepository := range slices.Sorted(maps.Keys(setUpResult.GithubWebhookErrorsByRepository)) {
+	for _, githubRepository := range slices.Sorted(maps.Keys(setUpOutput.GithubWebhookErrorsByRepository)) {
 		fmt.Fprintf(
 			output,
 			"%s: the webhook update failed. Give a GitHub App the permission \"Webhooks: Read and write\", and run this command again. Cause: %v\n",
 			githubRepository,
-			setUpResult.GithubWebhookErrorsByRepository[githubRepository],
+			setUpOutput.GithubWebhookErrorsByRepository[githubRepository],
 		)
 	}
 
 	fmt.Fprintln(output, "\nIn Linear, set the webhook URL of each agent app to its address once:")
 
-	for _, linearAgentKind := range slices.Sorted(maps.Keys(setUpResult.LinearWebhookURLsByAgentKind)) {
-		fmt.Fprintf(output, "  %s: %s\n", linearAgentKind, setUpResult.LinearWebhookURLsByAgentKind[linearAgentKind])
+	for _, linearAgentKind := range slices.Sorted(maps.Keys(setUpOutput.LinearWebhookUrlsByAgentKind)) {
+		fmt.Fprintf(
+			output,
+			"  %s: %s\n",
+			linearAgentKind,
+			setUpOutput.LinearWebhookUrlsByAgentKind[linearAgentKind],
+		)
 	}
 
 	fmt.Fprintln(output, "\nStart Fidi again, so it connects to the relay.")

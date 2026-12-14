@@ -25,5 +25,5 @@ type RoutePullRequestCommentInput struct {
 
 // SaveAllowedGithubLoginsInput holds the logins as the person typed them, separated by commas or spaces.
 type SaveAllowedGithubLoginsInput struct {
-	AllowedGithubLoginsText string
+	AllowedGithubLoginsText string `validate:"omitempty"`
 }

@@ -22,17 +22,17 @@ import (
 	"time"
 )
 
-const GithubAPIBaseURL = "https://api.github.com"
+const GithubApiBaseUrl = "https://api.github.com"
 
 const githubRequestTimeout = 10 * time.Second
 
-// The install page of an app. On it, the person installs the app, or adds repositories to an installation.
-const githubAppInstallPageURLFormat = "https://github.com/apps/%s/installations/new"
+// The page on which the person installs the app, or adds repositories to an installation.
+const githubAppInstallPageUrlFormat = "https://github.com/apps/%s/installations/new"
 
-// GitHub accepts an app JWT for at most 10 minutes. The start lies in the past, for clock drift.
+// The lifetime of an app JWT, and the time by which its start lies in the past.
 const (
-	githubAppJWTBackdate = time.Minute
-	githubAppJWTLifetime = 9 * time.Minute
+	githubAppJwtBackdate = time.Minute
+	githubAppJwtLifetime = 9 * time.Minute
 )
 
 // ErrGithubAppNotInstalled means that the app has no installation that includes the repository.
@@ -41,18 +41,18 @@ var ErrGithubAppNotInstalled = errors.New("the GitHub App is not installed on th
 type GithubAppClientInterface interface {
 	CreateInstallationToken(ctx context.Context, githubRepository string) (*GithubInstallationToken, error)
 	GetBotIdentity(ctx context.Context) (*GithubBotIdentity, error)
-	// GetAppInstallPageURL returns the GitHub page that installs the app on more repositories.
-	GetAppInstallPageURL(ctx context.Context) (string, error)
+	// GetAppInstallPageUrl returns the GitHub page that installs the app on more repositories.
+	GetAppInstallPageUrl(ctx context.Context) (string, error)
 	IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error)
-	// SetRepositoryWebhook points the repository webhook with the same URL path at repositoryWebhook.URL, or creates one.
+	// SetRepositoryWebhook points the repository webhook with the same URL path at repositoryWebhook.Url, or creates one.
 	SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *GithubRepositoryWebhook) error
-	// DeleteRepositoryWebhook deletes each webhook of githubRepository whose address is webhookURL.
-	DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error
+	// DeleteRepositoryWebhook deletes each webhook of githubRepository whose address is webhookUrl.
+	DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookUrl string) error
 }
 
-// GithubRepositoryWebhook is a webhook of one repository. Events apply only to a new webhook.
+// GithubRepositoryWebhook is a webhook of one repository, and Events apply only to a new webhook.
 type GithubRepositoryWebhook struct {
-	URL    string
+	Url    string
 	Secret string
 	Events []string
 }
@@ -69,18 +69,62 @@ type GithubBotIdentity struct {
 	Email string
 }
 
-// GithubAPIError is an answer of the GitHub API with a status outside 2xx.
-type GithubAPIError struct {
+// GithubApiError is an answer of the GitHub API with a status outside 2xx.
+type GithubApiError struct {
 	StatusCode   int
 	ResponseBody string
 }
 
-func (githubAPIError *GithubAPIError) Error() string {
-	return fmt.Sprintf("GitHub answered %d: %s", githubAPIError.StatusCode, githubAPIError.ResponseBody)
+func (githubApiError *GithubApiError) Error() string {
+	return fmt.Sprintf("GitHub answered %d: %s", githubApiError.StatusCode, githubApiError.ResponseBody)
+}
+
+type githubInstallationResponse struct {
+	Id int64 `json:"id"`
+}
+
+type githubAccessTokenRequest struct {
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+}
+
+type githubAccessTokenResponse struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type githubRepositoryHookResponse struct {
+	Id     int64 `json:"id"`
+	Config struct {
+		Url string `json:"url"`
+	} `json:"config"`
+}
+
+type githubRepositoryHookConfig struct {
+	Url         string `json:"url"`
+	ContentType string `json:"content_type"`
+	InsecureSsl string `json:"insecure_ssl"`
+	Secret      string `json:"secret"`
+}
+
+type githubRepositoryHookCreateRequest struct {
+	Name   string                     `json:"name"`
+	Active bool                       `json:"active"`
+	Events []string                   `json:"events"`
+	Config githubRepositoryHookConfig `json:"config"`
+}
+
+type githubAppResponse struct {
+	Slug string `json:"slug"`
+}
+
+type githubUserResponse struct {
+	Id    int64  `json:"id"`
+	Login string `json:"login"`
 }
 
 type GithubAppClient struct {
-	githubAPIClient
+	githubApiClient
 	appId             string
 	appPrivateKey     *rsa.PrivateKey
 	botIdentityMutex  sync.Mutex
@@ -90,13 +134,13 @@ type GithubAppClient struct {
 }
 
 // NewGithubAppClient reads the private key of the app from the PEM file at privateKeyPath.
-func NewGithubAppClient(apiBaseURL string, appId string, privateKeyPath string) (*GithubAppClient, error) {
-	privateKeyPEM, err := os.ReadFile(privateKeyPath)
+func NewGithubAppClient(apiBaseUrl string, appId string, privateKeyPath string) (*GithubAppClient, error) {
+	privateKeyPem, err := os.ReadFile(privateKeyPath)
 	if err != nil {
 		return nil, fmt.Errorf("read the private key of GitHub App %s: %w", appId, err)
 	}
 
-	privateKeyBlock, _ := pem.Decode(privateKeyPEM)
+	privateKeyBlock, _ := pem.Decode(privateKeyPem)
 	if privateKeyBlock == nil {
 		return nil, fmt.Errorf("the private key file of GitHub App %s holds no PEM block", appId)
 	}
@@ -107,7 +151,7 @@ func NewGithubAppClient(apiBaseURL string, appId string, privateKeyPath string) 
 	}
 
 	return &GithubAppClient{
-		githubAPIClient: newGithubAPIClient(apiBaseURL),
+		githubApiClient: newGithubApiClient(apiBaseUrl),
 		appId:           appId,
 		appPrivateKey:   appPrivateKey,
 	}, nil
@@ -135,8 +179,13 @@ func (githubAppClient *GithubAppClient) GetBotIdentity(ctx context.Context) (*Gi
 		return nil, err
 	}
 
+	botUserRequest := githubApiRequest{
+		method:  http.MethodGet,
+		apiPath: "/users/" + appSlug + "[bot]",
+	}
+
 	var botUser githubUserResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/users/"+appSlug+"[bot]", "", nil, &botUser); err != nil {
+	if err := githubAppClient.doJson(ctx, botUserRequest, &botUser); err != nil {
 		return nil, fmt.Errorf("read the bot user of GitHub App %s: %w", githubAppClient.appId, err)
 	}
 
@@ -149,12 +198,12 @@ func (githubAppClient *GithubAppClient) GetBotIdentity(ctx context.Context) (*Gi
 }
 
 func (githubAppClient *GithubAppClient) IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error) {
-	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	appJwt, err := githubAppClient.signAppJwt(time.Now())
 	if err != nil {
 		return false, err
 	}
 
-	_, err = githubAppClient.findRepositoryInstallationId(ctx, appJWT, githubRepository)
+	_, err = githubAppClient.findRepositoryInstallationId(ctx, appJwt, githubRepository)
 	if errors.Is(err, ErrGithubAppNotInstalled) {
 		return false, nil
 	}
@@ -166,13 +215,13 @@ func (githubAppClient *GithubAppClient) IsAppInstalledOnRepository(ctx context.C
 	return true, nil
 }
 
-func (githubAppClient *GithubAppClient) GetAppInstallPageURL(ctx context.Context) (string, error) {
+func (githubAppClient *GithubAppClient) GetAppInstallPageUrl(ctx context.Context) (string, error) {
 	appSlug, err := githubAppClient.readAppSlug(ctx)
 	if err != nil {
 		return "", err
 	}
 
-	return fmt.Sprintf(githubAppInstallPageURLFormat, appSlug), nil
+	return fmt.Sprintf(githubAppInstallPageUrlFormat, appSlug), nil
 }
 
 // SetRepositoryWebhook needs the repository permission "Webhooks: write" on the app.
@@ -184,37 +233,43 @@ func (githubAppClient *GithubAppClient) SetRepositoryWebhook(ctx context.Context
 		return err
 	}
 
-	newWebhookURL, err := url.Parse(repositoryWebhook.URL)
+	newWebhookUrl, err := url.Parse(repositoryWebhook.Url)
 	if err != nil {
 		return err
 	}
 
+	listHooksRequest := githubApiRequest{
+		method:      http.MethodGet,
+		apiPath:     "/repos/" + githubRepository + "/hooks",
+		bearerToken: webhookToken.Token,
+	}
+
 	var repositoryHooks []githubRepositoryHookResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/hooks", webhookToken.Token, nil, &repositoryHooks); err != nil {
+	if err := githubAppClient.doJson(ctx, listHooksRequest, &repositoryHooks); err != nil {
 		return fmt.Errorf("list the webhooks of %s: %w", githubRepository, err)
 	}
 
 	hookConfig := githubRepositoryHookConfig{
-		URL:         repositoryWebhook.URL,
+		Url:         repositoryWebhook.Url,
 		ContentType: "json",
-		InsecureSSL: "0",
+		InsecureSsl: "0",
 		Secret:      repositoryWebhook.Secret,
 	}
 
 	for _, repositoryHook := range repositoryHooks {
-		existingWebhookURL, err := url.Parse(repositoryHook.Config.URL)
-		if err != nil || existingWebhookURL.Path != newWebhookURL.Path {
+		existingWebhookUrl, err := url.Parse(repositoryHook.Config.Url)
+		if err != nil || existingWebhookUrl.Path != newWebhookUrl.Path {
 			continue
 		}
 
-		if err := githubAppClient.doJSON(
-			ctx,
-			http.MethodPatch,
-			fmt.Sprintf("/repos/%s/hooks/%d/config", githubRepository, repositoryHook.Id),
-			webhookToken.Token,
-			hookConfig,
-			nil,
-		); err != nil {
+		updateHookConfigRequest := githubApiRequest{
+			method:      http.MethodPatch,
+			apiPath:     fmt.Sprintf("/repos/%s/hooks/%d/config", githubRepository, repositoryHook.Id),
+			bearerToken: webhookToken.Token,
+			requestBody: hookConfig,
+		}
+
+		if err := githubAppClient.doJson(ctx, updateHookConfigRequest, nil); err != nil {
 			return fmt.Errorf("update the webhook of %s: %w", githubRepository, err)
 		}
 
@@ -228,7 +283,14 @@ func (githubAppClient *GithubAppClient) SetRepositoryWebhook(ctx context.Context
 		Config: hookConfig,
 	}
 
-	if err := githubAppClient.doJSON(ctx, http.MethodPost, "/repos/"+githubRepository+"/hooks", webhookToken.Token, hookCreateRequest, nil); err != nil {
+	createHookRequest := githubApiRequest{
+		method:      http.MethodPost,
+		apiPath:     "/repos/" + githubRepository + "/hooks",
+		bearerToken: webhookToken.Token,
+		requestBody: hookCreateRequest,
+	}
+
+	if err := githubAppClient.doJson(ctx, createHookRequest, nil); err != nil {
 		return fmt.Errorf("create the webhook of %s: %w", githubRepository, err)
 	}
 
@@ -236,7 +298,7 @@ func (githubAppClient *GithubAppClient) SetRepositoryWebhook(ctx context.Context
 }
 
 // DeleteRepositoryWebhook needs the repository permission "Webhooks: write" on the app.
-func (githubAppClient *GithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
+func (githubAppClient *GithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookUrl string) error {
 	webhookToken, err := githubAppClient.createRepositoryToken(ctx, githubRepository, map[string]string{
 		"repository_hooks": "write",
 	})
@@ -244,24 +306,29 @@ func (githubAppClient *GithubAppClient) DeleteRepositoryWebhook(ctx context.Cont
 		return err
 	}
 
+	listHooksRequest := githubApiRequest{
+		method:      http.MethodGet,
+		apiPath:     "/repos/" + githubRepository + "/hooks",
+		bearerToken: webhookToken.Token,
+	}
+
 	var repositoryHooks []githubRepositoryHookResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/hooks", webhookToken.Token, nil, &repositoryHooks); err != nil {
+	if err := githubAppClient.doJson(ctx, listHooksRequest, &repositoryHooks); err != nil {
 		return fmt.Errorf("list the webhooks of %s: %w", githubRepository, err)
 	}
 
 	for _, repositoryHook := range repositoryHooks {
-		if repositoryHook.Config.URL != webhookURL {
+		if repositoryHook.Config.Url != webhookUrl {
 			continue
 		}
 
-		if err := githubAppClient.doJSON(
-			ctx,
-			http.MethodDelete,
-			fmt.Sprintf("/repos/%s/hooks/%d", githubRepository, repositoryHook.Id),
-			webhookToken.Token,
-			nil,
-			nil,
-		); err != nil {
+		deleteHookRequest := githubApiRequest{
+			method:      http.MethodDelete,
+			apiPath:     fmt.Sprintf("/repos/%s/hooks/%d", githubRepository, repositoryHook.Id),
+			bearerToken: webhookToken.Token,
+		}
+
+		if err := githubAppClient.doJson(ctx, deleteHookRequest, nil); err != nil {
 			return fmt.Errorf("delete the webhook of %s: %w", githubRepository, err)
 		}
 	}
@@ -271,32 +338,30 @@ func (githubAppClient *GithubAppClient) DeleteRepositoryWebhook(ctx context.Cont
 
 // createRepositoryToken returns an installation token for githubRepository ("owner/name") only, with tokenPermissions only.
 func (githubAppClient *GithubAppClient) createRepositoryToken(ctx context.Context, githubRepository string, tokenPermissions map[string]string) (*GithubInstallationToken, error) {
-	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	appJwt, err := githubAppClient.signAppJwt(time.Now())
 	if err != nil {
 		return nil, err
 	}
 
-	installationId, err := githubAppClient.findRepositoryInstallationId(ctx, appJWT, githubRepository)
+	installationId, err := githubAppClient.findRepositoryInstallationId(ctx, appJwt, githubRepository)
 	if err != nil {
 		return nil, err
 	}
 
 	repositoryNameParts := strings.Split(githubRepository, "/")
 
-	accessTokenRequest := &githubAccessTokenRequest{
-		Repositories: []string{repositoryNameParts[len(repositoryNameParts)-1]},
-		Permissions:  tokenPermissions,
+	createTokenRequest := githubApiRequest{
+		method:      http.MethodPost,
+		apiPath:     fmt.Sprintf("/app/installations/%d/access_tokens", installationId),
+		bearerToken: appJwt,
+		requestBody: &githubAccessTokenRequest{
+			Repositories: []string{repositoryNameParts[len(repositoryNameParts)-1]},
+			Permissions:  tokenPermissions,
+		},
 	}
 
 	var accessToken githubAccessTokenResponse
-	if err := githubAppClient.doJSON(
-		ctx,
-		http.MethodPost,
-		fmt.Sprintf("/app/installations/%d/access_tokens", installationId),
-		appJWT,
-		accessTokenRequest,
-		&accessToken,
-	); err != nil {
+	if err := githubAppClient.doJson(ctx, createTokenRequest, &accessToken); err != nil {
 		return nil, fmt.Errorf("create a token of GitHub App %s: %w", githubAppClient.appId, err)
 	}
 
@@ -307,15 +372,31 @@ func (githubAppClient *GithubAppClient) createRepositoryToken(ctx context.Contex
 }
 
 // findRepositoryInstallationId returns ErrGithubAppNotInstalled when no installation of the app includes githubRepository.
-func (githubAppClient *GithubAppClient) findRepositoryInstallationId(ctx context.Context, appJWT string, githubRepository string) (int64, error) {
+func (githubAppClient *GithubAppClient) findRepositoryInstallationId(ctx context.Context, appJwt string, githubRepository string) (int64, error) {
+	installationRequest := githubApiRequest{
+		method:      http.MethodGet,
+		apiPath:     "/repos/" + githubRepository + "/installation",
+		bearerToken: appJwt,
+	}
+
 	var installation githubInstallationResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/repos/"+githubRepository+"/installation", appJWT, nil, &installation); err != nil {
-		var githubAPIError *GithubAPIError
-		if errors.As(err, &githubAPIError) && githubAPIError.StatusCode == http.StatusNotFound {
-			return 0, fmt.Errorf("GitHub App %s on %s: %w", githubAppClient.appId, githubRepository, ErrGithubAppNotInstalled)
+	if err := githubAppClient.doJson(ctx, installationRequest, &installation); err != nil {
+		var githubApiError *GithubApiError
+		if errors.As(err, &githubApiError) && githubApiError.StatusCode == http.StatusNotFound {
+			return 0, fmt.Errorf(
+				"GitHub App %s on %s: %w",
+				githubAppClient.appId,
+				githubRepository,
+				ErrGithubAppNotInstalled,
+			)
 		}
 
-		return 0, fmt.Errorf("find the installation of GitHub App %s on %s: %w", githubAppClient.appId, githubRepository, err)
+		return 0, fmt.Errorf(
+			"find the installation of GitHub App %s on %s: %w",
+			githubAppClient.appId,
+			githubRepository,
+			err,
+		)
 	}
 
 	return installation.Id, nil
@@ -330,13 +411,19 @@ func (githubAppClient *GithubAppClient) readAppSlug(ctx context.Context) (string
 		return githubAppClient.cachedAppSlug, nil
 	}
 
-	appJWT, err := githubAppClient.signAppJWT(time.Now())
+	appJwt, err := githubAppClient.signAppJwt(time.Now())
 	if err != nil {
 		return "", err
 	}
 
+	appRequest := githubApiRequest{
+		method:      http.MethodGet,
+		apiPath:     "/app",
+		bearerToken: appJwt,
+	}
+
 	var app githubAppResponse
-	if err := githubAppClient.doJSON(ctx, http.MethodGet, "/app", appJWT, nil, &app); err != nil {
+	if err := githubAppClient.doJson(ctx, appRequest, &app); err != nil {
 		return "", fmt.Errorf("read GitHub App %s: %w", githubAppClient.appId, err)
 	}
 
@@ -345,16 +432,16 @@ func (githubAppClient *GithubAppClient) readAppSlug(ctx context.Context) (string
 	return app.Slug, nil
 }
 
-// signAppJWT makes the RS256 JWT with which the app logs in to the /app endpoints of GitHub.
-func (githubAppClient *GithubAppClient) signAppJWT(signedAt time.Time) (string, error) {
+// signAppJwt makes the RS256 JWT with which the app logs in to the /app endpoints of GitHub.
+func (githubAppClient *GithubAppClient) signAppJwt(signedAt time.Time) (string, error) {
 	jwtHeader, err := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT"})
 	if err != nil {
 		return "", err
 	}
 
 	jwtClaims, err := json.Marshal(map[string]any{
-		"iat": signedAt.Add(-githubAppJWTBackdate).Unix(),
-		"exp": signedAt.Add(githubAppJWTLifetime).Unix(),
+		"iat": signedAt.Add(-githubAppJwtBackdate).Unix(),
+		"exp": signedAt.Add(githubAppJwtLifetime).Unix(),
 		"iss": githubAppClient.appId,
 	})
 	if err != nil {
@@ -364,7 +451,12 @@ func (githubAppClient *GithubAppClient) signAppJWT(signedAt time.Time) (string, 
 	signingInput := base64.RawURLEncoding.EncodeToString(jwtHeader) + "." + base64.RawURLEncoding.EncodeToString(jwtClaims)
 	signingInputHash := sha256.Sum256([]byte(signingInput))
 
-	jwtSignature, err := rsa.SignPKCS1v15(rand.Reader, githubAppClient.appPrivateKey, crypto.SHA256, signingInputHash[:])
+	jwtSignature, err := rsa.SignPKCS1v15(
+		rand.Reader,
+		githubAppClient.appPrivateKey,
+		crypto.SHA256,
+		signingInputHash[:],
+	)
 	if err != nil {
 		return "", fmt.Errorf("sign the JWT of GitHub App %s: %w", githubAppClient.appId, err)
 	}
@@ -372,66 +464,69 @@ func (githubAppClient *GithubAppClient) signAppJWT(signedAt time.Time) (string, 
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(jwtSignature), nil
 }
 
-// githubAPIClient sends requests to the GitHub REST API. The GitHub clients embed it.
-type githubAPIClient struct {
-	apiBaseURL string
+// githubApiRequest is one call of the GitHub API, and an empty bearerToken sends no login.
+type githubApiRequest struct {
+	method      string
+	apiPath     string
+	bearerToken string
+	requestBody any
+}
+
+// githubApiClient sends requests to the GitHub REST API for the GitHub clients that embed it.
+type githubApiClient struct {
+	apiBaseUrl string
 	httpClient *http.Client
 }
 
-func newGithubAPIClient(apiBaseURL string) githubAPIClient {
-	return githubAPIClient{
-		apiBaseURL: strings.TrimRight(apiBaseURL, "/"),
+func newGithubApiClient(apiBaseUrl string) githubApiClient {
+	return githubApiClient{
+		apiBaseUrl: strings.TrimRight(apiBaseUrl, "/"),
 		httpClient: &http.Client{
 			Timeout: githubRequestTimeout,
 		},
 	}
 }
 
-// doJSON sends one request to the GitHub API and decodes the JSON answer. An empty bearerToken sends no login. A nil responseBody skips the answer.
-func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, apiPath string, bearerToken string, requestBody any, responseBody any) error {
+// doJson sends request to the GitHub API, and decodes the JSON answer into responseBody unless responseBody is nil.
+func (githubApi *githubApiClient) doJson(ctx context.Context, request githubApiRequest, responseBody any) error {
 	var requestBodyReader io.Reader
 
-	if requestBody != nil {
-		requestBodyJSON, err := json.Marshal(requestBody)
+	if request.requestBody != nil {
+		requestBodyJson, err := json.Marshal(request.requestBody)
 		if err != nil {
 			return err
 		}
 
-		requestBodyReader = bytes.NewReader(requestBodyJSON)
+		requestBodyReader = bytes.NewReader(requestBodyJson)
 	}
 
-	githubRequest, err := http.NewRequestWithContext(ctx, method, githubAPI.apiBaseURL+apiPath, requestBodyReader)
+	requestHeaders := map[string]string{
+		"Accept":               "application/vnd.github+json",
+		"X-GitHub-Api-Version": "2022-11-28",
+	}
+
+	if request.bearerToken != "" {
+		requestHeaders["Authorization"] = "Bearer " + request.bearerToken
+	}
+
+	if request.requestBody != nil {
+		requestHeaders["Content-Type"] = "application/json"
+	}
+
+	githubResponse, err := sendApiRequest(ctx, githubApi.httpClient, apiRequest{
+		method:      request.method,
+		requestUrl:  githubApi.apiBaseUrl + request.apiPath,
+		headers:     requestHeaders,
+		requestBody: requestBodyReader,
+	})
 	if err != nil {
 		return err
 	}
 
-	githubRequest.Header.Set("Accept", "application/vnd.github+json")
-	githubRequest.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-
-	if bearerToken != "" {
-		githubRequest.Header.Set("Authorization", "Bearer "+bearerToken)
-	}
-
-	if requestBody != nil {
-		githubRequest.Header.Set("Content-Type", "application/json")
-	}
-
-	githubResponse, err := githubAPI.httpClient.Do(githubRequest)
-	if err != nil {
-		return err
-	}
-
-	defer githubResponse.Body.Close()
-
-	githubResponseBody, err := io.ReadAll(githubResponse.Body)
-	if err != nil {
-		return err
-	}
-
-	if githubResponse.StatusCode < 200 || githubResponse.StatusCode > 299 {
-		return &GithubAPIError{
-			StatusCode:   githubResponse.StatusCode,
-			ResponseBody: strings.TrimSpace(string(githubResponseBody)),
+	if githubResponse.statusCode < 200 || githubResponse.statusCode > 299 {
+		return &GithubApiError{
+			StatusCode:   githubResponse.statusCode,
+			ResponseBody: strings.TrimSpace(string(githubResponse.body)),
 		}
 	}
 
@@ -439,53 +534,9 @@ func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, api
 		return nil
 	}
 
-	if err := json.Unmarshal(githubResponseBody, responseBody); err != nil {
+	if err := json.Unmarshal(githubResponse.body, responseBody); err != nil {
 		return errors.Join(errors.New("decode the GitHub answer"), err)
 	}
 
 	return nil
-}
-
-type githubInstallationResponse struct {
-	Id int64 `json:"id"`
-}
-
-type githubAccessTokenRequest struct {
-	Repositories []string          `json:"repositories"`
-	Permissions  map[string]string `json:"permissions"`
-}
-
-type githubAccessTokenResponse struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-type githubRepositoryHookResponse struct {
-	Id     int64 `json:"id"`
-	Config struct {
-		URL string `json:"url"`
-	} `json:"config"`
-}
-
-type githubRepositoryHookConfig struct {
-	URL         string `json:"url"`
-	ContentType string `json:"content_type"`
-	InsecureSSL string `json:"insecure_ssl"`
-	Secret      string `json:"secret"`
-}
-
-type githubRepositoryHookCreateRequest struct {
-	Name   string                     `json:"name"`
-	Active bool                       `json:"active"`
-	Events []string                   `json:"events"`
-	Config githubRepositoryHookConfig `json:"config"`
-}
-
-type githubAppResponse struct {
-	Slug string `json:"slug"`
-}
-
-type githubUserResponse struct {
-	Id    int64  `json:"id"`
-	Login string `json:"login"`
 }

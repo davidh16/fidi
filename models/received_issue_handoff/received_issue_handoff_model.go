@@ -2,7 +2,7 @@ package received_issue_handoff
 
 import "time"
 
-// ReceivedIssueHandoff is the handoff of an issue that moved to this computer. The next agent session of the issue starts from it.
+// ReceivedIssueHandoff is the handoff of an issue that moved to this computer, for the next agent session of the issue.
 type ReceivedIssueHandoff struct {
 	LinearIssueUuid string    `gorm:"column:linear_issue_uuid;type:text;primaryKey"`
 	HandoffDocument string    `gorm:"column:handoff_document;type:text;not null"`

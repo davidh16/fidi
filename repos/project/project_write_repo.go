@@ -28,7 +28,7 @@ func (projectWriteRepo *ProjectWriteRepo) CreateProject(ctx context.Context, pro
 	return projectWriteRepo.database.WithContext(ctx).Create(project).Error
 }
 
-// DeleteProjectByGithubRepository returns the number of deleted projects. The database also deletes their issues.
+// DeleteProjectByGithubRepository returns the number of deleted projects, and the database also deletes their issues.
 func (projectWriteRepo *ProjectWriteRepo) DeleteProjectByGithubRepository(ctx context.Context, githubRepository string) (int64, error) {
 	deleteResult := projectWriteRepo.database.WithContext(ctx).
 		Where("github_repository = ?", githubRepository).

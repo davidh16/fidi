@@ -789,7 +789,7 @@ import (
 	"unsafe"
 )
 
-const openURLProgram = "xdg-open"
+const openUrlProgram = "xdg-open"
 
 // The Linux dialogs show this icon in their header.
 //
@@ -820,13 +820,13 @@ func startGtk() error {
 	return gtkStartError
 }
 
-// showDialogWindow shows the dialog that dialogSpecJSON describes in a GTK window, and returns the result as JSON.
-func showDialogWindow(dialogSpecJSON string) (string, error) {
+// showDialogWindow shows the dialog that dialogSpecJson describes in a GTK window, and returns the result as JSON.
+func showDialogWindow(dialogSpecJson string) (string, error) {
 	if err := startGtk(); err != nil {
 		return "", err
 	}
 
-	dialogSpecCString := C.CString(dialogSpecJSON)
+	dialogSpecCString := C.CString(dialogSpecJson)
 	defer C.free(unsafe.Pointer(dialogSpecCString))
 
 	dialogResultCString := C.runGtkDialog(dialogSpecCString)
@@ -835,8 +835,8 @@ func showDialogWindow(dialogSpecJSON string) (string, error) {
 	return C.GoString(dialogResultCString), nil
 }
 
-// choosePathInPanel shows the GTK file dialog of panelKind. It returns false when the person cancels.
-func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
+// choosePathInPanel shows the GTK file dialog of panelKind, and returns false when the person cancels.
+func choosePathInPanel(panelKind filePanelKindEnum, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
 	if err := startGtk(); err != nil {
 		return "", false, err
 	}
@@ -852,7 +852,12 @@ func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButto
 	suggestedFileNameCString := C.CString(suggestedFileName)
 	defer C.free(unsafe.Pointer(suggestedFileNameCString))
 
-	chosenPath := C.chooseGtkPath(C.int(panelKind), panelTitleCString, chooseButtonTitleCString, suggestedFileNameCString)
+	chosenPath := C.chooseGtkPath(
+		C.int(panelKind),
+		panelTitleCString,
+		chooseButtonTitleCString,
+		suggestedFileNameCString,
+	)
 	if chosenPath == nil {
 		return "", false, nil
 	}

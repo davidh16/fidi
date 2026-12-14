@@ -7,15 +7,14 @@ import (
 	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 )
 
-// The action IDs of the relay choice of the uninstall. The confirm button gives the empty action ID, and keeps the relay.
+// The action IDs of the relay choice of the uninstall, in which the confirm button gives the empty action ID and keeps the relay.
 var uninstallRelayDeleteChoicesByActionId = map[string]uninstallServicePackage.RelayDeleteChoiceEnum{
 	"":                              uninstallServicePackage.KeepRelayDeleteChoiceEnum,
 	deleteRelayWorkerOnlyActionId:   uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum,
 	deleteRelayWithWebhooksActionId: uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 }
 
-// ShowUninstallDialog asks for a confirmation, removes this computer from the relay, and then stops the bridge, which deletes the files of Fidi.
-// When this computer is the last computer of the relay, it asks what happens to the relay.
+// ShowUninstallDialog asks for a confirmation, removes this computer from the relay, and stops the bridge, which deletes the files of Fidi.
 func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return

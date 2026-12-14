@@ -3,7 +3,6 @@ package issue_move
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 
@@ -23,11 +22,9 @@ import (
 const localBranchUpdateTimeout = time.Minute
 
 type IssueMoveServiceInterface interface {
-	// StartIssueHandover hands the issue over in the background, and then sends the handoff to the relay.
-	// An issue that this computer does not know gets an empty handoff at once.
+	// StartIssueHandover hands the issue over in the background and sends the handoff to the relay, or sends an empty handoff at once for an unknown issue.
 	StartIssueHandover(ctx context.Context, input *StartIssueHandoverInput) error
-	// ReceiveIssueHandover stores the handoff for the next agent session of the issue,
-	// and brings the local branch of the issue up to date with the pushed branch.
+	// ReceiveIssueHandover stores the handoff for the next agent session of the issue, and moves the local branch of the issue to the pushed branch.
 	ReceiveIssueHandover(ctx context.Context, input *ReceiveIssueHandoverInput) error
 }
 
@@ -84,7 +81,7 @@ func (issueMoveService *IssueMoveService) StartIssueHandover(ctx context.Context
 	}
 
 	go func() {
-		handoffDocument, err := issueMoveService.agentRunService.HandOverIssue(&agentRunServicePackage.HandOverIssueInput{
+		handoffDocument, err := issueMoveService.agentRunService.HandOverIssue(ctx, &agentRunServicePackage.HandOverIssueInput{
 			IssueUuid: issue.Uuid,
 		})
 		if err != nil {
@@ -148,11 +145,10 @@ func (issueMoveService *IssueMoveService) ReceiveIssueHandover(ctx context.Conte
 	worktreeExists := false
 
 	if issue.WorktreePath != nil {
-		_, statErr := os.Stat(*issue.WorktreePath)
-		worktreeExists = statErr == nil
+		worktreeExists = issueMoveService.gitClient.PathExists(*issue.WorktreePath)
 	}
 
-	// A branch in a worktree changes only in that worktree. Both commands refuse a change that is not a fast-forward.
+	// A branch in a worktree gets a fast-forward merge in that worktree, and any other branch gets a fast-forward fetch.
 	branchUpdateRepositoryPath := project.LocalRepositoryPath
 	branchUpdateArgs := []string{"fetch", "origin", branchName + ":" + branchName}
 
@@ -161,7 +157,12 @@ func (issueMoveService *IssueMoveService) ReceiveIssueHandover(ctx context.Conte
 		branchUpdateArgs = []string{"merge", "--ff-only", "origin/" + branchName}
 	}
 
-	_, err = issueMoveService.gitClient.RunGitCommand(gitCtx, project.LocalRepositoryPath, "fetch", "origin")
+	_, err = issueMoveService.gitClient.RunGitCommand(
+		gitCtx,
+		project.LocalRepositoryPath,
+		"fetch",
+		"origin",
+	)
 	if err == nil {
 		_, err = issueMoveService.gitClient.RunGitCommand(gitCtx, branchUpdateRepositoryPath, branchUpdateArgs...)
 	}

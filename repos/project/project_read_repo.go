@@ -49,7 +49,7 @@ func (projectReadRepo *ProjectReadRepo) GetProjectByLinearProjectUuid(ctx contex
 	)
 }
 
-// GetProjectByGithubRepository returns nil and no error when no project matches. The match ignores case.
+// GetProjectByGithubRepository ignores the case, and returns nil and no error when no project matches.
 func (projectReadRepo *ProjectReadRepo) GetProjectByGithubRepository(ctx context.Context, githubRepository string) (*projectModel.Project, error) {
 	return optional_row.FindOptionalRow[projectModel.Project](
 		projectReadRepo.database.WithContext(ctx).

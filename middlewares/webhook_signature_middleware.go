@@ -24,11 +24,10 @@ const maxLinearWebhookAge = time.Minute
 const githubSignaturePrefix = "sha256="
 
 type linearWebhookTimestamp struct {
-	WebhookTimestampMS int64 `json:"webhookTimestamp"`
+	WebhookTimestampMs int64 `json:"webhookTimestamp"`
 }
 
-// NewLinearWebhookSignatureMiddleware checks a Linear agent app webhook with the secret of that agent app.
-// An agent with no secret gets "not found".
+// NewLinearWebhookSignatureMiddleware checks a Linear agent app webhook with the secret of that agent app, and answers "not found" for an agent with no secret.
 func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecretsByAgentKind := map[agentSessionModel.AgentKindEnum]string{}
 
@@ -90,7 +89,7 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 				webhookReceivedAt = time.Now()
 			}
 
-			webhookAge := webhookReceivedAt.Sub(time.UnixMilli(webhookTimestamp.WebhookTimestampMS)).Abs()
+			webhookAge := webhookReceivedAt.Sub(time.UnixMilli(webhookTimestamp.WebhookTimestampMs)).Abs()
 			if webhookAge > maxLinearWebhookAge {
 				return services.Unauthorized(
 					sentinel_errors.ExpiredWebhookErrCategory,
@@ -104,8 +103,7 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	}, nil
 }
 
-// NewGithubWebhookSignatureMiddleware checks the X-Hub-Signature-256 header of a repository webhook.
-// With no secret, the middleware refuses every webhook.
+// NewGithubWebhookSignatureMiddleware checks the X-Hub-Signature-256 header of a repository webhook, and refuses every webhook when it has no secret.
 func NewGithubWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecret := os.Getenv("GITHUB_WEBHOOK_SECRET")
 
@@ -139,7 +137,7 @@ func NewGithubWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	}, nil
 }
 
-// readAndRestoreBody returns the raw request body and puts it back, so that binding can read it again.
+// readAndRestoreBody returns the raw request body and puts it back for the binding.
 func readAndRestoreBody(echoContext echo.Context) ([]byte, error) {
 	requestBody, err := io.ReadAll(echoContext.Request().Body)
 	if err != nil {

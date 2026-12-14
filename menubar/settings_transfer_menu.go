@@ -32,7 +32,7 @@ func (bridgeMenu *BridgeMenu) exportSettings(menuCtx context.Context) {
 		return
 	}
 
-	exportResult, err := bridgeMenu.settingsTransferService.ExportSettings(menuCtx, &settingsTransferServicePackage.ExportSettingsInput{
+	exportOutput, err := bridgeMenu.settingsTransferService.ExportSettings(menuCtx, &settingsTransferServicePackage.ExportSettingsInput{
 		SettingsFilePath: settingsFilePath,
 	})
 	if err != nil {
@@ -46,7 +46,7 @@ func (bridgeMenu *BridgeMenu) exportSettings(menuCtx context.Context) {
 		Blocks: []infra.DialogBlock{
 			infra.DialogItemRow(infra.FolderDialogSymbolEnum, "File", settingsFilePath),
 			infra.DialogText("The import asks for this password. Fidi does not save it, so copy it now."),
-			infra.DialogCopyRow(exportResult.Password, exportResult.Password),
+			infra.DialogCopyRow(exportOutput.Password, exportOutput.Password),
 			infra.DialogText("On another computer, choose Setup > Import settings…, then the file, and paste the password."),
 			infra.DialogNote("The file holds all the secrets of Fidi. Copy it only to your own computers, and send the password by another way."),
 		},
@@ -90,7 +90,7 @@ func (bridgeMenu *BridgeMenu) importSettings(menuCtx context.Context) {
 		return
 	}
 
-	importResult, err := bridgeMenu.settingsTransferService.ImportSettings(menuCtx, &settingsTransferServicePackage.ImportSettingsInput{
+	importOutput, err := bridgeMenu.settingsTransferService.ImportSettings(menuCtx, &settingsTransferServicePackage.ImportSettingsInput{
 		SettingsFilePath: settingsFilePath,
 		Password:         settingsFilePassword,
 	})
@@ -100,11 +100,11 @@ func (bridgeMenu *BridgeMenu) importSettings(menuCtx context.Context) {
 	}
 
 	importedItemRows := []infra.DialogBlock{
-		infra.DialogItemRow(infra.AppDialogSymbolEnum, "Settings", fmt.Sprint(len(importResult.ImportedSettingNames))),
-		infra.DialogItemRow(infra.AppDialogSymbolEnum, "GitHub app keys", fmt.Sprint(len(importResult.ImportedGithubAppAgentKinds))),
+		infra.DialogItemRow(infra.AppDialogSymbolEnum, "Settings", fmt.Sprint(len(importOutput.ImportedSettingNames))),
+		infra.DialogItemRow(infra.AppDialogSymbolEnum, "GitHub app keys", fmt.Sprint(len(importOutput.ImportedGithubAppAgentKinds))),
 	}
 
-	if importResult.ImportedWebhookRelay {
+	if importOutput.ImportedWebhookRelay {
 		importedItemRows = append(importedItemRows, infra.DialogItemRow(infra.AppDialogSymbolEnum, "Webhook relay", "yes"))
 	}
 
@@ -113,7 +113,7 @@ func (bridgeMenu *BridgeMenu) importSettings(menuCtx context.Context) {
 		Tone:  infra.SuccessDialogToneEnum,
 		Blocks: []infra.DialogBlock{
 			infra.DialogSection("", importedItemRows...),
-			infra.DialogNote(bridgeRestartMessage()),
+			infra.DialogNote(bridgeMenu.bridgeRestartMessage()),
 		},
 	})
 

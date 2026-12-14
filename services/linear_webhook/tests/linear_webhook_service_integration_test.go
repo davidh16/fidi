@@ -8,83 +8,18 @@ import (
 	"time"
 
 	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/infra/infratest"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
 	receivedIssueHandoffModel "github.com/davidh16/fidi/models/received_issue_handoff"
+	"github.com/davidh16/fidi/services/agent_run/agent_runtest"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func newLinearWebhookTestService(t *testing.T) (
-	*linearWebhookServicePackage.LinearWebhookService,
-	*infrastructure.TestDependencies,
-	*infrastructure.FakeLinearClient,
-	*infrastructure.FakeAgentRunService,
-) {
-	t.Helper()
-
-	testDependencies := infrastructure.NewTestDependencies(t)
-
-	require.NoError(t, testDependencies.CentralRepo.ProjectWriteRepo.CreateProject(context.Background(), &projectModel.Project{
-		Uuid:                "project-1",
-		LinearProjectUuid:   "linear-project-1",
-		Name:                "Bridge",
-		GithubRepository:    "davidh16/coding-agent-bridge",
-		LocalRepositoryPath: "/tmp/bridge",
-	}))
-
-	fakeAgentRunService := &infrastructure.FakeAgentRunService{}
-
-	fakeLinearClient := &infrastructure.FakeLinearClient{
-		ProjectUuidsByIssueUuid: map[string]string{
-			"linear-issue-1": "linear-project-1",
-			"linear-issue-2": "linear-project-unknown",
-		},
-	}
-
-	linearWebhookService := linearWebhookServicePackage.NewLinearWebhookService(
-		testDependencies.InputValidator,
-		testDependencies.AppLogger,
-		testDependencies.CentralRepo.UnitOfWork,
-		testDependencies.CentralRepo.WebhookDeliveryReadRepo,
-		testDependencies.CentralRepo.WebhookDeliveryWriteRepo,
-		testDependencies.CentralRepo.ProjectReadRepo,
-		testDependencies.CentralRepo.IssueReadRepo,
-		testDependencies.CentralRepo.IssueWriteRepo,
-		testDependencies.CentralRepo.AgentSessionReadRepo,
-		testDependencies.CentralRepo.AgentSessionWriteRepo,
-		testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo,
-		testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo,
-		fakeLinearClient,
-		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
-			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
-			agentSessionModel.CodexAgentKindEnum:  fakeLinearClient,
-		}),
-		fakeAgentRunService,
-	)
-
-	return linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService
-}
-
-func newRegisterAgentSessionInput(
-	deliveryUuid string,
-	agentKind agentSessionModel.AgentKindEnum,
-	linearAgentSessionUuid string,
-	linearIssueUuid string,
-) *linearWebhookServicePackage.RegisterAgentSessionInput {
-	return &linearWebhookServicePackage.RegisterAgentSessionInput{
-		AgentKind:              agentKind,
-		DeliveryUuid:           deliveryUuid,
-		LinearAgentSessionUuid: linearAgentSessionUuid,
-		LinearIssueUuid:        linearIssueUuid,
-		IssueIdentifier:        "ENG-1",
-		IssueTitle:             "Add the bridge",
-	}
-}
 
 func TestRegisterAgentSession_Success_WhenFirstSessionBecomesMain(t *testing.T) {
 	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
@@ -323,7 +258,7 @@ func TestRouteAgentSessionPrompt_Success_WhenSessionMovedFromOtherComputer(t *te
 	require.NoError(t, err)
 	require.NotNil(t, agentSession)
 
-	receivedIssueHandoff, err := testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, "linear-issue-1")
+	receivedIssueHandoff, err := testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoffByLinearIssueUuid(ctx, "linear-issue-1")
 	require.NoError(t, err)
 	assert.Nil(t, receivedIssueHandoff)
 
@@ -352,4 +287,71 @@ func TestRouteAgentSessionPrompt_Success_WhenStopIsForSessionOfOtherComputer(t *
 	assert.Nil(t, agentSession)
 	assert.Empty(t, fakeAgentRunService.StartedRuns())
 	assert.Empty(t, fakeAgentRunService.StoppedRuns())
+}
+
+func newLinearWebhookTestService(t *testing.T) (
+	*linearWebhookServicePackage.LinearWebhookService,
+	*infrastructure.TestDependencies,
+	*infratest.FakeLinearClient,
+	*agent_runtest.FakeAgentRunService,
+) {
+	t.Helper()
+
+	testDependencies := infrastructure.NewTestDependencies(t)
+
+	require.NoError(t, testDependencies.CentralRepo.ProjectWriteRepo.CreateProject(context.Background(), &projectModel.Project{
+		Uuid:                "project-1",
+		LinearProjectUuid:   "linear-project-1",
+		Name:                "Bridge",
+		GithubRepository:    "davidh16/coding-agent-bridge",
+		LocalRepositoryPath: "/tmp/bridge",
+	}))
+
+	fakeAgentRunService := &agent_runtest.FakeAgentRunService{}
+
+	fakeLinearClient := &infratest.FakeLinearClient{
+		ProjectUuidsByIssueUuid: map[string]string{
+			"linear-issue-1": "linear-project-1",
+			"linear-issue-2": "linear-project-unknown",
+		},
+	}
+
+	linearWebhookService := linearWebhookServicePackage.NewLinearWebhookService(
+		testDependencies.InputValidator,
+		testDependencies.AppLogger,
+		testDependencies.CentralRepo.UnitOfWork,
+		testDependencies.CentralRepo.WebhookDeliveryReadRepo,
+		testDependencies.CentralRepo.WebhookDeliveryWriteRepo,
+		testDependencies.CentralRepo.ProjectReadRepo,
+		testDependencies.CentralRepo.IssueReadRepo,
+		testDependencies.CentralRepo.IssueWriteRepo,
+		testDependencies.CentralRepo.AgentSessionReadRepo,
+		testDependencies.CentralRepo.AgentSessionWriteRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo,
+		fakeLinearClient,
+		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
+			agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
+			agentSessionModel.CodexAgentKindEnum:  fakeLinearClient,
+		}),
+		fakeAgentRunService,
+	)
+
+	return linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService
+}
+
+func newRegisterAgentSessionInput(
+	deliveryUuid string,
+	agentKind agentSessionModel.AgentKindEnum,
+	linearAgentSessionUuid string,
+	linearIssueUuid string,
+) *linearWebhookServicePackage.RegisterAgentSessionInput {
+	return &linearWebhookServicePackage.RegisterAgentSessionInput{
+		AgentKind:              agentKind,
+		DeliveryUuid:           deliveryUuid,
+		LinearAgentSessionUuid: linearAgentSessionUuid,
+		LinearIssueUuid:        linearIssueUuid,
+		IssueIdentifier:        "ENG-1",
+		IssueTitle:             "Add the bridge",
+	}
 }

@@ -17,7 +17,7 @@ const ghHostsFileFormat = `github.com:
     git_protocol: https
 `
 
-// The verb takes the path of gh. The empty helper removes the helpers of other git settings, such as the keychain.
+// The verb takes the path of gh, and the empty helper clears the helpers of the other git settings.
 const gitConfigFileFormat = `[credential "https://github.com"]
 	helper =
 	helper = "!'%s' auth git-credential"
@@ -87,7 +87,7 @@ func (agentGithubLoginClient *AgentGithubLoginClient) WriteAgentGithubToken(agen
 	ghHostsFile := fmt.Sprintf(ghHostsFileFormat, botLogin, githubToken)
 	ghHostsPath := filepath.Join(agentGithubLoginFolder.FolderPath, "hosts.yml")
 
-	// A rename replaces the file in one step, so gh never reads a half-written file.
+	// The new hosts file replaces the old one with a rename.
 	if err := os.WriteFile(ghHostsPath+".new", []byte(ghHostsFile), 0o600); err != nil {
 		return fmt.Errorf("write the GitHub token of the run: %w", err)
 	}

@@ -8,8 +8,7 @@ import (
 
 const autostartEntryFileName = "fidi.desktop"
 
-// LoginItemClient makes the Linux desktop open the running app at login, through a desktop entry in ~/.config/autostart.
-// It works only when the bridge runs as the installed desktop app.
+// LoginItemClient makes the Linux desktop open the installed desktop app at login, through a desktop entry in ~/.config/autostart.
 type LoginItemClient struct{}
 
 func NewLoginItemClient() *LoginItemClient {
@@ -48,6 +47,11 @@ func (loginItemClient *LoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
 		return fmt.Errorf("find the running program: %w", err)
 	}
 
+	appIconPath, err := installedAppIconPath()
+	if err != nil {
+		return err
+	}
+
 	// FIDI_DESKTOP_APP makes the started program run as the desktop app, as the menu entry does.
 	autostartEntryText := fmt.Sprintf(`[Desktop Entry]
 Type=Application
@@ -58,7 +62,7 @@ Icon=%s
 StartupWMClass=fidi
 Terminal=false
 X-GNOME-Autostart-enabled=true
-`, executablePath, installedAppIconPath())
+`, executablePath, appIconPath)
 
 	if err := os.MkdirAll(filepath.Dir(entryPath), 0o700); err != nil {
 		return fmt.Errorf("create the autostart folder: %w", err)
@@ -74,17 +78,6 @@ X-GNOME-Autostart-enabled=true
 // OpenLoginItemSettings does nothing on Linux.
 func (loginItemClient *LoginItemClient) OpenLoginItemSettings() {}
 
-// installedAppIconPath returns the icon that scripts/install_linux_app.sh installs.
-func installedAppIconPath() string {
-	dataHomePath := os.Getenv("XDG_DATA_HOME")
-	if dataHomePath == "" {
-		userHomePath, _ := os.UserHomeDir()
-		dataHomePath = filepath.Join(userHomePath, ".local", "share")
-	}
-
-	return filepath.Join(dataHomePath, "icons", "hicolor", "256x256", "apps", "fidi.png")
-}
-
 func autostartEntryPath() (string, error) {
 	userConfigPath, err := os.UserConfigDir()
 	if err != nil {
@@ -92,4 +85,19 @@ func autostartEntryPath() (string, error) {
 	}
 
 	return filepath.Join(userConfigPath, "autostart", autostartEntryFileName), nil
+}
+
+// installedAppIconPath returns the icon that scripts/install_linux_app.sh installs.
+func installedAppIconPath() (string, error) {
+	dataHomePath := os.Getenv("XDG_DATA_HOME")
+	if dataHomePath == "" {
+		userHomePath, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("find the home folder: %w", err)
+		}
+
+		dataHomePath = filepath.Join(userHomePath, ".local", "share")
+	}
+
+	return filepath.Join(dataHomePath, "icons", "hicolor", "256x256", "apps", "fidi.png"), nil
 }

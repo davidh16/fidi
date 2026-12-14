@@ -17,39 +17,48 @@ import (
 )
 
 const (
-	computerIdSettingName   = "FIDI_COMPUTER_ID"
+	computerUuidSettingName = "FIDI_COMPUTER_ID"
 	computerNameSettingName = "FIDI_COMPUTER_NAME"
 )
 
+// GithubWebhookSecretSettingName is the setting of the secret that signs the GitHub webhooks.
+const GithubWebhookSecretSettingName = "GITHUB_WEBHOOK_SECRET"
+
 type BridgeSettingsClientInterface interface {
-	// ReadSetting returns the value that the running bridge has for settingName. An unset setting gives "".
+	// ReadSetting returns the value that the running bridge has for settingName, or "" for an unset setting.
 	ReadSetting(settingName string) string
-	// SetProcessSetting gives settingName the value settingValue in the running bridge. ReadSetting then returns it. The settings file does not change.
+	// SetProcessSetting gives settingName the value settingValue in the running bridge, and does not change the settings file.
 	SetProcessSetting(settingName string, settingValue string) error
-	// SaveBridgeSettings adds settingValuesByName to the settings file, and keeps its other settings.
-	// The settings take effect at the next start of the bridge.
+	// PathSetting returns the setting pathSettingName, or defaultPathInDataFolder inside the data folder when the setting is empty.
+	PathSetting(pathSettingName string, defaultPathInDataFolder string) (string, error)
+	// LocalServerBaseUrl returns the address of the server for a browser on this computer.
+	LocalServerBaseUrl() string
+	// GithubAppAgentKinds returns the agents that can have a GitHub App, in a fixed order.
+	GithubAppAgentKinds() []agentSessionModel.AgentKindEnum
+	GithubAppIdSettingName(agentKind agentSessionModel.AgentKindEnum) string
+	// SaveBridgeSettings adds settingValuesByName to the settings file for the next start of the bridge, and keeps the other settings.
 	SaveBridgeSettings(settingValuesByName map[string]string) error
-	// RemoveSettingsFromDataFolderEnvFile deletes the lines of settingNames from the .env file in the data folder. It keeps the other lines and the comments.
-	// A missing file is no error.
+	// RemoveSettingsFromDataFolderEnvFile deletes the lines of settingNames from the .env file in the data folder, and a missing file is no error.
 	RemoveSettingsFromDataFolderEnvFile(settingNames []string) error
-	// LoadComputerIdentity returns the ID and the name of this computer.
-	// At the first start, it makes a random ID and a name from the hostname, and saves them in the settings file.
+	// LoadComputerIdentity returns the ID and the name of this computer, and makes and saves them at the first start.
 	LoadComputerIdentity() (*bridge_data.ComputerIdentity, error)
-	// ForgetComputerId removes the ID of this computer. LoadComputerIdentity then makes a new ID. The name stays.
-	ForgetComputerId() error
-	// ReadGithubAppPrivateKey returns the key file of the GitHub App of agentKind. A missing file gives keyFileExists false and no error.
+	// ForgetComputerUuid removes the ID of this computer, so that LoadComputerIdentity makes a new ID with the same name.
+	ForgetComputerUuid() error
+	// ReadGithubAppPrivateKey returns the key file of the GitHub App of agentKind, with keyFileExists false for a missing file.
 	ReadGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum) (privateKeyText string, keyFileExists bool, err error)
-	// SaveGithubAppPrivateKey writes privateKeyText into the key file of the GitHub App of agentKind. Only the person can read the file.
+	// SaveGithubAppPrivateKey writes privateKeyText into the key file of the GitHub App of agentKind, readable only by the person.
 	SaveGithubAppPrivateKey(agentKind agentSessionModel.AgentKindEnum, privateKeyText string) error
-	// InstalledFidiPaths returns the files and folders of Fidi on this computer that exist: the app, its menu entries, its logs and the data folder.
-	// A path that a setting moves out of the data folder is not in the list.
+	// WriteSettingsTransferFile writes sealedSettings into the file at settingsFilePath with mode 600, also when the file exists.
+	WriteSettingsTransferFile(settingsFilePath string, sealedSettings []byte) error
+	ReadSettingsTransferFile(settingsFilePath string) ([]byte, error)
+	// InstalledFidiPaths returns the existing files and folders of Fidi, but no path that a setting moves out of the data folder.
 	InstalledFidiPaths() ([]string, error)
 	HomeFolderPath() (string, error)
-	// DeleteFidiPath deletes the file or the folder at fidiPath, with all its content. A missing path is no error.
+	// DeleteFidiPath deletes the file or the folder at fidiPath with all its content, and a missing path is no error.
 	DeleteFidiPath(fidiPath string) error
 }
 
-// BridgeSettingsClient reads and writes the settings files of the bridge and the files of Fidi in the data folder.
+// BridgeSettingsClient reads and writes the settings files of the bridge, the settings transfer files and the files of Fidi in the data folder.
 type BridgeSettingsClient struct{}
 
 func NewBridgeSettingsClient() *BridgeSettingsClient {
@@ -62,6 +71,22 @@ func (bridgeSettingsClient *BridgeSettingsClient) ReadSetting(settingName string
 
 func (bridgeSettingsClient *BridgeSettingsClient) SetProcessSetting(settingName string, settingValue string) error {
 	return os.Setenv(settingName, settingValue)
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) PathSetting(pathSettingName string, defaultPathInDataFolder string) (string, error) {
+	return bridge_data.PathSetting(pathSettingName, defaultPathInDataFolder)
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) LocalServerBaseUrl() string {
+	return bridge_data.LocalServerBaseUrl()
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) GithubAppAgentKinds() []agentSessionModel.AgentKindEnum {
+	return slices.Sorted(maps.Keys(bridge_data.GithubAppSettingsByAgentKind))
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) GithubAppIdSettingName(agentKind agentSessionModel.AgentKindEnum) string {
+	return bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName
 }
 
 func (bridgeSettingsClient *BridgeSettingsClient) SaveBridgeSettings(settingValuesByName map[string]string) error {
@@ -131,16 +156,16 @@ func (bridgeSettingsClient *BridgeSettingsClient) RemoveSettingsFromDataFolderEn
 
 func (bridgeSettingsClient *BridgeSettingsClient) LoadComputerIdentity() (*bridge_data.ComputerIdentity, error) {
 	computerIdentity := &bridge_data.ComputerIdentity{
-		ComputerId:   os.Getenv(computerIdSettingName),
+		ComputerUuid: os.Getenv(computerUuidSettingName),
 		ComputerName: os.Getenv(computerNameSettingName),
 	}
 
-	if computerIdentity.ComputerId != "" && computerIdentity.ComputerName != "" {
+	if computerIdentity.ComputerUuid != "" && computerIdentity.ComputerName != "" {
 		return computerIdentity, nil
 	}
 
-	if computerIdentity.ComputerId == "" {
-		computerIdentity.ComputerId = uuid.NewString()
+	if computerIdentity.ComputerUuid == "" {
+		computerIdentity.ComputerUuid = uuid.NewString()
 	}
 
 	if computerIdentity.ComputerName == "" {
@@ -150,24 +175,31 @@ func (bridgeSettingsClient *BridgeSettingsClient) LoadComputerIdentity() (*bridg
 	}
 
 	if err := bridgeSettingsClient.SaveBridgeSettings(map[string]string{
-		computerIdSettingName:   computerIdentity.ComputerId,
+		computerUuidSettingName: computerIdentity.ComputerUuid,
 		computerNameSettingName: computerIdentity.ComputerName,
 	}); err != nil {
 		return nil, fmt.Errorf("save the identity of this computer: %w", err)
 	}
 
-	os.Setenv(computerIdSettingName, computerIdentity.ComputerId)
-	os.Setenv(computerNameSettingName, computerIdentity.ComputerName)
+	if err := os.Setenv(computerUuidSettingName, computerIdentity.ComputerUuid); err != nil {
+		return nil, fmt.Errorf("set the ID of this computer: %w", err)
+	}
+
+	if err := os.Setenv(computerNameSettingName, computerIdentity.ComputerName); err != nil {
+		return nil, fmt.Errorf("set the name of this computer: %w", err)
+	}
 
 	return computerIdentity, nil
 }
 
-func (bridgeSettingsClient *BridgeSettingsClient) ForgetComputerId() error {
-	if err := bridgeSettingsClient.SaveBridgeSettings(map[string]string{computerIdSettingName: ""}); err != nil {
+func (bridgeSettingsClient *BridgeSettingsClient) ForgetComputerUuid() error {
+	if err := bridgeSettingsClient.SaveBridgeSettings(map[string]string{computerUuidSettingName: ""}); err != nil {
 		return fmt.Errorf("remove the ID of this computer: %w", err)
 	}
 
-	os.Setenv(computerIdSettingName, "")
+	if err := os.Setenv(computerUuidSettingName, ""); err != nil {
+		return fmt.Errorf("clear the ID of this computer: %w", err)
+	}
 
 	return nil
 }
@@ -205,6 +237,18 @@ func (bridgeSettingsClient *BridgeSettingsClient) SaveGithubAppPrivateKey(agentK
 	}
 
 	return os.WriteFile(privateKeyPath, []byte(privateKeyText), 0o600)
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) WriteSettingsTransferFile(settingsFilePath string, sealedSettings []byte) error {
+	if err := os.WriteFile(settingsFilePath, sealedSettings, 0o600); err != nil {
+		return err
+	}
+
+	return os.Chmod(settingsFilePath, 0o600)
+}
+
+func (bridgeSettingsClient *BridgeSettingsClient) ReadSettingsTransferFile(settingsFilePath string) ([]byte, error) {
+	return os.ReadFile(settingsFilePath)
 }
 
 func (bridgeSettingsClient *BridgeSettingsClient) InstalledFidiPaths() ([]string, error) {

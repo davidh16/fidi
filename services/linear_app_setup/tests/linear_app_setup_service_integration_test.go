@@ -10,6 +10,7 @@ import (
 
 	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/infra/infratest"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	"github.com/davidh16/fidi/tests/infrastructure"
@@ -19,19 +20,69 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeLinearAppCredentialsChecker accepts every client ID and secret, unless credentialsErr is set.
-type fakeLinearAppCredentialsChecker struct {
-	credentialsErr  error
-	checkedClientId string
+func TestSaveLinearApp_Success_WhenLinearAcceptsCredentials(t *testing.T) {
+	fakeChecker := &infratest.FakeLinearAppCredentialsChecker{}
+	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
+
+	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
+	require.NoError(t, err)
+	assert.Equal(t, "client-id", fakeChecker.CheckedClientId)
+
+	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{
+		"LINEAR_CLAUDE_CLIENT_ID":      "client-id",
+		"LINEAR_CLAUDE_CLIENT_SECRET":  "client-secret",
+		"LINEAR_CLAUDE_WEBHOOK_SECRET": "webhook-secret",
+	}, savedSettingValuesByName)
 }
 
-func (fakeChecker *fakeLinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientId string, clientSecret string) error {
-	fakeChecker.checkedClientId = clientId
+func TestSaveLinearApp_Failure_WhenLinearRefusesCredentials(t *testing.T) {
+	fakeChecker := &infratest.FakeLinearAppCredentialsChecker{
+		CredentialsErr: errors.New("Linear refused the token request with status 401"),
+	}
 
-	return fakeChecker.credentialsErr
+	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
+
+	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
+	assert.NoFileExists(t, bridgeSettingsFilePath)
 }
 
-func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCredentialsChecker) (*linearAppSetupServicePackage.LinearAppSetupService, string) {
+func TestSaveLinearApp_Failure_WhenAppIsSetUpAlready(t *testing.T) {
+	fakeChecker := &infratest.FakeLinearAppCredentialsChecker{}
+	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
+	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "existing-client-id")
+
+	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
+	infrastructure.RequireBusinessStatus(t, err, http.StatusConflict)
+	assert.Empty(t, fakeChecker.CheckedClientId)
+	assert.NoFileExists(t, bridgeSettingsFilePath)
+}
+
+func TestSaveLinearApp_Failure_WhenWebhookSecretIsMissing(t *testing.T) {
+	fakeChecker := &infratest.FakeLinearAppCredentialsChecker{}
+	linearAppSetupService, _ := newLinearAppSetupTestService(t, fakeChecker)
+	linearAppInput := newClaudeLinearAppInput()
+	linearAppInput.WebhookSecret = "  "
+
+	err := linearAppSetupService.SaveLinearApp(context.Background(), linearAppInput)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
+	assert.Empty(t, fakeChecker.CheckedClientId)
+}
+
+func TestIsLinearAppSetUp_Success_WhenAllThreeSettingsAreSet(t *testing.T) {
+	linearAppSetupService, _ := newLinearAppSetupTestService(t, &infratest.FakeLinearAppCredentialsChecker{})
+
+	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "client-id")
+	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "client-secret")
+	assert.False(t, linearAppSetupService.IsLinearAppSetUp(context.Background(), agentSessionModel.ClaudeAgentKindEnum))
+
+	t.Setenv("LINEAR_CLAUDE_WEBHOOK_SECRET", "webhook-secret")
+	assert.True(t, linearAppSetupService.IsLinearAppSetUp(context.Background(), agentSessionModel.ClaudeAgentKindEnum))
+}
+
+func newLinearAppSetupTestService(t *testing.T, fakeChecker *infratest.FakeLinearAppCredentialsChecker) (*linearAppSetupServicePackage.LinearAppSetupService, string) {
 	t.Helper()
 
 	testHomePath := t.TempDir()
@@ -68,66 +119,4 @@ func newClaudeLinearAppInput() *linearAppSetupServicePackage.SaveLinearAppInput 
 		ClientSecret:  "client-secret",
 		WebhookSecret: "webhook-secret",
 	}
-}
-
-func TestSaveLinearApp_Success_WhenLinearAcceptsCredentials(t *testing.T) {
-	fakeChecker := &fakeLinearAppCredentialsChecker{}
-	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
-
-	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-	require.NoError(t, err)
-	assert.Equal(t, "client-id", fakeChecker.checkedClientId)
-
-	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
-	require.NoError(t, err)
-	assert.Equal(t, map[string]string{
-		"LINEAR_CLAUDE_CLIENT_ID":      "client-id",
-		"LINEAR_CLAUDE_CLIENT_SECRET":  "client-secret",
-		"LINEAR_CLAUDE_WEBHOOK_SECRET": "webhook-secret",
-	}, savedSettingValuesByName)
-}
-
-func TestSaveLinearApp_Failure_WhenLinearRefusesCredentials(t *testing.T) {
-	fakeChecker := &fakeLinearAppCredentialsChecker{
-		credentialsErr: errors.New("Linear refused the token request with status 401"),
-	}
-
-	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
-
-	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
-	assert.NoFileExists(t, bridgeSettingsFilePath)
-}
-
-func TestSaveLinearApp_Failure_WhenAppIsSetUpAlready(t *testing.T) {
-	fakeChecker := &fakeLinearAppCredentialsChecker{}
-	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
-	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "existing-client-id")
-
-	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-	infrastructure.RequireBusinessStatus(t, err, http.StatusConflict)
-	assert.Empty(t, fakeChecker.checkedClientId)
-	assert.NoFileExists(t, bridgeSettingsFilePath)
-}
-
-func TestSaveLinearApp_Failure_WhenWebhookSecretIsMissing(t *testing.T) {
-	fakeChecker := &fakeLinearAppCredentialsChecker{}
-	linearAppSetupService, _ := newLinearAppSetupTestService(t, fakeChecker)
-	linearAppInput := newClaudeLinearAppInput()
-	linearAppInput.WebhookSecret = "  "
-
-	err := linearAppSetupService.SaveLinearApp(context.Background(), linearAppInput)
-	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
-	assert.Empty(t, fakeChecker.checkedClientId)
-}
-
-func TestIsLinearAppSetUp_Success_WhenAllThreeSettingsAreSet(t *testing.T) {
-	linearAppSetupService, _ := newLinearAppSetupTestService(t, &fakeLinearAppCredentialsChecker{})
-
-	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "client-id")
-	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "client-secret")
-	assert.False(t, linearAppSetupService.IsLinearAppSetUp(agentSessionModel.ClaudeAgentKindEnum))
-
-	t.Setenv("LINEAR_CLAUDE_WEBHOOK_SECRET", "webhook-secret")
-	assert.True(t, linearAppSetupService.IsLinearAppSetUp(agentSessionModel.ClaudeAgentKindEnum))
 }

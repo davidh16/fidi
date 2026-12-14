@@ -8,18 +8,17 @@ type StartGithubAppSetupInput struct {
 	AgentKind agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 }
 
-// StartGithubAppSetupOutput gives the local page that starts the setup in the browser.
-// GithubAppSetupResult gets one result when the setup ends.
+// StartGithubAppSetupOutput gives the local page that starts the setup in the browser, and the channel of the setup result.
 type StartGithubAppSetupOutput struct {
-	SetupPageURL         string
-	GithubAppSetupResult <-chan GithubAppSetupResult
+	SetupPageUrl         string
+	GithubAppSetupOutput <-chan GithubAppSetupOutput
 }
 
-// GithubAppSetupResult is a created and saved GitHub App, or the error that stopped the setup.
-type GithubAppSetupResult struct {
-	AgentKind agentSessionModel.AgentKindEnum
-	AppSlug   string
-	Err       error
+// GithubAppSetupOutput is a created and saved GitHub App, or the error that stopped the setup.
+type GithubAppSetupOutput struct {
+	AgentKind  agentSessionModel.AgentKindEnum
+	AppSlug    string
+	SetupError error
 }
 
 type GetGithubAppManifestFormInput struct {
@@ -28,8 +27,8 @@ type GetGithubAppManifestFormInput struct {
 
 // GithubAppManifestForm is the form that the browser sends to GitHub to create the app.
 type GithubAppManifestForm struct {
-	GithubFormURL string
-	ManifestJSON  string
+	GithubFormUrl string
+	ManifestJson  string
 }
 
 type FinishGithubAppSetupInput struct {
@@ -39,5 +38,5 @@ type FinishGithubAppSetupInput struct {
 
 // FinishGithubAppSetupOutput gives the GitHub page where the person chooses the repositories of the new app.
 type FinishGithubAppSetupOutput struct {
-	InstallationURL string
+	InstallationUrl string
 }

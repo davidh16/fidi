@@ -28,7 +28,7 @@ const (
 	testGithubWebhookSecret = "github-test-secret"
 )
 
-func TestLinearWebhookSignature_Success_WhenSignatureAndTimestampMatch(t *testing.T) {
+func TestCheckLinearWebhookSignature_Success_WhenSignatureAndTimestampMatch(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	requestBody := linearTestBody(time.Now())
 
@@ -40,7 +40,7 @@ func TestLinearWebhookSignature_Success_WhenSignatureAndTimestampMatch(t *testin
 	assert.Equal(t, requestBody, response.Body.String())
 }
 
-func TestLinearWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) {
+func TestCheckLinearWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	requestBody := linearTestBody(time.Now())
 
@@ -51,7 +51,7 @@ func TestLinearWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) 
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
-func TestLinearWebhookSignature_Unauthorized_WhenSignatureIsMissing(t *testing.T) {
+func TestCheckLinearWebhookSignature_Unauthorized_WhenSignatureIsMissing(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 
 	response := sendWebhook(echoRouter, "/linear/claude", linearTestBody(time.Now()), map[string]string{})
@@ -59,7 +59,7 @@ func TestLinearWebhookSignature_Unauthorized_WhenSignatureIsMissing(t *testing.T
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
-func TestLinearWebhookSignature_Unauthorized_WhenTimestampIsTooOld(t *testing.T) {
+func TestCheckLinearWebhookSignature_Unauthorized_WhenTimestampIsTooOld(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	requestBody := linearTestBody(time.Now().Add(-2 * time.Minute))
 
@@ -70,7 +70,7 @@ func TestLinearWebhookSignature_Unauthorized_WhenTimestampIsTooOld(t *testing.T)
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.ExpiredWebhookErrCategory)
 }
 
-func TestLinearWebhookSignature_Success_WhenRelayKeptOldWebhook(t *testing.T) {
+func TestCheckLinearWebhookSignature_Success_WhenRelayKeptOldWebhook(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	webhookTime := time.Now().Add(-3 * time.Hour)
 	requestBody := linearTestBody(webhookTime)
@@ -80,7 +80,7 @@ func TestLinearWebhookSignature_Success_WhenRelayKeptOldWebhook(t *testing.T) {
 	assert.Equal(t, http.StatusOK, response.Code)
 }
 
-func TestLinearWebhookSignature_Unauthorized_WhenRelayReceivedOldWebhook(t *testing.T) {
+func TestCheckLinearWebhookSignature_Unauthorized_WhenRelayReceivedOldWebhook(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	webhookTime := time.Now().Add(-3 * time.Hour)
 	requestBody := linearTestBody(webhookTime)
@@ -90,7 +90,7 @@ func TestLinearWebhookSignature_Unauthorized_WhenRelayReceivedOldWebhook(t *test
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.ExpiredWebhookErrCategory)
 }
 
-func TestLinearWebhookSignature_NotFound_WhenAgentKindIsUnknown(t *testing.T) {
+func TestCheckLinearWebhookSignature_NotFound_WhenAgentKindIsUnknown(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	requestBody := linearTestBody(time.Now())
 
@@ -101,7 +101,7 @@ func TestLinearWebhookSignature_NotFound_WhenAgentKindIsUnknown(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusNotFound, sentinel_errors.UnknownLinearAgentErrCategory)
 }
 
-func TestLinearWebhookSignature_NotFound_WhenAgentSecretIsNotSet(t *testing.T) {
+func TestCheckLinearWebhookSignature_NotFound_WhenAgentSecretIsNotSet(t *testing.T) {
 	echoRouter := newLinearTestRouter(t)
 	requestBody := linearTestBody(time.Now())
 
@@ -112,7 +112,7 @@ func TestLinearWebhookSignature_NotFound_WhenAgentSecretIsNotSet(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusNotFound, sentinel_errors.UnknownLinearAgentErrCategory)
 }
 
-func TestLinearWebhookSignature_NotFound_WhenNoSecretIsSet(t *testing.T) {
+func TestCheckLinearWebhookSignature_NotFound_WhenNoSecretIsSet(t *testing.T) {
 	t.Setenv("LINEAR_CLAUDE_WEBHOOK_SECRET", "")
 	t.Setenv("LINEAR_CODEX_WEBHOOK_SECRET", "")
 
@@ -131,7 +131,7 @@ func TestLinearWebhookSignature_NotFound_WhenNoSecretIsSet(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusNotFound, sentinel_errors.UnknownLinearAgentErrCategory)
 }
 
-func TestGithubWebhookSignature_Success_WhenSignatureMatches(t *testing.T) {
+func TestCheckGithubWebhookSignature_Success_WhenSignatureMatches(t *testing.T) {
 	echoRouter := newGithubTestRouter(t)
 	requestBody := `{"action":"opened"}`
 
@@ -143,7 +143,7 @@ func TestGithubWebhookSignature_Success_WhenSignatureMatches(t *testing.T) {
 	assert.Equal(t, requestBody, response.Body.String())
 }
 
-func TestGithubWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) {
+func TestCheckGithubWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) {
 	echoRouter := newGithubTestRouter(t)
 	requestBody := `{"action":"opened"}`
 
@@ -154,7 +154,7 @@ func TestGithubWebhookSignature_Unauthorized_WhenSignatureIsWrong(t *testing.T) 
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
-func TestGithubWebhookSignature_Unauthorized_WhenPrefixIsMissing(t *testing.T) {
+func TestCheckGithubWebhookSignature_Unauthorized_WhenPrefixIsMissing(t *testing.T) {
 	echoRouter := newGithubTestRouter(t)
 	requestBody := `{"action":"opened"}`
 
@@ -165,7 +165,7 @@ func TestGithubWebhookSignature_Unauthorized_WhenPrefixIsMissing(t *testing.T) {
 	assertErrorResponse(t, response, http.StatusUnauthorized, sentinel_errors.InvalidWebhookSignatureErrCategory)
 }
 
-func TestGithubWebhookSignature_Unauthorized_WhenSecretIsNotSet(t *testing.T) {
+func TestCheckGithubWebhookSignature_Unauthorized_WhenSecretIsNotSet(t *testing.T) {
 	t.Setenv("GITHUB_WEBHOOK_SECRET", "")
 
 	githubWebhookSignature, err := middlewares.NewGithubWebhookSignatureMiddleware()

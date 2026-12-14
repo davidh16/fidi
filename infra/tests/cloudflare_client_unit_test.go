@@ -19,60 +19,12 @@ import (
 
 const testCloudflareToken = "cloudflare-test-token"
 
-// newFakeCloudflareServer answers each "METHOD path" with its JSON answer and status, and records the request bodies.
-func newFakeCloudflareServer(t *testing.T, answersByRequest map[string]fakeCloudflareAnswer) (*httptest.Server, map[string]*http.Request, map[string][]byte) {
-	t.Helper()
-
-	receivedRequestsByRequestKey := map[string]*http.Request{}
-	receivedBodiesByRequestKey := map[string][]byte{}
-
-	cloudflareServer := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
-		requestKey := request.Method + " " + request.URL.Path
-		assert.Equal(t, "Bearer "+testCloudflareToken, request.Header.Get("Authorization"))
-
-		requestBody, err := io.ReadAll(request.Body)
-		require.NoError(t, err)
-
-		receivedRequestsByRequestKey[requestKey] = request
-		receivedBodiesByRequestKey[requestKey] = requestBody
-
-		cloudflareAnswer, found := answersByRequest[requestKey]
-		if !found {
-			t.Errorf("unexpected Cloudflare request %s", requestKey)
-			responseWriter.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-
-		responseWriter.WriteHeader(cloudflareAnswer.status)
-		_, _ = responseWriter.Write([]byte(cloudflareAnswer.body))
-	}))
-	t.Cleanup(cloudflareServer.Close)
-
-	return cloudflareServer, receivedRequestsByRequestKey, receivedBodiesByRequestKey
-}
-
 type fakeCloudflareAnswer struct {
 	status int
 	body   string
 }
 
-func successfulCloudflareAnswer(resultJSON string) fakeCloudflareAnswer {
-	return fakeCloudflareAnswer{
-		status: http.StatusOK,
-		body:   `{"success":true,"errors":[],"result":` + resultJSON + `}`,
-	}
-}
-
-func failedCloudflareAnswer(status int, errorCode int, errorMessage string) fakeCloudflareAnswer {
-	errorsJSON, _ := json.Marshal([]map[string]any{{"code": errorCode, "message": errorMessage}})
-
-	return fakeCloudflareAnswer{
-		status: status,
-		body:   `{"success":false,"errors":` + string(errorsJSON) + `,"result":null}`,
-	}
-}
-
-func TestCloudflareClient_Success_WhenAccountsAndSubdomainAreRead(t *testing.T) {
+func TestListAccountIds_Success_WhenAccountsAndSubdomainAreRead(t *testing.T) {
 	cloudflareServer, _, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"GET /accounts": successfulCloudflareAnswer(`[{"id":"account-1","name":"Main"},{"id":"account-2"}]`),
 		"GET /accounts/account-1/workers/subdomain": successfulCloudflareAnswer(`{"subdomain":"agent-bridge-1a2b3c4d"}`),
@@ -90,7 +42,7 @@ func TestCloudflareClient_Success_WhenAccountsAndSubdomainAreRead(t *testing.T) 
 	assert.Equal(t, "agent-bridge-1a2b3c4d", workersSubdomain)
 }
 
-func TestCloudflareClient_Success_WhenAccountHasNoSubdomain(t *testing.T) {
+func TestCreateWorkersSubdomain_Success_WhenAccountHasNoSubdomain(t *testing.T) {
 	cloudflareServer, _, receivedBodiesByRequestKey := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"GET /accounts/account-1/workers/subdomain": failedCloudflareAnswer(http.StatusNotFound, 10007, "This subdomain does not exist."),
 		"PUT /accounts/account-1/workers/subdomain": successfulCloudflareAnswer(`{"subdomain":"agent-bridge-1a2b3c4d"}`),
@@ -107,21 +59,21 @@ func TestCloudflareClient_Success_WhenAccountHasNoSubdomain(t *testing.T) {
 	assert.JSONEq(t, `{"subdomain":"agent-bridge-1a2b3c4d"}`, string(receivedBodiesByRequestKey["PUT /accounts/account-1/workers/subdomain"]))
 }
 
-func TestCloudflareClient_Failure_WhenTokenLacksAccess(t *testing.T) {
+func TestGetWorkersSubdomain_Failure_WhenTokenLacksAccess(t *testing.T) {
 	cloudflareServer, _, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"GET /accounts/account-1/workers/subdomain": failedCloudflareAnswer(http.StatusForbidden, 10000, "Authentication error"),
 	})
 
 	_, err := infra.NewCloudflareClient(cloudflareServer.URL).GetWorkersSubdomain(context.Background(), testCloudflareToken, "account-1")
 
-	var cloudflareAPIError *infra.CloudflareAPIError
-	require.ErrorAs(t, err, &cloudflareAPIError)
-	assert.Equal(t, http.StatusForbidden, cloudflareAPIError.StatusCode)
-	assert.Equal(t, []int{10000}, cloudflareAPIError.ErrorCodes)
+	var cloudflareApiError *infra.CloudflareApiError
+	require.ErrorAs(t, err, &cloudflareApiError)
+	assert.Equal(t, http.StatusForbidden, cloudflareApiError.StatusCode)
+	assert.Equal(t, []int{10000}, cloudflareApiError.ErrorCodes)
 	assert.Contains(t, err.Error(), "Authentication error (code 10000)")
 }
 
-func TestCloudflareClient_Success_WhenMigrationTagIsRead(t *testing.T) {
+func TestGetWorkerMigrationTag_Success_WhenMigrationTagIsRead(t *testing.T) {
 	cloudflareServer, _, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"GET /accounts/account-1/workers/services/relay-worker": successfulCloudflareAnswer(`{"default_environment":{"script":{"migration_tag":"v1"}}}`),
 		"GET /accounts/account-1/workers/services/new-worker":   failedCloudflareAnswer(http.StatusNotFound, 10090, "This Worker does not exist on your account."),
@@ -139,7 +91,7 @@ func TestCloudflareClient_Success_WhenMigrationTagIsRead(t *testing.T) {
 	assert.Empty(t, missingWorkerMigrationTag)
 }
 
-func TestCloudflareClient_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
+func TestUploadWorker_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
 	cloudflareServer, receivedRequestsByRequestKey, receivedBodiesByRequestKey := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"PUT /accounts/account-1/workers/scripts/relay-worker":            successfulCloudflareAnswer(`{"id":"relay-worker"}`),
 		"POST /accounts/account-1/workers/scripts/relay-worker/subdomain": successfulCloudflareAnswer(`{"enabled":true}`),
@@ -186,7 +138,7 @@ func TestCloudflareClient_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
 	metadataPart, err := uploadReader.NextPart()
 	require.NoError(t, err)
 	assert.Equal(t, "metadata", metadataPart.FormName())
-	metadataJSON, err := io.ReadAll(metadataPart)
+	metadataJson, err := io.ReadAll(metadataPart)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{
 		"main_module": "webhook_relay.js",
@@ -196,7 +148,7 @@ func TestCloudflareClient_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
 			{"type": "secret_text", "name": "RELAY_SECRET", "text": "relay-secret"}
 		],
 		"migrations": {"new_tag": "v1", "new_sqlite_classes": ["WebhookRelay"]}
-	}`, string(metadataJSON))
+	}`, string(metadataJson))
 
 	modulePart, err := uploadReader.NextPart()
 	require.NoError(t, err)
@@ -209,7 +161,7 @@ func TestCloudflareClient_Success_WhenWorkerIsUploadedAndEnabled(t *testing.T) {
 	assert.JSONEq(t, `{"enabled":true,"previews_enabled":false}`, string(receivedBodiesByRequestKey["POST /accounts/account-1/workers/scripts/relay-worker/subdomain"]))
 }
 
-func TestCloudflareClient_Success_WhenWorkerIsDeleted(t *testing.T) {
+func TestDeleteWorker_Success_WhenWorkerIsDeleted(t *testing.T) {
 	cloudflareServer, receivedRequestsByRequestKey, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay": successfulCloudflareAnswer(`null`),
 	})
@@ -220,11 +172,59 @@ func TestCloudflareClient_Success_WhenWorkerIsDeleted(t *testing.T) {
 	assert.Equal(t, "true", receivedRequestsByRequestKey["DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay"].URL.Query().Get("force"))
 }
 
-func TestCloudflareClient_Success_WhenDeletedWorkerDoesNotExist(t *testing.T) {
+func TestDeleteWorker_Success_WhenWorkerDoesNotExist(t *testing.T) {
 	cloudflareServer, _, _ := newFakeCloudflareServer(t, map[string]fakeCloudflareAnswer{
 		"DELETE /accounts/account-1/workers/scripts/coding-agent-bridge-relay": failedCloudflareAnswer(http.StatusNotFound, 10007, "workers.api.error.script_not_found"),
 	})
 
 	err := infra.NewCloudflareClient(cloudflareServer.URL).DeleteWorker(context.Background(), testCloudflareToken, "account-1", "coding-agent-bridge-relay")
 	assert.NoError(t, err)
+}
+
+// newFakeCloudflareServer answers each "METHOD path" with its JSON answer and status, and records the request bodies.
+func newFakeCloudflareServer(t *testing.T, answersByRequest map[string]fakeCloudflareAnswer) (*httptest.Server, map[string]*http.Request, map[string][]byte) {
+	t.Helper()
+
+	receivedRequestsByRequestKey := map[string]*http.Request{}
+	receivedBodiesByRequestKey := map[string][]byte{}
+
+	cloudflareServer := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		requestKey := request.Method + " " + request.URL.Path
+		assert.Equal(t, "Bearer "+testCloudflareToken, request.Header.Get("Authorization"))
+
+		requestBody, err := io.ReadAll(request.Body)
+		require.NoError(t, err)
+
+		receivedRequestsByRequestKey[requestKey] = request
+		receivedBodiesByRequestKey[requestKey] = requestBody
+
+		cloudflareAnswer, found := answersByRequest[requestKey]
+		if !found {
+			t.Errorf("unexpected Cloudflare request %s", requestKey)
+			responseWriter.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+
+		responseWriter.WriteHeader(cloudflareAnswer.status)
+		_, _ = responseWriter.Write([]byte(cloudflareAnswer.body))
+	}))
+	t.Cleanup(cloudflareServer.Close)
+
+	return cloudflareServer, receivedRequestsByRequestKey, receivedBodiesByRequestKey
+}
+
+func successfulCloudflareAnswer(resultJson string) fakeCloudflareAnswer {
+	return fakeCloudflareAnswer{
+		status: http.StatusOK,
+		body:   `{"success":true,"errors":[],"result":` + resultJson + `}`,
+	}
+}
+
+func failedCloudflareAnswer(status int, errorCode int, errorMessage string) fakeCloudflareAnswer {
+	errorsJson, _ := json.Marshal([]map[string]any{{"code": errorCode, "message": errorMessage}})
+
+	return fakeCloudflareAnswer{
+		status: status,
+		body:   `{"success":false,"errors":` + string(errorsJson) + `,"result":null}`,
+	}
 }

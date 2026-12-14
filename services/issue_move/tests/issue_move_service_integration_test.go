@@ -11,8 +11,10 @@ import (
 	"testing"
 
 	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/infra/infratest"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
+	"github.com/davidh16/fidi/services/agent_run/agent_runtest"
 	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -20,29 +22,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeWebhookRelayOutbox passes each handover to its channel.
-type fakeWebhookRelayOutbox struct {
-	sentIssueHandovers chan sentIssueHandover
-}
-
-type sentIssueHandover struct {
-	linearIssueUuid string
-	handoffDocument string
-}
-
-func (fakeOutbox *fakeWebhookRelayOutbox) SendIssueHandover(linearIssueUuid string, handoffDocument string) error {
-	fakeOutbox.sentIssueHandovers <- sentIssueHandover{
-		linearIssueUuid: linearIssueUuid,
-		handoffDocument: handoffDocument,
-	}
-
-	return nil
-}
-
 type issueMoveTestSetup struct {
 	issueMoveService       *issueMoveServicePackage.IssueMoveService
 	testDependencies       *infrastructure.TestDependencies
-	fakeOutbox             *fakeWebhookRelayOutbox
+	fakeOutbox             *infratest.FakeWebhookRelayOutbox
 	cloneRepositoryPath    string
 	otherComputerClonePath string
 }
@@ -80,8 +63,8 @@ func newIssueMoveTestSetup(t *testing.T) *issueMoveTestSetup {
 		LocalRepositoryPath: cloneRepositoryPath,
 	}))
 
-	fakeOutbox := &fakeWebhookRelayOutbox{
-		sentIssueHandovers: make(chan sentIssueHandover, 1),
+	fakeOutbox := &infratest.FakeWebhookRelayOutbox{
+		SentIssueHandovers: make(chan infratest.SentIssueHandover, 1),
 	}
 
 	issueMoveService := issueMoveServicePackage.NewIssueMoveService(
@@ -92,7 +75,7 @@ func newIssueMoveTestSetup(t *testing.T) *issueMoveTestSetup {
 		testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo,
 		infra.NewGitClient(),
 		fakeOutbox,
-		&infrastructure.FakeAgentRunService{},
+		&agent_runtest.FakeAgentRunService{},
 	)
 
 	return &issueMoveTestSetup{
@@ -102,6 +85,81 @@ func newIssueMoveTestSetup(t *testing.T) *issueMoveTestSetup {
 		cloneRepositoryPath:    cloneRepositoryPath,
 		otherComputerClonePath: otherComputerClonePath,
 	}
+}
+
+func TestStartIssueHandover_Success_WhenIssueIsUnknown(t *testing.T) {
+	testSetup := newIssueMoveTestSetup(t)
+
+	require.NoError(t, testSetup.issueMoveService.StartIssueHandover(context.Background(), &issueMoveServicePackage.StartIssueHandoverInput{
+		LinearIssueUuid: "linear-issue-unknown",
+	}))
+
+	assert.Equal(t, infratest.SentIssueHandover{
+		LinearIssueUuid: "linear-issue-unknown",
+	}, <-testSetup.fakeOutbox.SentIssueHandovers)
+}
+
+func TestStartIssueHandover_Success_WhenIssueIsHandedOver(t *testing.T) {
+	testSetup := newIssueMoveTestSetup(t)
+	createTestIssueWithBranch(t, testSetup, nil)
+
+	require.NoError(t, testSetup.issueMoveService.StartIssueHandover(context.Background(), &issueMoveServicePackage.StartIssueHandoverInput{
+		LinearIssueUuid: "linear-issue-1",
+	}))
+
+	assert.Equal(t, infratest.SentIssueHandover{
+		LinearIssueUuid: "linear-issue-1",
+	}, <-testSetup.fakeOutbox.SentIssueHandovers)
+}
+
+func TestReceiveIssueHandover_Success_WhenWorktreeCatchesUpWithPushedBranch(t *testing.T) {
+	testSetup := newIssueMoveTestSetup(t)
+	ctx := context.Background()
+
+	worktreePath := filepath.Join(t.TempDir(), "per-28")
+	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "worktree", "add", "-q", "-b", "per-28", worktreePath, "origin/HEAD")
+	createTestIssueWithBranch(t, testSetup, &worktreePath)
+	pushWorkFromOtherComputer(t, testSetup)
+
+	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(ctx, &issueMoveServicePackage.ReceiveIssueHandoverInput{
+		LinearIssueUuid: "linear-issue-1",
+		HandoffDocument: "The parser is done.",
+	}))
+
+	receivedIssueHandoff, err := testSetup.testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoffByLinearIssueUuid(ctx, "linear-issue-1")
+	require.NoError(t, err)
+	require.NotNil(t, receivedIssueHandoff)
+
+	assert.Equal(t, "The parser is done.", receivedIssueHandoff.HandoffDocument)
+	assert.FileExists(t, filepath.Join(worktreePath, "parser.go"))
+}
+
+func TestReceiveIssueHandover_Success_WhenBranchWithoutWorktreeCatchesUp(t *testing.T) {
+	testSetup := newIssueMoveTestSetup(t)
+
+	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "branch", "per-28", "origin/HEAD")
+	createTestIssueWithBranch(t, testSetup, nil)
+	pushWorkFromOtherComputer(t, testSetup)
+
+	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(context.Background(), &issueMoveServicePackage.ReceiveIssueHandoverInput{
+		LinearIssueUuid: "linear-issue-1",
+	}))
+
+	pushedCommit := runTestGit(t, "-C", testSetup.otherComputerClonePath, "rev-parse", "HEAD")
+	assert.Equal(t, pushedCommit, runTestGit(t, "-C", testSetup.cloneRepositoryPath, "rev-parse", "per-28"))
+}
+
+func TestReceiveIssueHandover_Success_WhenHandoffIsEmpty(t *testing.T) {
+	testSetup := newIssueMoveTestSetup(t)
+	ctx := context.Background()
+
+	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(ctx, &issueMoveServicePackage.ReceiveIssueHandoverInput{
+		LinearIssueUuid: "linear-issue-unknown",
+	}))
+
+	receivedIssueHandoff, err := testSetup.testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoffByLinearIssueUuid(ctx, "linear-issue-unknown")
+	require.NoError(t, err)
+	assert.Nil(t, receivedIssueHandoff)
 }
 
 // createTestIssueWithBranch stores issue PER-28 with the local branch per-28, which starts at the seed commit.
@@ -139,79 +197,4 @@ func runTestGit(t *testing.T, gitArgs ...string) string {
 	require.NoError(t, err, string(gitOutput))
 
 	return strings.TrimSpace(string(gitOutput))
-}
-
-func TestStartIssueHandover_Success_WhenIssueIsUnknown(t *testing.T) {
-	testSetup := newIssueMoveTestSetup(t)
-
-	require.NoError(t, testSetup.issueMoveService.StartIssueHandover(context.Background(), &issueMoveServicePackage.StartIssueHandoverInput{
-		LinearIssueUuid: "linear-issue-unknown",
-	}))
-
-	assert.Equal(t, sentIssueHandover{
-		linearIssueUuid: "linear-issue-unknown",
-	}, <-testSetup.fakeOutbox.sentIssueHandovers)
-}
-
-func TestStartIssueHandover_Success_WhenIssueIsHandedOver(t *testing.T) {
-	testSetup := newIssueMoveTestSetup(t)
-	createTestIssueWithBranch(t, testSetup, nil)
-
-	require.NoError(t, testSetup.issueMoveService.StartIssueHandover(context.Background(), &issueMoveServicePackage.StartIssueHandoverInput{
-		LinearIssueUuid: "linear-issue-1",
-	}))
-
-	assert.Equal(t, sentIssueHandover{
-		linearIssueUuid: "linear-issue-1",
-	}, <-testSetup.fakeOutbox.sentIssueHandovers)
-}
-
-func TestReceiveIssueHandover_Success_WhenWorktreeCatchesUpWithPushedBranch(t *testing.T) {
-	testSetup := newIssueMoveTestSetup(t)
-	ctx := context.Background()
-
-	worktreePath := filepath.Join(t.TempDir(), "per-28")
-	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "worktree", "add", "-q", "-b", "per-28", worktreePath, "origin/HEAD")
-	createTestIssueWithBranch(t, testSetup, &worktreePath)
-	pushWorkFromOtherComputer(t, testSetup)
-
-	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(ctx, &issueMoveServicePackage.ReceiveIssueHandoverInput{
-		LinearIssueUuid: "linear-issue-1",
-		HandoffDocument: "The parser is done.",
-	}))
-
-	receivedIssueHandoff, err := testSetup.testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, "linear-issue-1")
-	require.NoError(t, err)
-	require.NotNil(t, receivedIssueHandoff)
-
-	assert.Equal(t, "The parser is done.", receivedIssueHandoff.HandoffDocument)
-	assert.FileExists(t, filepath.Join(worktreePath, "parser.go"))
-}
-
-func TestReceiveIssueHandover_Success_WhenBranchWithoutWorktreeCatchesUp(t *testing.T) {
-	testSetup := newIssueMoveTestSetup(t)
-
-	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "branch", "per-28", "origin/HEAD")
-	createTestIssueWithBranch(t, testSetup, nil)
-	pushWorkFromOtherComputer(t, testSetup)
-
-	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(context.Background(), &issueMoveServicePackage.ReceiveIssueHandoverInput{
-		LinearIssueUuid: "linear-issue-1",
-	}))
-
-	pushedCommit := runTestGit(t, "-C", testSetup.otherComputerClonePath, "rev-parse", "HEAD")
-	assert.Equal(t, pushedCommit, runTestGit(t, "-C", testSetup.cloneRepositoryPath, "rev-parse", "per-28"))
-}
-
-func TestReceiveIssueHandover_Success_WhenHandoffIsEmpty(t *testing.T) {
-	testSetup := newIssueMoveTestSetup(t)
-	ctx := context.Background()
-
-	require.NoError(t, testSetup.issueMoveService.ReceiveIssueHandover(ctx, &issueMoveServicePackage.ReceiveIssueHandoverInput{
-		LinearIssueUuid: "linear-issue-unknown",
-	}))
-
-	receivedIssueHandoff, err := testSetup.testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, "linear-issue-unknown")
-	require.NoError(t, err)
-	assert.Nil(t, receivedIssueHandoff)
 }

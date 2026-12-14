@@ -5,7 +5,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// FindOptionalRow returns the first row of rowQuery. It returns nil and no error when no row matches.
+// FindOptionalRow returns the first row of rowQuery, or nil and no error when no row matches.
 func FindOptionalRow[Row any](rowQuery *gorm.DB) (*Row, error) {
 	var rows []Row
 

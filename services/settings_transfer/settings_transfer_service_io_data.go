@@ -4,8 +4,8 @@ type ExportSettingsInput struct {
 	SettingsFilePath string `validate:"required"`
 }
 
-// ExportSettingsResult holds the password that the import of the file needs. Fidi does not save it.
-type ExportSettingsResult struct {
+// ExportSettingsOutput holds the password that the import of the file needs, and that Fidi does not save.
+type ExportSettingsOutput struct {
 	Password string
 }
 
@@ -14,8 +14,8 @@ type ImportSettingsInput struct {
 	Password         string `validate:"required"`
 }
 
-// ImportSettingsResult says what the import brought to this computer.
-type ImportSettingsResult struct {
+// ImportSettingsOutput says what the import brought to this computer.
+type ImportSettingsOutput struct {
 	ImportedSettingNames        []string
 	ImportedGithubAppAgentKinds []string
 	ImportedWebhookRelay        bool

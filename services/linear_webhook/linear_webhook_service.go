@@ -11,6 +11,7 @@ import (
 	"github.com/davidh16/fidi/logger"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
+	projectModel "github.com/davidh16/fidi/models/project"
 	webhookDeliveryModel "github.com/davidh16/fidi/models/webhook_delivery"
 	"github.com/davidh16/fidi/repos"
 	agentSessionRepo "github.com/davidh16/fidi/repos/agent_session"
@@ -137,10 +138,15 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
 			Msg("linear agent session has no issue, so the bridge ignores it")
 
-		linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
-			Type: infra.ErrorLinearAgentActivityTypeEnum,
-			Body: agentSessionWithoutIssueMessage,
-		})
+		linearWebhookService.postAgentActivityOrLogFailure(
+			ctx,
+			input.AgentKind,
+			input.LinearAgentSessionUuid,
+			&infra.LinearAgentActivityContent{
+				Type: infra.ErrorLinearAgentActivityTypeEnum,
+				Body: agentSessionWithoutIssueMessage,
+			},
+		)
 
 		return nil
 	}
@@ -158,39 +164,21 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 	}
 
 	if existingIssue == nil {
-		linearProjectUuid, err := linearWebhookService.linearReadClient.GetIssueProjectUuid(ctx, input.LinearIssueUuid)
+		project, projectRefusalMessage, err := linearWebhookService.findProjectOfNewIssue(ctx, input)
 		if err != nil {
-			return services.Internal(sentinel_errors.LinearIssueLookupFailedErrCategory, err)
-		}
-
-		if linearProjectUuid == "" {
-			linearWebhookService.appLogger.Warn().
-				Str("issue_identifier", input.IssueIdentifier).
-				Msg("linear issue is in no project, so the bridge ignores it")
-
-			linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
-				Type: infra.ErrorLinearAgentActivityTypeEnum,
-				Body: issueWithoutProjectMessage,
-			})
-
-			return nil
-		}
-
-		project, err := linearWebhookService.projectReadRepo.GetProjectByLinearProjectUuid(ctx, linearProjectUuid)
-		if err != nil {
-			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+			return err
 		}
 
 		if project == nil {
-			linearWebhookService.appLogger.Warn().
-				Str("issue_identifier", input.IssueIdentifier).
-				Str("linear_project_uuid", linearProjectUuid).
-				Msg("the project of the linear issue is not set up, so the bridge ignores it")
-
-			linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
-				Type: infra.ErrorLinearAgentActivityTypeEnum,
-				Body: projectNotSetUpMessage,
-			})
+			linearWebhookService.postAgentActivityOrLogFailure(
+				ctx,
+				input.AgentKind,
+				input.LinearAgentSessionUuid,
+				&infra.LinearAgentActivityContent{
+					Type: infra.ErrorLinearAgentActivityTypeEnum,
+					Body: projectRefusalMessage,
+				},
+			)
 
 			return nil
 		}
@@ -271,10 +259,15 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		Bool("continues_cli_session", newAgentSession.CliSessionId != nil).
 		Msg("agent session registered")
 
-	linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
-		Type: infra.ThoughtLinearAgentActivityTypeEnum,
-		Body: agentSessionStartedMessage,
-	})
+	linearWebhookService.postAgentActivityOrLogFailure(
+		ctx,
+		input.AgentKind,
+		input.LinearAgentSessionUuid,
+		&infra.LinearAgentActivityContent{
+			Type: infra.ThoughtLinearAgentActivityTypeEnum,
+			Body: agentSessionStartedMessage,
+		},
+	)
 
 	agentRunPrompt := input.PromptContext
 	if agentRunPrompt == "" {
@@ -290,7 +283,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		agentRunPrompt += fmt.Sprintf(delegatedHandoffPromptFormat, *existingIssue.HandoffAgentKind, *existingIssue.HandoffDocument)
 	}
 
-	receivedIssueHandoff, err := linearWebhookService.receivedIssueHandoffReadRepo.GetReceivedIssueHandoff(ctx, input.LinearIssueUuid)
+	receivedIssueHandoff, err := linearWebhookService.receivedIssueHandoffReadRepo.GetReceivedIssueHandoffByLinearIssueUuid(ctx, input.LinearIssueUuid)
 	if err != nil {
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 	}
@@ -299,7 +292,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		agentRunPrompt += fmt.Sprintf(movedIssueHandoffPromptFormat, receivedIssueHandoff.HandoffDocument)
 	}
 
-	err = linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+	err = linearWebhookService.agentRunService.StartAgentRun(ctx, &agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       newAgentSession.Uuid,
 		AgentKind:              input.AgentKind,
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
@@ -311,7 +304,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		return err
 	}
 
-	// The handoff is used once, so a later delegation does not get an old handoff.
+	// The handoff is used once.
 	if takesOverHandoff {
 		if err := linearWebhookService.issueWriteRepo.ClearIssueHandoff(ctx, existingIssue.Uuid); err != nil {
 			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
@@ -323,7 +316,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			Msg("agent session takes over the handoff of the other agent")
 	}
 
-	// The handoff of the old computer is used once, so a later session does not get an old handoff.
+	// The handoff of the old computer is used once.
 	if receivedIssueHandoff != nil {
 		if err := linearWebhookService.receivedIssueHandoffWriteRepo.DeleteReceivedIssueHandoff(ctx, input.LinearIssueUuid); err != nil {
 			return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
@@ -337,8 +330,39 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 	return nil
 }
 
-// RouteAgentSessionPrompt continues the CLI session of the agent session in which the person wrote.
-// A message with text in an agent session that this computer does not know registers that session.
+// findProjectOfNewIssue returns the set-up project of the issue, or no project and the message that refuses the issue.
+func (linearWebhookService *LinearWebhookService) findProjectOfNewIssue(ctx context.Context, input *RegisterAgentSessionInput) (*projectModel.Project, string, error) {
+	linearProjectUuid, err := linearWebhookService.linearReadClient.GetIssueProjectUuid(ctx, input.LinearIssueUuid)
+	if err != nil {
+		return nil, "", services.Internal(sentinel_errors.LinearIssueLookupFailedErrCategory, err)
+	}
+
+	if linearProjectUuid == "" {
+		linearWebhookService.appLogger.Warn().
+			Str("issue_identifier", input.IssueIdentifier).
+			Msg("linear issue is in no project, so the bridge ignores it")
+
+		return nil, issueWithoutProjectMessage, nil
+	}
+
+	project, err := linearWebhookService.projectReadRepo.GetProjectByLinearProjectUuid(ctx, linearProjectUuid)
+	if err != nil {
+		return nil, "", services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+	}
+
+	if project == nil {
+		linearWebhookService.appLogger.Warn().
+			Str("issue_identifier", input.IssueIdentifier).
+			Str("linear_project_uuid", linearProjectUuid).
+			Msg("the project of the linear issue is not set up, so the bridge ignores it")
+
+		return nil, projectNotSetUpMessage, nil
+	}
+
+	return project, "", nil
+}
+
+// RouteAgentSessionPrompt continues the CLI session of the agent session in which the person wrote, and registers an unknown session that has text.
 func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx context.Context, input *RouteAgentSessionPromptInput) error {
 	if err := linearWebhookService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -417,7 +441,7 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 			Str("agent_session_uuid", agentSession.Uuid).
 			Msg("linear stop signal routed")
 
-		return linearWebhookService.agentRunService.StopAgentRuns(&agentRunServicePackage.StopAgentRunsInput{
+		return linearWebhookService.agentRunService.StopAgentRuns(ctx, &agentRunServicePackage.StopAgentRunsInput{
 			AgentSessionUuid:       agentSession.Uuid,
 			AgentKind:              agentSession.AgentKind,
 			LinearAgentSessionUuid: input.LinearAgentSessionUuid,
@@ -440,7 +464,7 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		Interface("main_agent_session_uuid", issue.MainAgentSessionUuid).
 		Msg("linear prompt routed")
 
-	return linearWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+	return linearWebhookService.agentRunService.StartAgentRun(ctx, &agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       agentSession.Uuid,
 		AgentKind:              agentSession.AgentKind,
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
@@ -450,14 +474,19 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 	})
 }
 
-// postAgentActivityOrLogFailure posts as the app of agentKind. A failed post does not fail the webhook.
+// postAgentActivityOrLogFailure posts as the app of agentKind, and logs a failed post instead of failing the webhook.
 func (linearWebhookService *LinearWebhookService) postAgentActivityOrLogFailure(
 	ctx context.Context,
 	agentKind agentSessionModel.AgentKindEnum,
 	linearAgentSessionUuid string,
 	activityContent *infra.LinearAgentActivityContent,
 ) {
-	err := linearWebhookService.linearClientRegistry.CreateAgentActivity(ctx, agentKind, linearAgentSessionUuid, activityContent)
+	err := linearWebhookService.linearClientRegistry.CreateAgentActivity(
+		ctx,
+		agentKind,
+		linearAgentSessionUuid,
+		activityContent,
+	)
 	if err != nil {
 		linearWebhookService.appLogger.Error().
 			Err(err).

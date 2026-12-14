@@ -54,9 +54,9 @@ var githubLoginPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 type GithubWebhookServiceInterface interface {
 	RegisterPullRequest(ctx context.Context, input *RegisterPullRequestInput) error
 	RoutePullRequestComment(ctx context.Context, input *RoutePullRequestCommentInput) error
-	HandOverCollectedPullRequestComments()
-	GetAllowedGithubLogins() []string
-	SaveAllowedGithubLogins(input *SaveAllowedGithubLoginsInput) ([]string, error)
+	HandOverCollectedPullRequestComments(ctx context.Context)
+	GetAllowedGithubLogins(ctx context.Context) []string
+	SaveAllowedGithubLogins(ctx context.Context, input *SaveAllowedGithubLoginsInput) ([]string, error)
 }
 
 type GithubWebhookService struct {
@@ -95,7 +95,7 @@ func NewGithubWebhookService(
 ) *GithubWebhookService {
 	allowedGithubLogins := map[string]struct{}{}
 
-	// GITHUB_ALLOWED_LOGINS is a list of GitHub logins, such as "davidh16,octocat". Commas or spaces separate the logins.
+	// GITHUB_ALLOWED_LOGINS is a list of GitHub logins such as "davidh16,octocat", separated by commas or spaces.
 	for _, allowedGithubLogin := range splitGithubLogins(bridgeSettingsClient.ReadSetting(allowedGithubLoginsSettingName)) {
 		allowedGithubLogins[allowedGithubLogin] = struct{}{}
 	}
@@ -303,7 +303,12 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, errors.Join(errors.New("read the main agent session"), err))
 	}
 
-	formattedComment := fmt.Sprintf("Comment by @%s (%s):\n%s", input.SenderLogin, input.CommentUrl, input.CommentBody)
+	formattedComment := fmt.Sprintf(
+		"Comment by @%s (%s):\n%s",
+		input.SenderLogin,
+		input.CommentUrl,
+		input.CommentBody,
+	)
 
 	if input.CommentFilePath != "" {
 		formattedComment = fmt.Sprintf(
@@ -334,8 +339,11 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 		Str("main_agent_session_uuid", mainAgentSession.Uuid).
 		Msg("pull request comment routed")
 
+	// The comments start the run after the webhook request ends.
+	collectionCtx := context.WithoutCancel(ctx)
+
 	githubWebhookService.commentCollector.addComment(pullRequest.Uuid, formattedComment, func(formattedComments []string) {
-		err := githubWebhookService.agentRunService.StartAgentRun(&agentRunServicePackage.StartAgentRunInput{
+		err := githubWebhookService.agentRunService.StartAgentRun(collectionCtx, &agentRunServicePackage.StartAgentRunInput{
 			AgentSessionUuid:       mainAgentSession.Uuid,
 			AgentKind:              mainAgentSession.AgentKind,
 			LinearAgentSessionUuid: mainAgentSession.LinearAgentSessionUuid,
@@ -354,22 +362,29 @@ func (githubWebhookService *GithubWebhookService) RoutePullRequestComment(ctx co
 	return nil
 }
 
-// HandOverCollectedPullRequestComments sends the comments that wait for more comments to the agents now. The bridge calls it when it stops.
-func (githubWebhookService *GithubWebhookService) HandOverCollectedPullRequestComments() {
+// HandOverCollectedPullRequestComments sends the waiting comments to the agents now, when the bridge stops.
+func (githubWebhookService *GithubWebhookService) HandOverCollectedPullRequestComments(ctx context.Context) {
 	githubWebhookService.commentCollector.collectAllCommentsNow()
 }
 
 // GetAllowedGithubLogins returns the logins whose pull request comments reach the agents, in alphabetical order.
-func (githubWebhookService *GithubWebhookService) GetAllowedGithubLogins() []string {
+func (githubWebhookService *GithubWebhookService) GetAllowedGithubLogins(ctx context.Context) []string {
 	githubWebhookService.allowedGithubLoginsMutex.RLock()
 	defer githubWebhookService.allowedGithubLoginsMutex.RUnlock()
 
 	return slices.Sorted(maps.Keys(githubWebhookService.allowedGithubLogins))
 }
 
-// SaveAllowedGithubLogins replaces the allowed logins at once, and saves them for the next start.
-// It returns the saved logins in alphabetical order. An empty text lets no comment reach an agent.
-func (githubWebhookService *GithubWebhookService) SaveAllowedGithubLogins(input *SaveAllowedGithubLoginsInput) ([]string, error) {
+// SaveAllowedGithubLogins replaces and saves the allowed logins, and returns them in alphabetical order.
+func (githubWebhookService *GithubWebhookService) SaveAllowedGithubLogins(ctx context.Context, input *SaveAllowedGithubLoginsInput) ([]string, error) {
+	if err := githubWebhookService.inputValidator.Struct(input); err != nil {
+		return nil, services.BadRequest(
+			sentinel_errors.InvalidGithubLoginErrCategory,
+			sentinel_errors.InvalidGithubLoginErrMessage,
+			err,
+		)
+	}
+
 	allowedGithubLogins := map[string]struct{}{}
 
 	for _, allowedGithubLogin := range splitGithubLogins(input.AllowedGithubLoginsText) {

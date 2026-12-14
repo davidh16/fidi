@@ -2,7 +2,7 @@ package infra
 
 type LoginItemStatusEnum int
 
-// The values of SMAppServiceStatus of macOS. Linux uses only NotRegistered and Enabled.
+// The values of SMAppServiceStatus of macOS, of which Linux uses only NotRegistered and Enabled.
 const (
 	NotRegisteredLoginItemStatusEnum    LoginItemStatusEnum = 0
 	EnabledLoginItemStatusEnum          LoginItemStatusEnum = 1

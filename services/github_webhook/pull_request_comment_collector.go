@@ -5,19 +5,19 @@ import (
 	"time"
 )
 
+type pendingPullRequestComments struct {
+	formattedComments []string
+	collectionTimer   *time.Timer
+	commentsCollected func(formattedComments []string)
+	// collectionNumber changes with each comment, and a timer with an older number does nothing.
+	collectionNumber int
+}
+
 // pullRequestCommentCollector hands over the comments of a pull request together, when no new comment came for pullRequestCommentCollectionWait.
 type pullRequestCommentCollector struct {
 	pullRequestCommentCollectionWait time.Duration
 	pendingCommentsMutex             sync.Mutex
 	pendingCommentsByPullRequestUuid map[string]*pendingPullRequestComments
-}
-
-type pendingPullRequestComments struct {
-	formattedComments []string
-	collectionTimer   *time.Timer
-	commentsCollected func(formattedComments []string)
-	// collectionNumber changes with each comment, so a timer that fired too late does nothing.
-	collectionNumber int
 }
 
 func newPullRequestCommentCollector(pullRequestCommentCollectionWait time.Duration) *pullRequestCommentCollector {

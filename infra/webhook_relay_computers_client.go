@@ -23,7 +23,7 @@ var ErrRelayComputerNotFound = errors.New("no computer in the webhook relay has 
 
 // RelayComputer is one computer in the registry of the relay.
 type RelayComputer struct {
-	Id       string            `json:"id"`
+	Uuid     string            `json:"id"`
 	Name     string            `json:"name"`
 	Projects []ComputerProject `json:"projects"`
 	// Connected is true while the bridge of the computer has a connection to the relay.
@@ -31,12 +31,16 @@ type RelayComputer struct {
 	LastSeenAtMilliseconds int64 `json:"lastSeenAtMs"`
 }
 
+type relayComputerList struct {
+	Computers []RelayComputer `json:"computers"`
+}
+
 type WebhookRelayComputersClientInterface interface {
-	ListRelayComputers(ctx context.Context, relayURL string, relaySecret string) ([]RelayComputer, error)
-	// RemoveRelayComputer returns ErrRelayComputerNotFound when no computer has relayComputerId.
-	RemoveRelayComputer(ctx context.Context, relayURL string, relaySecret string, relayComputerId string) error
-	// DeleteRelayComputerLabels deletes the label group "Computer" from Linear. The relay refuses while it has a computer.
-	DeleteRelayComputerLabels(ctx context.Context, relayURL string, relaySecret string) error
+	ListRelayComputers(ctx context.Context, relayUrl string, relaySecret string) ([]RelayComputer, error)
+	// RemoveRelayComputer returns ErrRelayComputerNotFound when no computer has relayComputerUuid.
+	RemoveRelayComputer(ctx context.Context, relayUrl string, relaySecret string, relayComputerUuid string) error
+	// DeleteRelayComputerLabels deletes the label group "Computer" from Linear, which the relay refuses while it has a computer.
+	DeleteRelayComputerLabels(ctx context.Context, relayUrl string, relaySecret string) error
 }
 
 // WebhookRelayComputersClient reads and changes the registry of the computers in the relay.
@@ -52,11 +56,11 @@ func NewWebhookRelayComputersClient() *WebhookRelayComputersClient {
 	}
 }
 
-func (webhookRelayComputersClient *WebhookRelayComputersClient) ListRelayComputers(ctx context.Context, relayURL string, relaySecret string) ([]RelayComputer, error) {
+func (webhookRelayComputersClient *WebhookRelayComputersClient) ListRelayComputers(ctx context.Context, relayUrl string, relaySecret string) ([]RelayComputer, error) {
 	listResponse, err := webhookRelayComputersClient.sendRelayRequest(
 		ctx,
 		http.MethodGet,
-		strings.TrimSuffix(relayURL, "/")+webhookRelayComputersPath,
+		strings.TrimSuffix(relayUrl, "/")+webhookRelayComputersPath,
 		relaySecret,
 	)
 	if err != nil {
@@ -77,11 +81,11 @@ func (webhookRelayComputersClient *WebhookRelayComputersClient) ListRelayCompute
 	return computerList.Computers, nil
 }
 
-func (webhookRelayComputersClient *WebhookRelayComputersClient) RemoveRelayComputer(ctx context.Context, relayURL string, relaySecret string, relayComputerId string) error {
+func (webhookRelayComputersClient *WebhookRelayComputersClient) RemoveRelayComputer(ctx context.Context, relayUrl string, relaySecret string, relayComputerUuid string) error {
 	removeResponse, err := webhookRelayComputersClient.sendRelayRequest(
 		ctx,
 		http.MethodDelete,
-		strings.TrimSuffix(relayURL, "/")+webhookRelayComputersPath+"/"+relayComputerId,
+		strings.TrimSuffix(relayUrl, "/")+webhookRelayComputersPath+"/"+relayComputerUuid,
 		relaySecret,
 	)
 	if err != nil {
@@ -102,11 +106,11 @@ func (webhookRelayComputersClient *WebhookRelayComputersClient) RemoveRelayCompu
 	}
 }
 
-func (webhookRelayComputersClient *WebhookRelayComputersClient) DeleteRelayComputerLabels(ctx context.Context, relayURL string, relaySecret string) error {
+func (webhookRelayComputersClient *WebhookRelayComputersClient) DeleteRelayComputerLabels(ctx context.Context, relayUrl string, relaySecret string) error {
 	deleteLabelsResponse, err := webhookRelayComputersClient.sendRelayRequest(
 		ctx,
 		http.MethodDelete,
-		strings.TrimSuffix(relayURL, "/")+webhookRelayComputerLabelsPath,
+		strings.TrimSuffix(relayUrl, "/")+webhookRelayComputerLabelsPath,
 		relaySecret,
 	)
 	if err != nil {
@@ -128,9 +132,9 @@ func (webhookRelayComputersClient *WebhookRelayComputersClient) DeleteRelayCompu
 	return nil
 }
 
-// sendRelayRequest sends a request with no body and the relay secret to the relay. The caller closes the body of the response.
-func (webhookRelayComputersClient *WebhookRelayComputersClient) sendRelayRequest(ctx context.Context, requestMethod string, requestURL string, relaySecret string) (*http.Response, error) {
-	relayRequest, err := http.NewRequestWithContext(ctx, requestMethod, requestURL, nil)
+// sendRelayRequest sends a request with no body and with the relay secret, and the caller closes the response body.
+func (webhookRelayComputersClient *WebhookRelayComputersClient) sendRelayRequest(ctx context.Context, requestMethod string, requestUrl string, relaySecret string) (*http.Response, error) {
+	relayRequest, err := http.NewRequestWithContext(ctx, requestMethod, requestUrl, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -138,8 +142,4 @@ func (webhookRelayComputersClient *WebhookRelayComputersClient) sendRelayRequest
 	relayRequest.Header.Set("Authorization", "Bearer "+relaySecret)
 
 	return webhookRelayComputersClient.httpClient.Do(relayRequest)
-}
-
-type relayComputerList struct {
-	Computers []RelayComputer `json:"computers"`
 }

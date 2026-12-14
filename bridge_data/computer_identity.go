@@ -8,16 +8,15 @@ const maxComputerNameLength = 40
 // The computer name when the hostname gives no letter or digit.
 const fallbackComputerName = "computer"
 
-// ComputerIdentity names this computer in the relay. The relay refuses a second computer with the same name.
+// ComputerIdentity names this computer in the relay.
 type ComputerIdentity struct {
-	// ComputerId is random, and does not change after the first start. An export must not copy it.
-	ComputerId string
+	// ComputerUuid is random, and stays the same after the first start.
+	ComputerUuid string
 	// ComputerName is also the name of the label of this computer in Linear.
 	ComputerName string
 }
 
-// ComputerNameFromHostname makes a name that the relay and Linear accept: lowercase letters, digits and single dashes.
-// "Davids-MacBook-Pro.local" gives "davids-macbook-pro".
+// ComputerNameFromHostname makes a name of lowercase letters, digits and single dashes, such as "davids-macbook-pro" from "Davids-MacBook-Pro.local".
 func ComputerNameFromHostname(hostname string) string {
 	hostnameFirstPart, _, _ := strings.Cut(hostname, ".")
 

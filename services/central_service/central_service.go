@@ -56,7 +56,7 @@ func NewCentralService(
 		centralRepo.PendingAgentRunReadRepo,
 		centralRepo.PendingAgentRunWriteRepo,
 		centralInfra.GitClient,
-		centralInfra.AgentCLIClient,
+		centralInfra.AgentCliClient,
 		centralInfra.LinearClientRegistry,
 		centralInfra.GithubAppClientRegistry,
 		centralInfra.AgentGithubLoginClient,
@@ -161,6 +161,7 @@ func NewCentralService(
 		centralRepo.WebhookRelayReadRepo,
 		centralRepo.WebhookRelayWriteRepo,
 		centralInfra.BridgeSettingsClient,
+		centralInfra.PasswordSealClient,
 	)
 
 	return &CentralService{

@@ -897,7 +897,7 @@ test("a new Computer label moves the issue with the handoff of the old computer"
   await postSignedLinearWebhook(issueChangedWebhook());
   await webhookRelay.alarm();
 
-  assert.deepEqual(relayedMessageBody(macBridgeSocket, issueHandoverRequestPath), { issueUuid: linearIssueUuid });
+  assert.deepEqual(relayedMessageBody(macBridgeSocket, issueHandoverRequestPath), { issue_uuid: linearIssueUuid });
   assert.deepEqual(fakeLinear.postedActivities.map((postedActivity) => postedActivity.content.body), ["This issue moves from mac to linux-test."]);
 
   await postSignedLinearWebhook(sessionPromptedWebhook("Also fix the README."));
@@ -908,8 +908,8 @@ test("a new Computer label moves the issue with the handoff of the old computer"
 
   assert.deepEqual(relayedPaths(linuxBridgeSocket).slice(-2), [issueHandoverPath, "/api/v1/webhooks/linear/claude"]);
   assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), {
-    issueUuid: linearIssueUuid,
-    handoffDocument: "The tests pass. The README is next.",
+    issue_uuid: linearIssueUuid,
+    handoff_document: "The tests pass. The README is next.",
   });
   assert.equal(storedIssueOwner(), "computer-linux");
   assert.equal(
@@ -951,7 +951,7 @@ test("an offline old computer gets the request later, and the issue moves at onc
   await webhookRelay.alarm();
 
   assert.equal(storedIssueOwner(), "computer-linux");
-  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issueUuid: linearIssueUuid, handoffDocument: "" });
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issue_uuid: linearIssueUuid, handoff_document: "" });
 
   const { bridgeSocket: newMacBridgeSocket } = await connectBridge(undefined, macComputer);
   assert.deepEqual(relayedPaths(newMacBridgeSocket), [issueHandoverRequestPath]);
@@ -971,7 +971,7 @@ test("the move ends without a handoff when the old computer does not answer in t
   await webhookRelay.alarm();
 
   assert.equal(storedIssueOwner(), "computer-linux");
-  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath).handoffDocument, "");
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath).handoff_document, "");
 });
 
 test("a webhook that the old computer did not confirm goes to the new computer after the handoff", async () => {
@@ -1162,7 +1162,7 @@ test("a move from a removed computer ends at once on the new computer", async ()
   await requestComputers("DELETE", "/relay/computers/computer-mac");
 
   assert.equal(storedIssueOwner(), "computer-linux");
-  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issueUuid: linearIssueUuid, handoffDocument: "" });
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issue_uuid: linearIssueUuid, handoff_document: "" });
 });
 
 test("a move to a removed computer goes back to the old computer", async () => {

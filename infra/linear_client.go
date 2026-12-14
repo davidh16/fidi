@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,7 +13,7 @@ import (
 	"time"
 )
 
-const LinearAPIBaseURL = "https://api.linear.app"
+const LinearApiBaseUrl = "https://api.linear.app"
 
 const linearRequestTimeout = 3 * time.Second
 
@@ -43,8 +42,7 @@ type LinearClientInterface interface {
 	CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
 }
 
-// LinearAgentActivityContent is the content of one message in a Linear agent session.
-// An "action" uses Action and Parameter. All other types use Body.
+// LinearAgentActivityContent is one message in a Linear agent session, with Action and Parameter for an "action" and Body for the other types.
 type LinearAgentActivityContent struct {
 	Type      LinearAgentActivityTypeEnum `json:"type"`
 	Body      string                      `json:"body,omitempty"`
@@ -57,228 +55,22 @@ type LinearProject struct {
 	Name string
 }
 
-type LinearClient struct {
-	httpClient           *http.Client
-	apiBaseURL           string
-	clientId             string
-	clientSecret         string
-	accessTokenMutex     sync.Mutex
-	accessToken          string
-	accessTokenExpiresAt time.Time
-}
-
-// NewLinearClient authenticates as one Linear agent app with the client_credentials grant.
-func NewLinearClient(apiBaseURL string, clientId string, clientSecret string) *LinearClient {
-	return &LinearClient{
-		httpClient: &http.Client{
-			Timeout: linearRequestTimeout,
-		},
-		apiBaseURL:   strings.TrimRight(apiBaseURL, "/"),
-		clientId:     clientId,
-		clientSecret: clientSecret,
-	}
-}
-
-// GetIssueProjectUuid returns an empty UUID when the issue is in no project.
-func (linearClient *LinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
-	var issueProjectData linearIssueProjectData
-
-	err := linearClient.queryGraphQL(
-		ctx,
-		`query IssueProject($issueId: String!) { issue(id: $issueId) { project { id } } }`,
-		map[string]any{"issueId": linearIssueUuid},
-		&issueProjectData,
-	)
-	if err != nil {
-		return "", fmt.Errorf("get the project of Linear issue %s: %w", linearIssueUuid, err)
-	}
-
-	if issueProjectData.Issue.Project == nil {
-		return "", nil
-	}
-
-	return issueProjectData.Issue.Project.Id, nil
-}
-
-// GetProject finds a project by its UUID or URL slug.
-func (linearClient *LinearClient) GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error) {
-	var projectData linearProjectData
-
-	err := linearClient.queryGraphQL(
-		ctx,
-		`query Project($projectId: String!) { project(id: $projectId) { id name } }`,
-		map[string]any{"projectId": linearProjectReference},
-		&projectData,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("get Linear project %s: %w", linearProjectReference, err)
-	}
-
-	return &LinearProject{
-		Uuid: projectData.Project.Id,
-		Name: projectData.Project.Name,
-	}, nil
-}
-
-// CreateAgentActivity posts one message into a Linear agent session, as the app of this client.
-func (linearClient *LinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
-	var agentActivityCreateData linearAgentActivityCreateData
-
-	err := linearClient.queryGraphQL(
-		ctx,
-		`mutation AgentActivityCreate($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }`,
-		map[string]any{
-			"input": map[string]any{
-				"agentSessionId": linearAgentSessionUuid,
-				"content":        activityContent,
-			},
-		},
-		&agentActivityCreateData,
-	)
-	if err != nil {
-		return fmt.Errorf("create an activity in Linear agent session %s: %w", linearAgentSessionUuid, err)
-	}
-
-	if !agentActivityCreateData.AgentActivityCreate.Success {
-		return fmt.Errorf("Linear did not create the activity in agent session %s", linearAgentSessionUuid)
-	}
-
-	return nil
-}
-
-// queryGraphQL sends one GraphQL query with a valid access token and decodes its data into responseData.
-func (linearClient *LinearClient) queryGraphQL(ctx context.Context, query string, variables map[string]any, responseData any) error {
-	accessToken, err := linearClient.getAccessToken(ctx)
-	if err != nil {
-		return err
-	}
-
-	requestBody, err := json.Marshal(linearGraphQLRequest{
-		Query:     query,
-		Variables: variables,
-	})
-	if err != nil {
-		return fmt.Errorf("encode the Linear GraphQL request: %w", err)
-	}
-
-	graphQLRequest, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		linearClient.apiBaseURL+"/graphql",
-		bytes.NewReader(requestBody),
-	)
-	if err != nil {
-		return fmt.Errorf("create the Linear GraphQL request: %w", err)
-	}
-
-	graphQLRequest.Header.Set("Content-Type", "application/json")
-	graphQLRequest.Header.Set("Authorization", "Bearer "+accessToken)
-
-	graphQLHTTPResponse, err := linearClient.httpClient.Do(graphQLRequest)
-	if err != nil {
-		return fmt.Errorf("send the Linear GraphQL request: %w", err)
-	}
-
-	defer graphQLHTTPResponse.Body.Close()
-
-	graphQLResponseBody, err := io.ReadAll(graphQLHTTPResponse.Body)
-	if err != nil {
-		return fmt.Errorf("read the Linear GraphQL response: %w", err)
-	}
-
-	if graphQLHTTPResponse.StatusCode == http.StatusUnauthorized {
-		linearClient.accessTokenMutex.Lock()
-		linearClient.accessTokenExpiresAt = time.Time{}
-		linearClient.accessTokenMutex.Unlock()
-	}
-
-	var graphQLResponse linearGraphQLResponse
-	if err := json.Unmarshal(graphQLResponseBody, &graphQLResponse); err != nil {
-		return fmt.Errorf("decode the Linear GraphQL response with status %d: %w", graphQLHTTPResponse.StatusCode, err)
-	}
-
-	if len(graphQLResponse.Errors) > 0 {
-		return fmt.Errorf("Linear GraphQL error with status %d: %s", graphQLHTTPResponse.StatusCode, graphQLResponse.Errors[0].Message)
-	}
-
-	if graphQLHTTPResponse.StatusCode != http.StatusOK {
-		return fmt.Errorf("Linear GraphQL request failed with status %d", graphQLHTTPResponse.StatusCode)
-	}
-
-	return json.Unmarshal(graphQLResponse.Data, responseData)
-}
-
-// getAccessToken returns the stored token, or requests a new one with the client_credentials grant when it expires soon.
-func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, error) {
-	linearClient.accessTokenMutex.Lock()
-	defer linearClient.accessTokenMutex.Unlock()
-
-	if time.Now().Before(linearClient.accessTokenExpiresAt.Add(-linearAccessTokenRenewalMargin)) {
-		return linearClient.accessToken, nil
-	}
-
-	tokenForm := url.Values{
-		"grant_type":    {"client_credentials"},
-		"scope":         {linearClientCredentialsScope},
-		"client_id":     {linearClient.clientId},
-		"client_secret": {linearClient.clientSecret},
-	}
-
-	tokenRequest, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		linearClient.apiBaseURL+"/oauth/token",
-		strings.NewReader(tokenForm.Encode()),
-	)
-	if err != nil {
-		return "", fmt.Errorf("create the Linear token request: %w", err)
-	}
-
-	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	tokenResponse, err := linearClient.httpClient.Do(tokenRequest)
-	if err != nil {
-		return "", fmt.Errorf("send the Linear token request: %w", err)
-	}
-
-	defer tokenResponse.Body.Close()
-
-	tokenResponseBody, err := io.ReadAll(tokenResponse.Body)
-	if err != nil {
-		return "", fmt.Errorf("read the Linear token response: %w", err)
-	}
-
-	if tokenResponse.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("Linear refused the token request with status %d: %s", tokenResponse.StatusCode, tokenResponseBody)
-	}
-
-	var accessTokenResponse linearAccessTokenResponse
-	if err := json.Unmarshal(tokenResponseBody, &accessTokenResponse); err != nil {
-		return "", fmt.Errorf("decode the Linear token response: %w", err)
-	}
-
-	linearClient.accessToken = accessTokenResponse.AccessToken
-	linearClient.accessTokenExpiresAt = time.Now().Add(time.Duration(accessTokenResponse.ExpiresInSeconds) * time.Second)
-
-	return linearClient.accessToken, nil
-}
-
 type linearAccessTokenResponse struct {
 	AccessToken      string `json:"access_token"`
 	ExpiresInSeconds int64  `json:"expires_in"`
 }
 
-type linearGraphQLRequest struct {
+type linearGraphqlRequest struct {
 	Query     string         `json:"query"`
 	Variables map[string]any `json:"variables"`
 }
 
-type linearGraphQLResponse struct {
+type linearGraphqlResponse struct {
 	Data   json.RawMessage      `json:"data"`
-	Errors []linearGraphQLError `json:"errors"`
+	Errors []linearGraphqlError `json:"errors"`
 }
 
-type linearGraphQLError struct {
+type linearGraphqlError struct {
 	Message string `json:"message"`
 }
 
@@ -301,6 +93,188 @@ type linearAgentActivityCreateData struct {
 	AgentActivityCreate struct {
 		Success bool `json:"success"`
 	} `json:"agentActivityCreate"`
+}
+
+type LinearClient struct {
+	httpClient           *http.Client
+	apiBaseUrl           string
+	clientId             string
+	clientSecret         string
+	accessTokenMutex     sync.Mutex
+	accessToken          string
+	accessTokenExpiresAt time.Time
+}
+
+// NewLinearClient authenticates as one Linear agent app with the client_credentials grant.
+func NewLinearClient(apiBaseUrl string, clientId string, clientSecret string) *LinearClient {
+	return &LinearClient{
+		httpClient: &http.Client{
+			Timeout: linearRequestTimeout,
+		},
+		apiBaseUrl:   strings.TrimRight(apiBaseUrl, "/"),
+		clientId:     clientId,
+		clientSecret: clientSecret,
+	}
+}
+
+// GetIssueProjectUuid returns an empty UUID when the issue is in no project.
+func (linearClient *LinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
+	var issueProjectData linearIssueProjectData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`query IssueProject($issueId: String!) { issue(id: $issueId) { project { id } } }`,
+		map[string]any{"issueId": linearIssueUuid},
+		&issueProjectData,
+	)
+	if err != nil {
+		return "", fmt.Errorf("get the project of Linear issue %s: %w", linearIssueUuid, err)
+	}
+
+	if issueProjectData.Issue.Project == nil {
+		return "", nil
+	}
+
+	return issueProjectData.Issue.Project.Id, nil
+}
+
+// GetProject finds a project by its UUID or URL slug.
+func (linearClient *LinearClient) GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error) {
+	var projectData linearProjectData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`query Project($projectId: String!) { project(id: $projectId) { id name } }`,
+		map[string]any{"projectId": linearProjectReference},
+		&projectData,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get Linear project %s: %w", linearProjectReference, err)
+	}
+
+	return &LinearProject{
+		Uuid: projectData.Project.Id,
+		Name: projectData.Project.Name,
+	}, nil
+}
+
+// CreateAgentActivity posts one message into a Linear agent session, as the app of this client.
+func (linearClient *LinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+	var agentActivityCreateData linearAgentActivityCreateData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`mutation AgentActivityCreate($input: AgentActivityCreateInput!) { agentActivityCreate(input: $input) { success } }`,
+		map[string]any{
+			"input": map[string]any{
+				"agentSessionId": linearAgentSessionUuid,
+				"content":        activityContent,
+			},
+		},
+		&agentActivityCreateData,
+	)
+	if err != nil {
+		return fmt.Errorf("create an activity in Linear agent session %s: %w", linearAgentSessionUuid, err)
+	}
+
+	if !agentActivityCreateData.AgentActivityCreate.Success {
+		return fmt.Errorf("Linear did not create the activity in agent session %s", linearAgentSessionUuid)
+	}
+
+	return nil
+}
+
+// queryGraphql sends one GraphQL query with a valid access token and decodes its data into responseData.
+func (linearClient *LinearClient) queryGraphql(ctx context.Context, query string, variables map[string]any, responseData any) error {
+	accessToken, err := linearClient.getAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+
+	requestBody, err := json.Marshal(linearGraphqlRequest{
+		Query:     query,
+		Variables: variables,
+	})
+	if err != nil {
+		return fmt.Errorf("encode the Linear GraphQL request: %w", err)
+	}
+
+	graphqlHttpResponse, err := sendApiRequest(ctx, linearClient.httpClient, apiRequest{
+		method:     http.MethodPost,
+		requestUrl: linearClient.apiBaseUrl + "/graphql",
+		headers: map[string]string{
+			"Content-Type":  "application/json",
+			"Authorization": "Bearer " + accessToken,
+		},
+		requestBody: bytes.NewReader(requestBody),
+	})
+	if err != nil {
+		return fmt.Errorf("send the Linear GraphQL request: %w", err)
+	}
+
+	if graphqlHttpResponse.statusCode == http.StatusUnauthorized {
+		linearClient.accessTokenMutex.Lock()
+		linearClient.accessTokenExpiresAt = time.Time{}
+		linearClient.accessTokenMutex.Unlock()
+	}
+
+	var graphqlResponse linearGraphqlResponse
+	if err := json.Unmarshal(graphqlHttpResponse.body, &graphqlResponse); err != nil {
+		return fmt.Errorf("decode the Linear GraphQL response with status %d: %w", graphqlHttpResponse.statusCode, err)
+	}
+
+	if len(graphqlResponse.Errors) > 0 {
+		return fmt.Errorf("Linear GraphQL error with status %d: %s", graphqlHttpResponse.statusCode, graphqlResponse.Errors[0].Message)
+	}
+
+	if graphqlHttpResponse.statusCode != http.StatusOK {
+		return fmt.Errorf("Linear GraphQL request failed with status %d", graphqlHttpResponse.statusCode)
+	}
+
+	return json.Unmarshal(graphqlResponse.Data, responseData)
+}
+
+// getAccessToken returns the stored token, or requests a new one with the client_credentials grant when it expires soon.
+func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, error) {
+	linearClient.accessTokenMutex.Lock()
+	defer linearClient.accessTokenMutex.Unlock()
+
+	if time.Now().Before(linearClient.accessTokenExpiresAt.Add(-linearAccessTokenRenewalMargin)) {
+		return linearClient.accessToken, nil
+	}
+
+	tokenForm := url.Values{
+		"grant_type":    {"client_credentials"},
+		"scope":         {linearClientCredentialsScope},
+		"client_id":     {linearClient.clientId},
+		"client_secret": {linearClient.clientSecret},
+	}
+
+	tokenResponse, err := sendApiRequest(ctx, linearClient.httpClient, apiRequest{
+		method:     http.MethodPost,
+		requestUrl: linearClient.apiBaseUrl + "/oauth/token",
+		headers: map[string]string{
+			"Content-Type": "application/x-www-form-urlencoded",
+		},
+		requestBody: strings.NewReader(tokenForm.Encode()),
+	})
+	if err != nil {
+		return "", fmt.Errorf("send the Linear token request: %w", err)
+	}
+
+	if tokenResponse.statusCode != http.StatusOK {
+		return "", fmt.Errorf("Linear refused the token request with status %d: %s", tokenResponse.statusCode, tokenResponse.body)
+	}
+
+	var accessTokenResponse linearAccessTokenResponse
+	if err := json.Unmarshal(tokenResponse.body, &accessTokenResponse); err != nil {
+		return "", fmt.Errorf("decode the Linear token response: %w", err)
+	}
+
+	linearClient.accessToken = accessTokenResponse.AccessToken
+	linearClient.accessTokenExpiresAt = time.Now().Add(time.Duration(accessTokenResponse.ExpiresInSeconds) * time.Second)
+
+	return linearClient.accessToken, nil
 }
 
 // missingLinearClient stands in for the Linear read client while no Linear app is set up.

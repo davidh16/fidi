@@ -17,14 +17,14 @@ import (
 	gormLogger "gorm.io/gorm/logger"
 )
 
-// SQLiteDatabasePath returns DATABASE_PATH, or bridge.db in the data folder of the bridge when it is empty.
-func SQLiteDatabasePath() (string, error) {
+// SqliteDatabasePath returns DATABASE_PATH, or bridge.db in the data folder of the bridge when it is empty.
+func SqliteDatabasePath() (string, error) {
 	return bridge_data.PathSetting("DATABASE_PATH", "bridge.db")
 }
 
-// NewSQLiteDatabase opens the database file at SQLiteDatabasePath and applies all migrations.
-func NewSQLiteDatabase() (*gorm.DB, error) {
-	databasePath, err := SQLiteDatabasePath()
+// NewSqliteDatabase opens the database file at SqliteDatabasePath and applies all migrations.
+func NewSqliteDatabase() (*gorm.DB, error) {
+	databasePath, err := SqliteDatabasePath()
 	if err != nil {
 		return nil, err
 	}
@@ -33,9 +33,9 @@ func NewSQLiteDatabase() (*gorm.DB, error) {
 		return nil, fmt.Errorf("create the database folder: %w", err)
 	}
 
-	databaseDSN := databasePath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
+	databaseDsn := databasePath + "?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000"
 
-	database, err := gorm.Open(sqlite.Open(databaseDSN), &gorm.Config{
+	database, err := gorm.Open(sqlite.Open(databaseDsn), &gorm.Config{
 		TranslateError: true,
 		Logger:         gormLogger.Discard,
 	})
