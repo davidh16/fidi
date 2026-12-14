@@ -146,7 +146,6 @@ static NSString *shortDialogNumber(long dialogNumber) {
 @end
 
 // addHiddenEditMenu gives the app the key equivalents Cmd+X, Cmd+C, Cmd+V, Cmd+A and Cmd+Z.
-// A menu bar app has no main menu, and a text field gets these keys only from the Edit menu of the main menu.
 static void addHiddenEditMenu(void) {
 	if (NSApp.mainMenu != nil) {
 		return;
@@ -616,7 +615,7 @@ static char *runDialog(const char *dialogSpecJSON) {
 				dialogWindow.initialFirstResponder = inputField;
 			}
 
-			// Fidi has no window, so it must come to the front, or the dialog opens behind other windows.
+			// Fidi comes to the front before it shows the dialog.
 			[NSApp activateIgnoringOtherApps:YES];
 			[dialogWindow makeKeyAndOrderFront:nil];
 			[NSApp runModalForWindow:dialogWindow];
@@ -713,6 +712,7 @@ func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButto
 	if chosenPath == nil {
 		return "", false, nil
 	}
+
 	defer C.free(unsafe.Pointer(chosenPath))
 
 	return C.GoString(chosenPath), true, nil

@@ -3,6 +3,8 @@ package issue
 import (
 	"context"
 
+	"github.com/davidh16/fidi/repos/optional_row"
+
 	issueModel "github.com/davidh16/fidi/models/issue"
 
 	"gorm.io/gorm"
@@ -40,30 +42,16 @@ func (issueReadRepo *IssueReadRepo) GetIssueByUuid(ctx context.Context, issueUui
 
 // GetIssueByLinearIssueUuid returns nil and no error when no issue matches.
 func (issueReadRepo *IssueReadRepo) GetIssueByLinearIssueUuid(ctx context.Context, linearIssueUuid string) (*issueModel.Issue, error) {
-	var issues []issueModel.Issue
-
-	err := issueReadRepo.database.WithContext(ctx).
-		Where("linear_issue_uuid = ?", linearIssueUuid).
-		Limit(1).
-		Find(&issues).Error
-	if err != nil || len(issues) == 0 {
-		return nil, err
-	}
-
-	return &issues[0], nil
+	return optional_row.FindOptionalRow[issueModel.Issue](
+		issueReadRepo.database.WithContext(ctx).
+			Where("linear_issue_uuid = ?", linearIssueUuid),
+	)
 }
 
 // GetIssueByProjectAndIdentifier returns nil and no error when no issue matches. The identifier match ignores case.
 func (issueReadRepo *IssueReadRepo) GetIssueByProjectAndIdentifier(ctx context.Context, projectUuid string, issueIdentifier string) (*issueModel.Issue, error) {
-	var issues []issueModel.Issue
-
-	err := issueReadRepo.database.WithContext(ctx).
-		Where("project_uuid = ? AND identifier = ?", projectUuid, issueIdentifier).
-		Limit(1).
-		Find(&issues).Error
-	if err != nil || len(issues) == 0 {
-		return nil, err
-	}
-
-	return &issues[0], nil
+	return optional_row.FindOptionalRow[issueModel.Issue](
+		issueReadRepo.database.WithContext(ctx).
+			Where("project_uuid = ? AND identifier = ?", projectUuid, issueIdentifier),
+	)
 }

@@ -3,6 +3,8 @@ package project
 import (
 	"context"
 
+	"github.com/davidh16/fidi/repos/optional_row"
+
 	projectModel "github.com/davidh16/fidi/models/project"
 
 	"gorm.io/gorm"
@@ -41,32 +43,18 @@ func (projectReadRepo *ProjectReadRepo) GetProjectByUuid(ctx context.Context, pr
 
 // GetProjectByLinearProjectUuid returns nil and no error when no project matches.
 func (projectReadRepo *ProjectReadRepo) GetProjectByLinearProjectUuid(ctx context.Context, linearProjectUuid string) (*projectModel.Project, error) {
-	var projects []projectModel.Project
-
-	err := projectReadRepo.database.WithContext(ctx).
-		Where("linear_project_uuid = ?", linearProjectUuid).
-		Limit(1).
-		Find(&projects).Error
-	if err != nil || len(projects) == 0 {
-		return nil, err
-	}
-
-	return &projects[0], nil
+	return optional_row.FindOptionalRow[projectModel.Project](
+		projectReadRepo.database.WithContext(ctx).
+			Where("linear_project_uuid = ?", linearProjectUuid),
+	)
 }
 
 // GetProjectByGithubRepository returns nil and no error when no project matches. The match ignores case.
 func (projectReadRepo *ProjectReadRepo) GetProjectByGithubRepository(ctx context.Context, githubRepository string) (*projectModel.Project, error) {
-	var projects []projectModel.Project
-
-	err := projectReadRepo.database.WithContext(ctx).
-		Where("github_repository = ?", githubRepository).
-		Limit(1).
-		Find(&projects).Error
-	if err != nil || len(projects) == 0 {
-		return nil, err
-	}
-
-	return &projects[0], nil
+	return optional_row.FindOptionalRow[projectModel.Project](
+		projectReadRepo.database.WithContext(ctx).
+			Where("github_repository = ?", githubRepository),
+	)
 }
 
 func (projectReadRepo *ProjectReadRepo) ListProjects(ctx context.Context) ([]projectModel.Project, error) {

@@ -73,6 +73,7 @@ func (loginItemClient *LoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
 	if loginItemErrorText == nil {
 		return nil
 	}
+
 	defer C.free(unsafe.Pointer(loginItemErrorText))
 
 	return errors.New(C.GoString(loginItemErrorText))

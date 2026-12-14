@@ -55,6 +55,7 @@ func TestLinearClient_Success_WhenTokenIsReusedAcrossQueries(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":{"issue":{"project":{"id":"project-uuid-1"}}}}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	firstProjectUuid, err := linearClient.GetIssueProjectUuid(context.Background(), "issue-uuid-1")
@@ -74,10 +75,10 @@ func TestLinearClient_Success_WhenIssueIsInNoProject(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":{"issue":{"project":null}}}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	projectUuid, err := linearClient.GetIssueProjectUuid(context.Background(), "issue-uuid-1")
-
 	require.NoError(t, err)
 	assert.Empty(t, projectUuid)
 }
@@ -87,10 +88,10 @@ func TestLinearClient_Success_WhenProjectIsFound(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":{"project":{"id":"project-uuid-1","name":"Bridge"}}}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	linearProject, err := linearClient.GetProject(context.Background(), "8a6b3c2d1e0f")
-
 	require.NoError(t, err)
 	assert.Equal(t, "project-uuid-1", linearProject.Uuid)
 	assert.Equal(t, "Bridge", linearProject.Name)
@@ -101,10 +102,10 @@ func TestLinearClient_Failure_WhenGraphQLReturnsError(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":null,"errors":[{"message":"Entity not found"}]}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	_, err := linearClient.GetProject(context.Background(), "missing")
-
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Entity not found")
 }
@@ -114,6 +115,7 @@ func TestLinearClient_Success_WhenUnauthorizedResponseForcesNewToken(t *testing.
 		graphQLStatus: http.StatusUnauthorized,
 		graphQLBody:   `{"errors":[{"message":"Authentication required"}]}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	_, err := linearClient.GetIssueProjectUuid(context.Background(), "issue-uuid-1")
@@ -123,7 +125,6 @@ func TestLinearClient_Success_WhenUnauthorizedResponseForcesNewToken(t *testing.
 	fakeAPI.graphQLBody = `{"data":{"issue":{"project":{"id":"project-uuid-1"}}}}`
 
 	_, err = linearClient.GetIssueProjectUuid(context.Background(), "issue-uuid-1")
-
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), fakeAPI.tokenRequestCount.Load())
 	assert.Equal(t, "Bearer token-2", fakeAPI.lastAuthorization)
@@ -139,7 +140,6 @@ func TestLinearClient_Failure_WhenTokenRequestIsRefused(t *testing.T) {
 	linearClient := infra.NewLinearClient(linearServer.URL, "test-client-id", "test-client-secret")
 
 	_, err := linearClient.GetProject(context.Background(), "8a6b3c2d1e0f")
-
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid_client")
 }
@@ -149,13 +149,13 @@ func TestLinearClient_Success_WhenAgentActivityIsCreated(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":{"agentActivityCreate":{"success":true}}}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	err := linearClient.CreateAgentActivity(context.Background(), "agent-session-1", &infra.LinearAgentActivityContent{
 		Type: infra.ThoughtLinearAgentActivityTypeEnum,
 		Body: "Starting",
 	})
-
 	require.NoError(t, err)
 }
 
@@ -164,12 +164,12 @@ func TestLinearClient_Failure_WhenAgentActivityIsNotCreated(t *testing.T) {
 		graphQLStatus: http.StatusOK,
 		graphQLBody:   `{"data":{"agentActivityCreate":{"success":false}}}`,
 	}
+
 	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeAPI).URL, "test-client-id", "test-client-secret")
 
 	err := linearClient.CreateAgentActivity(context.Background(), "agent-session-1", &infra.LinearAgentActivityContent{
 		Type: infra.ThoughtLinearAgentActivityTypeEnum,
 		Body: "Starting",
 	})
-
 	require.Error(t, err)
 }

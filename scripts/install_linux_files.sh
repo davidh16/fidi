@@ -21,14 +21,19 @@ if pgrep -xf "$executable_path" >/dev/null; then
 	done
 fi
 
-mkdir -p "$(dirname "$executable_path")" "$(dirname "$icon_path")" "$icon_folder_path/scalable/apps" "$(dirname "$desktop_entry_path")" "$data_path"
+mkdir -p \
+	"$(dirname "$executable_path")" \
+	"$(dirname "$icon_path")" \
+	"$icon_folder_path/scalable/apps" \
+	"$(dirname "$desktop_entry_path")" \
+	"$data_path"
 install -m 755 "$package_path/fidi" "$executable_path"
 cp "$package_path/fidi.png" "$icon_path"
 cp "$package_path/fidi.svg" "$icon_folder_path/scalable/apps/fidi.svg"
 
 # FIDI_DESKTOP_APP makes the program show its menu and write its logs to a file.
-# Icon has the full path, because the app grid does not always find a new icon by its name.
-# StartupWMClass connects the dialog windows to this entry, so they show the Fidi icon.
+# Icon has the full path.
+# StartupWMClass connects the dialog windows to this entry.
 # The action "Uninstall Fidi" stops the running Fidi, and opens its uninstall dialog.
 cat >"$desktop_entry_path" <<DESKTOP_ENTRY
 [Desktop Entry]

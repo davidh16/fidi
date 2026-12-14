@@ -1,11 +1,31 @@
 package webhook_relay
 
 import (
+	"time"
+
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
+type ConnectGithubRepositoryToRelayInput struct {
+	GithubRepository string `validate:"required"`
+}
+
+type GetGithubAppInstallStatesInput struct {
+	GithubRepository string `validate:"required"`
+}
+
 type RemoveRelayComputerInput struct {
 	RelayComputerId string `validate:"required"`
+}
+
+// RelayComputer is one computer in the registry of the relay.
+type RelayComputer struct {
+	Id                 string
+	Name               string
+	GithubRepositories []string
+	// Connected is true while the bridge of the computer has a connection to the relay.
+	Connected  bool
+	LastSeenAt time.Time
 }
 
 type DeleteWebhookRelayInput struct {
@@ -20,7 +40,7 @@ type DeleteWebhookRelayResult struct {
 
 type LeftOverRelayItem struct {
 	ItemDescription string
-	DeleteErr       error
+	DeleteFailure   error
 }
 
 type SetUpWebhookRelayInput struct {

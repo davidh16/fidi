@@ -23,16 +23,16 @@ import (
 
 // The action IDs of the setup buttons in the setup details. An app action is its prefix and the agent kind.
 const (
-	webhookRelaySetupActionID  = "webhook-relay"
-	linearAppSetupActionPrefix = "linear-app:"
-	githubAppSetupActionPrefix = "github-app:"
+	webhookRelaySetupActionId    = "webhook-relay"
+	linearAppSetupActionIdPrefix = "linear-app:"
+	githubAppSetupActionIdPrefix = "github-app:"
 )
 
 // The slider of the context handoff limit moves in steps of 10k, and marks 200k and 500k between its ends.
 const (
-	contextHandoffTokensStep    = 10000
-	contextHandoffTokensFor200k = 200000
-	contextHandoffTokensMiddle  = 500000
+	contextHandoffTokensSliderStep = 10000
+	contextHandoffTokensSmallMark  = 200000
+	contextHandoffTokensLargeMark  = 500000
 )
 
 // addSetupMenu adds the Setup submenu at the current end of the menu, and answers its clicks until menuCtx ends.
@@ -51,6 +51,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 	setupItem.AddSeparator()
 
 	webhookRelaySetupTitle := "Set up webhook relay…"
+
 	if bridgeMenu.webhookRelayClient != nil {
 		webhookRelaySetupTitle = "Set up webhook relay again…"
 	}
@@ -59,12 +60,14 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 		webhookRelaySetupTitle,
 		"Create the Cloudflare Worker that passes the Linear and GitHub webhooks to this computer.",
 	)
+
 	bridgeMenu.answerMenuClicks(menuCtx, webhookRelaySetupItem, bridgeMenu.setUpWebhookRelay)
 
 	allowedGithubLoginsItem := setupItem.AddSubMenuItem(
 		"Allowed GitHub logins…",
 		"Choose the people whose pull request comments reach the agents.",
 	)
+
 	bridgeMenu.answerMenuClicks(menuCtx, allowedGithubLoginsItem, bridgeMenu.editAllowedGithubLogins)
 
 	setupItem.AddSeparator()
@@ -72,7 +75,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 	contextHandoffTokensByAgentKind := bridgeMenu.agentRunService.GetContextHandoffTokens()
 
 	for _, agentKind := range usageAgentKinds {
-		agentSetupItem := setupItem.AddSubMenuItem(agentDisplayName(agentKind), "")
+		agentSetupItem := setupItem.AddSubMenuItem(agentKind.String(), "")
 
 		if bridgeMenu.linearAppSetupService.IsLinearAppSetUp(agentKind) {
 			linearAppSetUpItem := agentSetupItem.AddSubMenuItem("Linear app", "The Linear app of this agent is set up.")
@@ -83,6 +86,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 				"Set up Linear app…",
 				"Create the Linear app that people assign issues to and mention for this agent.",
 			)
+
 			bridgeMenu.answerMenuClicks(menuCtx, linearAppSetupItem, func(menuCtx context.Context) {
 				bridgeMenu.setUpLinearApp(menuCtx, agentKind)
 			})
@@ -97,6 +101,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 				"Set up GitHub app…",
 				"Create the GitHub App that pushes and opens pull requests for this agent.",
 			)
+
 			bridgeMenu.answerMenuClicks(menuCtx, githubAppSetupItem, func(menuCtx context.Context) {
 				bridgeMenu.setUpGithubApp(menuCtx, agentKind)
 			})
@@ -108,6 +113,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 			contextHandoffTokensMenuTitle(contextHandoffTokensByAgentKind[agentKind]),
 			"Choose the context size at which this agent continues in a fresh session.",
 		)
+
 		bridgeMenu.answerMenuClicks(menuCtx, contextHandoffTokensItem, func(menuCtx context.Context) {
 			bridgeMenu.editContextHandoffTokens(menuCtx, agentKind, contextHandoffTokensItem)
 		})
@@ -119,12 +125,14 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 		"Export settings…",
 		"Save the apps and the relay in a file that a password protects, for another computer.",
 	)
+
 	bridgeMenu.answerMenuClicks(menuCtx, exportSettingsItem, bridgeMenu.exportSettings)
 
 	importSettingsItem := setupItem.AddSubMenuItem(
 		"Import settings…",
 		"Use the apps and the relay of a file from Export settings on this computer.",
 	)
+
 	bridgeMenu.answerMenuClicks(menuCtx, importSettingsItem, bridgeMenu.importSettings)
 
 	setupItem.AddSeparator()
@@ -154,6 +162,7 @@ func (bridgeMenu *BridgeMenu) editContextHandoffTokens(menuCtx context.Context, 
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	currentContextHandoffTokens := bridgeMenu.agentRunService.GetContextHandoffTokens()[agentKind]
@@ -161,25 +170,25 @@ func (bridgeMenu *BridgeMenu) editContextHandoffTokens(menuCtx context.Context, 
 	chosenContextHandoffTokens, err := bridgeMenu.dialogClient.AskForNumber(
 		menuCtx,
 		infra.Dialog{
-			Title: fmt.Sprintf("%s context handoff limit", agentDisplayName(agentKind)),
+			Title: fmt.Sprintf("%s context handoff limit", agentKind.String()),
 			Blocks: []infra.DialogBlock{
 				infra.DialogText(fmt.Sprintf(
 					"When a session reaches this many context tokens, %s writes a handoff and continues in a fresh session.",
-					agentDisplayName(agentKind),
+					agentKind.String(),
 				)),
 				infra.DialogNote("For a model with a context window of 200k tokens, use about 150k."),
 			},
 			ConfirmButtonTitle: "Save",
 		},
 		infra.DialogNumberRange{
-			Minimum: agentRunServicePackage.MinContextHandoffTokens,
-			Maximum: agentRunServicePackage.MaxContextHandoffTokens,
-			Step:    contextHandoffTokensStep,
-			Initial: currentContextHandoffTokens,
+			Minimum:       agentRunServicePackage.MinContextHandoffTokens,
+			Maximum:       agentRunServicePackage.MaxContextHandoffTokens,
+			Step:          contextHandoffTokensSliderStep,
+			InitialNumber: currentContextHandoffTokens,
 			MarkedNumbers: []int{
 				agentRunServicePackage.MinContextHandoffTokens,
-				contextHandoffTokensFor200k,
-				contextHandoffTokensMiddle,
+				contextHandoffTokensSmallMark,
+				contextHandoffTokensLargeMark,
 				agentRunServicePackage.MaxContextHandoffTokens,
 			},
 		},
@@ -190,8 +199,8 @@ func (bridgeMenu *BridgeMenu) editContextHandoffTokens(menuCtx context.Context, 
 	}
 
 	savedContextHandoffTokens, err := bridgeMenu.agentRunService.SaveContextHandoffTokens(&agentRunServicePackage.SaveContextHandoffTokensInput{
-		AgentKind:                agentKind,
-		ContextHandoffTokensText: strconv.Itoa(chosenContextHandoffTokens),
+		AgentKind:            agentKind,
+		ContextHandoffTokens: chosenContextHandoffTokens,
 	})
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The context handoff limit was not saved", err)
@@ -206,6 +215,7 @@ func (bridgeMenu *BridgeMenu) editAllowedGithubLogins(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	currentGithubLogins := bridgeMenu.githubWebhookService.GetAllowedGithubLogins()
@@ -306,11 +316,11 @@ func (bridgeMenu *BridgeMenu) setUpGithubApp(menuCtx context.Context, agentKind 
 	}
 
 	bridgeMenu.showMessage(menuCtx, infra.Dialog{
-		Title: fmt.Sprintf("GitHub app for %s created", agentDisplayName(agentKind)),
+		Title: fmt.Sprintf("GitHub app for %s created", agentKind.String()),
 		Tone:  infra.SuccessDialogToneEnum,
 		Blocks: []infra.DialogBlock{
 			infra.DialogItemRow(infra.AppDialogSymbolEnum, "GitHub app", githubAppSetupResult.AppSlug),
-			infra.DialogText(fmt.Sprintf("In the browser, choose the repositories that %s can work on.", agentDisplayName(agentKind))),
+			infra.DialogText(fmt.Sprintf("In the browser, choose the repositories that %s can work on.", agentKind.String())),
 			infra.DialogNote(bridgeRestartMessage()),
 		},
 	})
@@ -323,6 +333,7 @@ func (bridgeMenu *BridgeMenu) setUpWebhookRelay(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	if err := bridgeMenu.dialogClient.AskForConfirmation(menuCtx, infra.Dialog{
@@ -353,7 +364,9 @@ func (bridgeMenu *BridgeMenu) setUpWebhookRelay(menuCtx context.Context) {
 			Blocks:             []infra.DialogBlock{infra.DialogText("Fidi deploys the relay Worker with this token.")},
 			ConfirmButtonTitle: "Set Up Relay",
 		},
-		infra.DialogTextField{Placeholder: "Cloudflare API token"},
+		infra.DialogTextField{
+			Placeholder: "Cloudflare API token",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The webhook relay was not set up", err)
@@ -399,29 +412,6 @@ func (bridgeMenu *BridgeMenu) setUpWebhookRelay(menuCtx context.Context) {
 	bridgeMenu.restartBridge()
 }
 
-// linearWebhookCopyRows makes a copy row for the Linear webhook URL of each agent, in the order of the agent kinds.
-func linearWebhookCopyRows(linearWebhookURLsByAgentKind map[agentSessionModel.AgentKindEnum]string) []infra.DialogBlock {
-	var linearWebhookRows []infra.DialogBlock
-
-	for _, linearAgentKind := range slices.Sorted(maps.Keys(linearWebhookURLsByAgentKind)) {
-		linearWebhookRows = append(linearWebhookRows, infra.DialogCopyRow(
-			agentDisplayName(linearAgentKind),
-			linearWebhookURLsByAgentKind[linearAgentKind],
-		))
-	}
-
-	return linearWebhookRows
-}
-
-// bridgeRestartMessage tells the user what happens after a setup, which depends on how the bridge was started.
-func bridgeRestartMessage() string {
-	if bridge_data.RunsAsDesktopApp() {
-		return "Fidi restarts now to use the new settings."
-	}
-
-	return "Fidi stops now. Start it again to use the new settings."
-}
-
 // showSetupDetails shows what is set up, with the addresses to copy and a button for each missing part.
 // A click on such a button closes the details and starts that setup.
 func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
@@ -436,7 +426,7 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 	if webhookRelayAddresses == nil {
 		setupDetailsBlocks = append(setupDetailsBlocks, infra.DialogSection(
 			"Webhook relay",
-			infra.DialogActionRow("Relay", false, "Set Up…", webhookRelaySetupActionID),
+			infra.DialogActionRow("Relay", false, "Set Up…", webhookRelaySetupActionId),
 		))
 	} else {
 		setupDetailsBlocks = append(setupDetailsBlocks, infra.DialogSection(
@@ -450,8 +440,8 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 
 	for _, agentKind := range usageAgentKinds {
 		agentRows := []infra.DialogBlock{
-			appSetupRow("Linear app", bridgeMenu.linearAppSetupService.IsLinearAppSetUp(agentKind), linearAppSetupActionPrefix+string(agentKind)),
-			appSetupRow("GitHub app", bridgeMenu.githubAppSetupService.IsGithubAppSetUp(agentKind), githubAppSetupActionPrefix+string(agentKind)),
+			appSetupRow("Linear app", bridgeMenu.linearAppSetupService.IsLinearAppSetUp(agentKind), linearAppSetupActionIdPrefix+string(agentKind)),
+			appSetupRow("GitHub app", bridgeMenu.githubAppSetupService.IsGithubAppSetUp(agentKind), githubAppSetupActionIdPrefix+string(agentKind)),
 		}
 
 		if webhookRelayAddresses != nil {
@@ -464,12 +454,13 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 			formatTokenCount(contextHandoffTokensByAgentKind[agentKind])+" tokens",
 		))
 
-		setupDetailsBlocks = append(setupDetailsBlocks, infra.DialogSection(agentDisplayName(agentKind), agentRows...))
+		setupDetailsBlocks = append(setupDetailsBlocks, infra.DialogSection(agentKind.String(), agentRows...))
 	}
 
 	allowedGithubLogins := bridgeMenu.githubWebhookService.GetAllowedGithubLogins()
 
 	allowedGithubLoginsText := strings.Join(allowedGithubLogins, ", ")
+
 	if len(allowedGithubLogins) == 0 {
 		allowedGithubLoginsText = "None"
 	}
@@ -479,41 +470,36 @@ func (bridgeMenu *BridgeMenu) showSetupDetails(menuCtx context.Context) {
 		infra.DialogItemRow(infra.PeopleDialogSymbolEnum, "Allowed logins", allowedGithubLoginsText),
 	))
 
-	chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(menuCtx, infra.Dialog{
-		Title:              "Setup details",
-		Blocks:             setupDetailsBlocks,
-		ConfirmButtonTitle: "Done",
-	}, false)
+	chosenActionId, err := bridgeMenu.dialogClient.ChooseAction(
+		menuCtx,
+		infra.Dialog{
+			Title:              "Setup details",
+			Blocks:             setupDetailsBlocks,
+			ConfirmButtonTitle: "Done",
+		},
+		false,
+	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The setup details were not shown", err)
 		return
 	}
 
 	switch {
-	case chosenActionID == webhookRelaySetupActionID:
+	case chosenActionId == webhookRelaySetupActionId:
 		bridgeMenu.setUpWebhookRelay(menuCtx)
-	case strings.HasPrefix(chosenActionID, linearAppSetupActionPrefix):
-		bridgeMenu.setUpLinearApp(menuCtx, agentSessionModel.AgentKindEnum(strings.TrimPrefix(chosenActionID, linearAppSetupActionPrefix)))
-	case strings.HasPrefix(chosenActionID, githubAppSetupActionPrefix):
-		bridgeMenu.setUpGithubApp(menuCtx, agentSessionModel.AgentKindEnum(strings.TrimPrefix(chosenActionID, githubAppSetupActionPrefix)))
+	case strings.HasPrefix(chosenActionId, linearAppSetupActionIdPrefix):
+		bridgeMenu.setUpLinearApp(menuCtx, agentSessionModel.AgentKindEnum(strings.TrimPrefix(chosenActionId, linearAppSetupActionIdPrefix)))
+	case strings.HasPrefix(chosenActionId, githubAppSetupActionIdPrefix):
+		bridgeMenu.setUpGithubApp(menuCtx, agentSessionModel.AgentKindEnum(strings.TrimPrefix(chosenActionId, githubAppSetupActionIdPrefix)))
 	}
-}
-
-// appSetupRow is a checked row for an app that is set up, or a row with a "Set Up…" button that returns setupActionID.
-func appSetupRow(appLabel string, appIsSetUp bool, setupActionID string) infra.DialogBlock {
-	if appIsSetUp {
-		return infra.DialogStatusRow(appLabel, true, "")
-	}
-
-	return infra.DialogActionRow(appLabel, false, "Set Up…", setupActionID)
 }
 
 // setUpLinearApp guides the person through the Linear page that creates an app, saves the app, and restarts the bridge after a success.
-// Linear has no API that creates an app, so the person creates it, and the dialogs ask for its values.
 func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind agentSessionModel.AgentKindEnum) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	webhookRelayAddresses, err := bridgeMenu.webhookRelayService.GetWebhookRelayAddresses(menuCtx)
@@ -522,7 +508,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 		return
 	}
 
-	// The Linear app needs its webhook URL when the person creates it.
+	// The Linear app setup needs the webhook URL of the relay.
 	if webhookRelayAddresses == nil {
 		bridgeMenu.showMessage(menuCtx, infra.Dialog{
 			Title: "Set up the webhook relay first",
@@ -543,7 +529,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	}
 
 	if err := bridgeMenu.dialogClient.AskForConfirmation(menuCtx, infra.Dialog{
-		Title: fmt.Sprintf("Create the Linear app for %s", agentDisplayName(agentKind)),
+		Title: fmt.Sprintf("Create the Linear app for %s", agentKind.String()),
 		Blocks: []infra.DialogBlock{
 			infra.DialogText("Linear opens in your browser. Create the app with these settings:"),
 			infra.DialogSteps(
@@ -567,10 +553,12 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 		return
 	}
 
-	linearClientID, err := bridgeMenu.dialogClient.AskForText(
+	linearClientId, err := bridgeMenu.dialogClient.AskForText(
 		menuCtx,
 		linearAppValueDialog(agentKind, "client ID", 1, "Next"),
-		infra.DialogTextField{Placeholder: "Client ID"},
+		infra.DialogTextField{
+			Placeholder: "Client ID",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up", err)
@@ -580,7 +568,9 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	linearClientSecret, err := bridgeMenu.dialogClient.AskForSecretText(
 		menuCtx,
 		linearAppValueDialog(agentKind, "client secret", 2, "Next"),
-		infra.DialogTextField{Placeholder: "Client secret"},
+		infra.DialogTextField{
+			Placeholder: "Client secret",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up", err)
@@ -590,7 +580,9 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	linearWebhookSecret, err := bridgeMenu.dialogClient.AskForSecretText(
 		menuCtx,
 		linearAppValueDialog(agentKind, "webhook signing secret", 3, "Save App"),
-		infra.DialogTextField{Placeholder: "Webhook signing secret"},
+		infra.DialogTextField{
+			Placeholder: "Webhook signing secret",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The Linear app was not set up", err)
@@ -599,7 +591,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 
 	if err := bridgeMenu.linearAppSetupService.SaveLinearApp(menuCtx, &linearAppSetupServicePackage.SaveLinearAppInput{
 		AgentKind:     agentKind,
-		ClientID:      linearClientID,
+		ClientId:      linearClientId,
 		ClientSecret:  linearClientSecret,
 		WebhookSecret: linearWebhookSecret,
 	}); err != nil {
@@ -608,7 +600,7 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	}
 
 	bridgeMenu.showMessage(menuCtx, infra.Dialog{
-		Title: fmt.Sprintf("The Linear app for %s is ready", agentDisplayName(agentKind)),
+		Title: fmt.Sprintf("The Linear app for %s is ready", agentKind.String()),
 		Tone:  infra.SuccessDialogToneEnum,
 		Blocks: []infra.DialogBlock{
 			infra.DialogText(fmt.Sprintf("In Linear, assign issues to %s, or mention it in a comment.", agentKind)),
@@ -619,26 +611,48 @@ func (bridgeMenu *BridgeMenu) setUpLinearApp(menuCtx context.Context, agentKind 
 	bridgeMenu.restartBridge()
 }
 
+// linearWebhookCopyRows makes a copy row for the Linear webhook URL of each agent, in the order of the agent kinds.
+func linearWebhookCopyRows(linearWebhookURLsByAgentKind map[agentSessionModel.AgentKindEnum]string) []infra.DialogBlock {
+	var linearWebhookRows []infra.DialogBlock
+
+	for _, linearAgentKind := range slices.Sorted(maps.Keys(linearWebhookURLsByAgentKind)) {
+		linearWebhookRows = append(linearWebhookRows, infra.DialogCopyRow(
+			linearAgentKind.String(),
+			linearWebhookURLsByAgentKind[linearAgentKind],
+		))
+	}
+
+	return linearWebhookRows
+}
+
+// bridgeRestartMessage tells the user what happens after a setup, which depends on how the bridge was started.
+func bridgeRestartMessage() string {
+	if bridge_data.RunsAsDesktopApp() {
+		return "Fidi restarts now to use the new settings."
+	}
+
+	return "Fidi stops now. Start it again to use the new settings."
+}
+
+// appSetupRow is a checked row for an app that is set up, or a row with a "Set Up…" button that returns setupActionId.
+func appSetupRow(appLabel string, appIsSetUp bool, setupActionId string) infra.DialogBlock {
+	if appIsSetUp {
+		return infra.DialogStatusRow(appLabel, true, "")
+	}
+
+	return infra.DialogActionRow(appLabel, false, "Set Up…", setupActionId)
+}
+
 // linearAppValueDialog asks for one value from the page of the Linear app. stepNumber counts from 1 to 3.
 func linearAppValueDialog(agentKind agentSessionModel.AgentKindEnum, valueName string, stepNumber int, confirmButtonTitle string) infra.Dialog {
 	return infra.Dialog{
 		Title: "Paste the " + valueName,
 		Blocks: []infra.DialogBlock{
 			infra.DialogNote(fmt.Sprintf("Step %d of 3", stepNumber)),
-			infra.DialogText(fmt.Sprintf("Copy the %s from the page of the Linear app for %s.", valueName, agentDisplayName(agentKind))),
+			infra.DialogText(fmt.Sprintf("Copy the %s from the page of the Linear app for %s.", valueName, agentKind.String())),
 		},
 		ConfirmButtonTitle: confirmButtonTitle,
 	}
-}
-
-// agentDisplayName is the name of the agent in titles: "Claude" for claude.
-func agentDisplayName(agentKind agentSessionModel.AgentKindEnum) string {
-	agentKindText := string(agentKind)
-	if agentKindText == "" {
-		return agentKindText
-	}
-
-	return strings.ToUpper(agentKindText[:1]) + agentKindText[1:]
 }
 
 func contextHandoffTokensMenuTitle(contextHandoffTokens int) string {

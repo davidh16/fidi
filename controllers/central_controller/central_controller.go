@@ -36,13 +36,11 @@ func NewCentralController(
 
 	githubAppSetupController := githubAppSetupControllerPackage.NewGithubAppSetupController(
 		inputValidator,
-		appLogger,
 		centralService.GithubAppSetupService,
 	)
 
 	relayMessageController := relayMessageControllerPackage.NewRelayMessageController(
 		inputValidator,
-		appLogger,
 		centralService.IssueMoveService,
 	)
 

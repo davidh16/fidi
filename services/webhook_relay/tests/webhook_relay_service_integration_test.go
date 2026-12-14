@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
@@ -28,9 +29,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var testLinearAppSettingNames = []string{
+	"LINEAR_CLAUDE_CLIENT_ID",
+	"LINEAR_CLAUDE_CLIENT_SECRET",
+	"LINEAR_CLAUDE_WEBHOOK_SECRET",
+	"LINEAR_CODEX_CLIENT_ID",
+	"LINEAR_CODEX_CLIENT_SECRET",
+	"LINEAR_CODEX_WEBHOOK_SECRET",
+}
+
 // fakeCloudflareClient keeps one account with an optional workers.dev subdomain and an optional deployed Worker.
 type fakeCloudflareClient struct {
-	mutex                sync.Mutex
+	recordsMutex         sync.Mutex
 	workersSubdomain     string
 	createdSubdomains    []string
 	deployedMigrationTag string
@@ -44,15 +54,15 @@ func (fakeCloudflare *fakeCloudflareClient) ListAccountIds(ctx context.Context, 
 }
 
 func (fakeCloudflare *fakeCloudflareClient) GetWorkersSubdomain(ctx context.Context, apiToken string, accountId string) (string, error) {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
 
 	return fakeCloudflare.workersSubdomain, nil
 }
 
 func (fakeCloudflare *fakeCloudflareClient) CreateWorkersSubdomain(ctx context.Context, apiToken string, accountId string, workersSubdomain string) error {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
 
 	fakeCloudflare.workersSubdomain = workersSubdomain
 	fakeCloudflare.createdSubdomains = append(fakeCloudflare.createdSubdomains, workersSubdomain)
@@ -61,15 +71,15 @@ func (fakeCloudflare *fakeCloudflareClient) CreateWorkersSubdomain(ctx context.C
 }
 
 func (fakeCloudflare *fakeCloudflareClient) GetWorkerMigrationTag(ctx context.Context, apiToken string, accountId string, workerName string) (string, error) {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
 
 	return fakeCloudflare.deployedMigrationTag, nil
 }
 
 func (fakeCloudflare *fakeCloudflareClient) UploadWorker(ctx context.Context, apiToken string, accountId string, workerName string, workerUpload *infra.CloudflareWorkerUpload) error {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
 
 	fakeCloudflare.workerUploads = append(fakeCloudflare.workerUploads, workerUpload)
 
@@ -81,10 +91,19 @@ func (fakeCloudflare *fakeCloudflareClient) UploadWorker(ctx context.Context, ap
 }
 
 func (fakeCloudflare *fakeCloudflareClient) EnableWorkerOnWorkersSubdomain(ctx context.Context, apiToken string, accountId string, workerName string) error {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
 
 	fakeCloudflare.enabledWorkerNames = append(fakeCloudflare.enabledWorkerNames, workerName)
+
+	return nil
+}
+
+func (fakeCloudflare *fakeCloudflareClient) DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error {
+	fakeCloudflare.recordsMutex.Lock()
+	defer fakeCloudflare.recordsMutex.Unlock()
+
+	fakeCloudflare.deletedWorkerNames = append(fakeCloudflare.deletedWorkerNames, workerName)
 
 	return nil
 }
@@ -95,7 +114,7 @@ type fakeGithubAppClient struct {
 	repositoryWebhooksByRepository map[string]*infra.GithubRepositoryWebhook
 	repositoryWebhookDeleteErr     error
 	appInstallPageURL              string
-	appNotInstalled                bool
+	appInstalled                   bool
 }
 
 func (fakeGithubApp *fakeGithubAppClient) CreateInstallationToken(ctx context.Context, githubRepository string) (*infra.GithubInstallationToken, error) {
@@ -111,7 +130,7 @@ func (fakeGithubApp *fakeGithubAppClient) GetAppInstallPageURL(ctx context.Conte
 }
 
 func (fakeGithubApp *fakeGithubAppClient) IsAppInstalledOnRepository(ctx context.Context, githubRepository string) (bool, error) {
-	return !fakeGithubApp.appNotInstalled, nil
+	return fakeGithubApp.appInstalled, nil
 }
 
 func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Context, githubRepository string, repositoryWebhook *infra.GithubRepositoryWebhook) error {
@@ -124,11 +143,15 @@ func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Conte
 	return nil
 }
 
-func (fakeCloudflare *fakeCloudflareClient) DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error {
-	fakeCloudflare.mutex.Lock()
-	defer fakeCloudflare.mutex.Unlock()
+func (fakeGithubApp *fakeGithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
+	if fakeGithubApp.repositoryWebhookDeleteErr != nil {
+		return fakeGithubApp.repositoryWebhookDeleteErr
+	}
 
-	fakeCloudflare.deletedWorkerNames = append(fakeCloudflare.deletedWorkerNames, workerName)
+	repositoryWebhook := fakeGithubApp.repositoryWebhooksByRepository[githubRepository]
+	if repositoryWebhook != nil && repositoryWebhook.URL == webhookURL {
+		delete(fakeGithubApp.repositoryWebhooksByRepository, githubRepository)
+	}
 
 	return nil
 }
@@ -173,18 +196,6 @@ func (fakeComputersClient *fakeWebhookRelayComputersClient) RemoveRelayComputer(
 	return infra.ErrRelayComputerNotFound
 }
 
-func (fakeGithubApp *fakeGithubAppClient) DeleteRepositoryWebhook(ctx context.Context, githubRepository string, webhookURL string) error {
-	if fakeGithubApp.repositoryWebhookDeleteErr != nil {
-		return fakeGithubApp.repositoryWebhookDeleteErr
-	}
-
-	if repositoryWebhook := fakeGithubApp.repositoryWebhooksByRepository[githubRepository]; repositoryWebhook != nil && repositoryWebhook.URL == webhookURL {
-		delete(fakeGithubApp.repositoryWebhooksByRepository, githubRepository)
-	}
-
-	return nil
-}
-
 type webhookRelayTestSetup struct {
 	testDependencies    *infrastructure.TestDependencies
 	webhookRelayService *webhookRelayServicePackage.WebhookRelayService
@@ -201,17 +212,33 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
+
 	for _, linearAppSettingName := range testLinearAppSettingNames {
 		t.Setenv(linearAppSettingName, "")
 	}
 
 	testDependencies := infrastructure.NewTestDependencies(t)
-	claudeGithubApp := &fakeGithubAppClient{repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{}}
-	codexGithubApp := &fakeGithubAppClient{repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{}}
+	claudeGithubApp := &fakeGithubAppClient{
+		appInstalled:                   true,
+		repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{},
+	}
+
+	codexGithubApp := &fakeGithubAppClient{
+		appInstalled:                   true,
+		repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{},
+	}
+
 	fakeComputersClient := &fakeWebhookRelayComputersClient{
 		relayComputers: []infra.RelayComputer{
-			{Id: "computer-linux", Name: "linux"},
-			{Id: "computer-mac", Name: "mac", Connected: true},
+			{
+				Id:   "computer-linux",
+				Name: "linux",
+			},
+			{
+				Id:        "computer-mac",
+				Name:      "mac",
+				Connected: true,
+			},
 		},
 	}
 
@@ -251,6 +278,16 @@ func (testSetup *webhookRelayTestSetup) storedWebhookRelay(t *testing.T) *webhoo
 	return webhookRelay
 }
 
+func (testSetup *webhookRelayTestSetup) storedProject(t *testing.T, githubRepository string) *projectModel.Project {
+	t.Helper()
+
+	storedProject, err := testSetup.testDependencies.CentralRepo.ProjectReadRepo.GetProjectByGithubRepository(context.Background(), githubRepository)
+	require.NoError(t, err)
+	require.NotNil(t, storedProject)
+
+	return storedProject
+}
+
 func setUpTestWebhookRelay(t *testing.T, testSetup *webhookRelayTestSetup) *webhookRelayServicePackage.SetUpWebhookRelayResult {
 	t.Helper()
 
@@ -260,6 +297,26 @@ func setUpTestWebhookRelay(t *testing.T, testSetup *webhookRelayTestSetup) *webh
 	require.NoError(t, err)
 
 	return setUpResult
+}
+
+func createTestProject(t *testing.T, testSetup *webhookRelayTestSetup, githubRepository string) {
+	t.Helper()
+
+	require.NoError(t, testSetup.testDependencies.CentralRepo.ProjectWriteRepo.CreateProject(context.Background(), &projectModel.Project{
+		Uuid:                uuid.NewString(),
+		LinearProjectUuid:   uuid.NewString(),
+		Name:                githubRepository,
+		GithubRepository:    githubRepository,
+		LocalRepositoryPath: t.TempDir(),
+	}))
+}
+
+func markStoredWorkerCodeAsOld(t *testing.T, testSetup *webhookRelayTestSetup) {
+	t.Helper()
+
+	webhookRelay := testSetup.storedWebhookRelay(t)
+	webhookRelay.WorkerDeployHash = "old-hash"
+	require.NoError(t, testSetup.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), webhookRelay))
 }
 
 func TestSetUpWebhookRelay_Success_WhenAccountIsNew(t *testing.T) {
@@ -281,7 +338,10 @@ func TestSetUpWebhookRelay_Success_WhenAccountIsNew(t *testing.T) {
 	require.Len(t, testSetup.fakeCloudflare.workerUploads, 1)
 	workerUpload := testSetup.fakeCloudflare.workerUploads[0]
 	assert.Equal(t, relay.WebhookRelayWorkerScript, workerUpload.ModuleContent)
-	assert.Equal(t, &infra.CloudflareWorkerMigration{NewTag: "v1", NewSqliteClasses: []string{"WebhookRelay"}}, workerUpload.Metadata.Migrations)
+	assert.Equal(t, &infra.CloudflareWorkerMigration{
+		NewTag:           "v1",
+		NewSqliteClasses: []string{"WebhookRelay"},
+	}, workerUpload.Metadata.Migrations)
 	assert.Equal(t, []string{"coding-agent-bridge-relay"}, testSetup.fakeCloudflare.enabledWorkerNames)
 
 	webhookRelay := testSetup.storedWebhookRelay(t)
@@ -306,7 +366,10 @@ func TestSetUpWebhookRelay_Success_WhenAccountIsNew(t *testing.T) {
 }
 
 func TestSetUpWebhookRelay_Success_WhenProjectWebhooksAreConnected(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	createTestProject(t, testSetup, "davidh16/second-repository")
 
@@ -322,7 +385,9 @@ func TestSetUpWebhookRelay_Success_WhenProjectWebhooksAreConnected(t *testing.T)
 }
 
 func TestSetUpWebhookRelay_Success_WhenRelayIsSetUpAgain(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
 
 	setUpTestWebhookRelay(t, testSetup)
 	firstRelaySecret := testSetup.storedWebhookRelay(t).RelaySecret
@@ -338,7 +403,10 @@ func TestSetUpWebhookRelay_Success_WhenRelayIsSetUpAgain(t *testing.T) {
 }
 
 func TestSetUpWebhookRelay_Success_WhenOnlyCodexAppHasWebhookPermission(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	testSetup.claudeGithubApp.repositoryWebhookErr = errors.New("GitHub answered 403")
 
@@ -350,7 +418,10 @@ func TestSetUpWebhookRelay_Success_WhenOnlyCodexAppHasWebhookPermission(t *testi
 }
 
 func TestSetUpWebhookRelay_Success_WhenNoAppHasWebhookPermission(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	testSetup.claudeGithubApp.repositoryWebhookErr = errors.New("GitHub answered 403")
 	testSetup.codexGithubApp.repositoryWebhookErr = errors.New("GitHub answered 403")
@@ -365,116 +436,64 @@ func TestSetUpWebhookRelay_Success_WhenNoAppHasWebhookPermission(t *testing.T) {
 	assert.False(t, testSetup.storedProject(t, "davidh16/political-spotlight").GithubWebhookSet)
 }
 
-func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsSetUp(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
-	setUpTestWebhookRelay(t, testSetup)
-	createTestProject(t, testSetup, "davidh16/new-repository")
+func TestSetUpWebhookRelay_Success_WhenTokenIsSavedForUpdates(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
 
-	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/new-repository")
-
-	require.NoError(t, err)
-	assert.True(t, connectedToRelay)
-	assert.True(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
-	assert.Equal(
-		t,
-		"https://coding-agent-bridge-relay.david.workers.dev/api/v1/webhooks/github",
-		testSetup.claudeGithubApp.repositoryWebhooksByRepository["davidh16/new-repository"].URL,
-	)
-}
-
-func TestConnectGithubRepositoryToRelay_Failure_WhenNoAppIsInstalled(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
-	setUpTestWebhookRelay(t, testSetup)
-	createTestProject(t, testSetup, "davidh16/new-repository")
-	testSetup.claudeGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 1 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
-	testSetup.codexGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 2 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
-
-	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/new-repository")
-
-	assert.False(t, connectedToRelay)
-	assert.ErrorIs(t, err, infra.ErrGithubAppNotInstalled)
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.GithubAppNotInstalledErrCategory, businessError.ErrorCategory)
-	assert.Equal(t, "The GitHub apps of the agents are not installed on davidh16/new-repository.", businessError.Message)
-	assert.False(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
-}
-
-func TestConnectGithubRepositoryToRelay_Failure_WhenProjectIsUnknown(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
 	setUpTestWebhookRelay(t, testSetup)
 
-	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/unknown-repository")
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	require.NoError(t, err)
 
-	assert.False(t, connectedToRelay)
+	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
+	require.NoError(t, err)
 
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.ProjectNotFoundErrCategory, businessError.ErrorCategory)
-	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+	assert.Equal(t, "cloudflare-token", savedSettingValuesByName["CLOUDFLARE_API_TOKEN"])
 }
 
-func TestGetGithubAppInstallStates_Success_WhenOnlyCodexAppIsInstalled(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
-	testSetup.claudeGithubApp.appInstallPageURL = "https://github.com/apps/claude-agent/installations/new"
-	testSetup.claudeGithubApp.appNotInstalled = true
-	testSetup.codexGithubApp.appInstallPageURL = "https://github.com/apps/codex-agent/installations/new"
+func TestSetUpWebhookRelay_Failure_WhenTokenIsMissing(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
 
-	githubAppInstallStatesByAgentKind, err := testSetup.webhookRelayService.GetGithubAppInstallStates(context.Background(), "davidh16/new-repository")
-
-	require.NoError(t, err)
-	assert.Equal(t, map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState{
-		agentSessionModel.ClaudeAgentKindEnum: {
-			Installed:      false,
-			InstallPageURL: "https://github.com/apps/claude-agent/installations/new",
-		},
-		agentSessionModel.CodexAgentKindEnum: {
-			Installed:      true,
-			InstallPageURL: "https://github.com/apps/codex-agent/installations/new",
-		},
-	}, githubAppInstallStatesByAgentKind)
-}
-
-func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsNotSetUp(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
-
-	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), "davidh16/new-repository")
-
-	require.NoError(t, err)
-	assert.False(t, connectedToRelay)
-	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+	_, err := testSetup.webhookRelayService.SetUpWebhookRelay(context.Background(), &webhookRelayServicePackage.SetUpWebhookRelayInput{})
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
+	assert.Empty(t, testSetup.fakeCloudflare.workerUploads)
 }
 
 func TestPrepareWebhookRelay_Success_WhenRelayIsNotSetUp(t *testing.T) {
 	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
 
 	webhookRelay, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	assert.Nil(t, webhookRelay)
 	assert.Empty(t, testSetup.fakeCloudflare.workerUploads)
 }
 
 func TestPrepareWebhookRelay_Success_WhenWorkerCodeIsCurrent(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	setUpTestWebhookRelay(t, testSetup)
 
 	webhookRelay, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	assert.Equal(t, "https://coding-agent-bridge-relay.david.workers.dev", webhookRelay.WorkerURL)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 1)
 }
 
 func TestPrepareWebhookRelay_Success_WhenWorkerCodeChanged(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	setUpTestWebhookRelay(t, testSetup)
 	currentDeployHash := testSetup.storedWebhookRelay(t).WorkerDeployHash
 	markStoredWorkerCodeAsOld(t, testSetup)
 
 	webhookRelay, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
 	assert.Equal(t, currentDeployHash, webhookRelay.WorkerDeployHash)
@@ -482,7 +501,10 @@ func TestPrepareWebhookRelay_Success_WhenWorkerCodeChanged(t *testing.T) {
 }
 
 func TestPrepareWebhookRelay_Success_WhenLinearAppSecretChanged(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "claude-client-id")
 	t.Setenv("LINEAR_CLAUDE_CLIENT_SECRET", "claude-client-secret")
 	setUpTestWebhookRelay(t, testSetup)
@@ -492,7 +514,6 @@ func TestPrepareWebhookRelay_Success_WhenLinearAppSecretChanged(t *testing.T) {
 	t.Setenv("LINEAR_CODEX_WEBHOOK_SECRET", "codex-webhook-secret")
 
 	_, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	require.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
 	assert.NotEqual(t, firstDeployHash, testSetup.storedWebhookRelay(t).WorkerDeployHash)
@@ -517,95 +538,34 @@ func TestPrepareWebhookRelay_Success_WhenLinearAppSecretChanged(t *testing.T) {
 	}, newWorkerBindings[2:])
 
 	_, err = testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 2)
 }
 
 func TestPrepareWebhookRelay_Success_WhenUpdateFailsOldWorkerStays(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	setUpTestWebhookRelay(t, testSetup)
 	markStoredWorkerCodeAsOld(t, testSetup)
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
 
 	webhookRelay, err := testSetup.webhookRelayService.PrepareWebhookRelay(context.Background())
-
 	require.NoError(t, err)
 	assert.Equal(t, "https://coding-agent-bridge-relay.david.workers.dev", webhookRelay.WorkerURL)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 1)
 	assert.Equal(t, "old-hash", testSetup.storedWebhookRelay(t).WorkerDeployHash)
 }
 
-var testLinearAppSettingNames = []string{
-	"LINEAR_CLAUDE_CLIENT_ID",
-	"LINEAR_CLAUDE_CLIENT_SECRET",
-	"LINEAR_CLAUDE_WEBHOOK_SECRET",
-	"LINEAR_CODEX_CLIENT_ID",
-	"LINEAR_CODEX_CLIENT_SECRET",
-	"LINEAR_CODEX_WEBHOOK_SECRET",
-}
-
-func markStoredWorkerCodeAsOld(t *testing.T, testSetup *webhookRelayTestSetup) {
-	t.Helper()
-
-	webhookRelay := testSetup.storedWebhookRelay(t)
-	webhookRelay.WorkerDeployHash = "old-hash"
-	require.NoError(t, testSetup.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), webhookRelay))
-}
-
-func (testSetup *webhookRelayTestSetup) storedProject(t *testing.T, githubRepository string) *projectModel.Project {
-	t.Helper()
-
-	storedProject, err := testSetup.testDependencies.CentralRepo.ProjectReadRepo.GetProjectByGithubRepository(context.Background(), githubRepository)
-	require.NoError(t, err)
-	require.NotNil(t, storedProject)
-
-	return storedProject
-}
-
-func createTestProject(t *testing.T, testSetup *webhookRelayTestSetup, githubRepository string) {
-	t.Helper()
-
-	require.NoError(t, testSetup.testDependencies.CentralRepo.ProjectWriteRepo.CreateProject(context.Background(), &projectModel.Project{
-		Uuid:                uuid.NewString(),
-		LinearProjectUuid:   uuid.NewString(),
-		Name:                githubRepository,
-		GithubRepository:    githubRepository,
-		LocalRepositoryPath: t.TempDir(),
-	}))
-}
-
-func TestSetUpWebhookRelay_Success_WhenTokenIsSavedForUpdates(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
-
-	setUpTestWebhookRelay(t, testSetup)
-
-	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
-	require.NoError(t, err)
-
-	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
-	require.NoError(t, err)
-
-	assert.Equal(t, "cloudflare-token", savedSettingValuesByName["CLOUDFLARE_API_TOKEN"])
-}
-
-func TestSetUpWebhookRelay_Failure_WhenTokenIsMissing(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
-
-	_, err := testSetup.webhookRelayService.SetUpWebhookRelay(context.Background(), &webhookRelayServicePackage.SetUpWebhookRelayInput{})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, http.StatusBadRequest, businessError.Status)
-	assert.Empty(t, testSetup.fakeCloudflare.workerUploads)
-}
-
 func TestGetWebhookRelayAddresses_Success_WhenRelayIsSetUp(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	setUpTestWebhookRelay(t, testSetup)
 
 	webhookRelayAddresses, err := testSetup.webhookRelayService.GetWebhookRelayAddresses(context.Background())
-
 	require.NoError(t, err)
 	require.NotNil(t, webhookRelayAddresses)
 
@@ -624,9 +584,103 @@ func TestGetWebhookRelayAddresses_Success_WhenRelayIsNotSetUp(t *testing.T) {
 	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
 
 	webhookRelayAddresses, err := testSetup.webhookRelayService.GetWebhookRelayAddresses(context.Background())
-
 	require.NoError(t, err)
 	assert.Nil(t, webhookRelayAddresses)
+}
+
+func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsSetUp(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
+	setUpTestWebhookRelay(t, testSetup)
+	createTestProject(t, testSetup, "davidh16/new-repository")
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: "davidh16/new-repository",
+	})
+	require.NoError(t, err)
+	assert.True(t, connectedToRelay)
+	assert.True(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
+	assert.Equal(
+		t,
+		"https://coding-agent-bridge-relay.david.workers.dev/api/v1/webhooks/github",
+		testSetup.claudeGithubApp.repositoryWebhooksByRepository["davidh16/new-repository"].URL,
+	)
+}
+
+func TestConnectGithubRepositoryToRelay_Failure_WhenNoAppIsInstalled(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
+	setUpTestWebhookRelay(t, testSetup)
+	createTestProject(t, testSetup, "davidh16/new-repository")
+	testSetup.claudeGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 1 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
+	testSetup.codexGithubApp.repositoryWebhookErr = fmt.Errorf("GitHub App 2 on davidh16/new-repository: %w", infra.ErrGithubAppNotInstalled)
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: "davidh16/new-repository",
+	})
+
+	assert.False(t, connectedToRelay)
+	assert.ErrorIs(t, err, infra.ErrGithubAppNotInstalled)
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.GithubAppNotInstalledErrCategory, businessError.ErrorCategory)
+	assert.Equal(t, "The GitHub apps of the agents are not installed on davidh16/new-repository.", businessError.Message)
+	assert.False(t, testSetup.storedProject(t, "davidh16/new-repository").GithubWebhookSet)
+}
+
+func TestConnectGithubRepositoryToRelay_Failure_WhenProjectIsUnknown(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
+	setUpTestWebhookRelay(t, testSetup)
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: "davidh16/unknown-repository",
+	})
+
+	assert.False(t, connectedToRelay)
+
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.ProjectNotFoundErrCategory)
+	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+}
+
+func TestConnectGithubRepositoryToRelay_Success_WhenRelayIsNotSetUp(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+
+	connectedToRelay, err := testSetup.webhookRelayService.ConnectGithubRepositoryToRelay(context.Background(), &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: "davidh16/new-repository",
+	})
+	require.NoError(t, err)
+	assert.False(t, connectedToRelay)
+	assert.Empty(t, testSetup.claudeGithubApp.repositoryWebhooksByRepository)
+}
+
+func TestGetGithubAppInstallStates_Success_WhenOnlyCodexAppIsInstalled(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+	testSetup.claudeGithubApp.appInstallPageURL = "https://github.com/apps/claude-agent/installations/new"
+	testSetup.claudeGithubApp.appInstalled = false
+	testSetup.codexGithubApp.appInstallPageURL = "https://github.com/apps/codex-agent/installations/new"
+
+	githubAppInstallStatesByAgentKind, err := testSetup.webhookRelayService.GetGithubAppInstallStates(context.Background(), &webhookRelayServicePackage.GetGithubAppInstallStatesInput{
+		GithubRepository: "davidh16/new-repository",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState{
+		agentSessionModel.ClaudeAgentKindEnum: {
+			Installed:      false,
+			InstallPageURL: "https://github.com/apps/claude-agent/installations/new",
+		},
+		agentSessionModel.CodexAgentKindEnum: {
+			Installed:      true,
+			InstallPageURL: "https://github.com/apps/codex-agent/installations/new",
+		},
+	}, githubAppInstallStatesByAgentKind)
 }
 
 func TestListRelayComputers_Success_WhenRelayIsSetUp(t *testing.T) {
@@ -637,7 +691,21 @@ func TestListRelayComputers_Success_WhenRelayIsSetUp(t *testing.T) {
 	require.NoError(t, err)
 
 	webhookRelay := testSetup.storedWebhookRelay(t)
-	assert.Equal(t, testSetup.fakeComputersClient.relayComputers, relayComputers)
+	assert.Equal(t, []webhookRelayServicePackage.RelayComputer{
+		{
+			Id:                 "computer-linux",
+			Name:               "linux",
+			GithubRepositories: []string{},
+			LastSeenAt:         time.UnixMilli(0),
+		},
+		{
+			Id:                 "computer-mac",
+			Name:               "mac",
+			GithubRepositories: []string{},
+			Connected:          true,
+			LastSeenAt:         time.UnixMilli(0),
+		},
+	}, relayComputers)
 	assert.Equal(t, []string{webhookRelay.WorkerURL}, testSetup.fakeComputersClient.requestRelayURLs)
 	assert.Equal(t, []string{webhookRelay.RelaySecret}, testSetup.fakeComputersClient.requestSecrets)
 }
@@ -646,10 +714,7 @@ func TestListRelayComputers_NotFound_WhenRelayIsNotSetUp(t *testing.T) {
 	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
 
 	_, err := testSetup.webhookRelayService.ListRelayComputers(context.Background())
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.WebhookRelayNotSetUpErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.WebhookRelayNotSetUpErrCategory)
 }
 
 func TestRemoveRelayComputer_Success_WhenComputerExists(t *testing.T) {
@@ -660,7 +725,11 @@ func TestRemoveRelayComputer_Success_WhenComputerExists(t *testing.T) {
 		RelayComputerId: "computer-linux",
 	}))
 
-	assert.Equal(t, []infra.RelayComputer{{Id: "computer-mac", Name: "mac", Connected: true}}, testSetup.fakeComputersClient.relayComputers)
+	assert.Equal(t, []infra.RelayComputer{{
+		Id:        "computer-mac",
+		Name:      "mac",
+		Connected: true,
+	}}, testSetup.fakeComputersClient.relayComputers)
 }
 
 func TestRemoveRelayComputer_NotFound_WhenComputerIsUnknown(t *testing.T) {
@@ -670,14 +739,14 @@ func TestRemoveRelayComputer_NotFound_WhenComputerIsUnknown(t *testing.T) {
 	err := testSetup.webhookRelayService.RemoveRelayComputer(context.Background(), &webhookRelayServicePackage.RemoveRelayComputerInput{
 		RelayComputerId: "computer-unknown",
 	})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.RelayComputerNotFoundErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.RelayComputerNotFoundErrCategory)
 }
 
 func TestDeleteWebhookRelay_Success_WhenOnlyTheWorkerIsDeleted(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	setUpTestWebhookRelay(t, testSetup)
 	testSetup.fakeComputersClient.relayComputers = nil
@@ -696,7 +765,10 @@ func TestDeleteWebhookRelay_Success_WhenOnlyTheWorkerIsDeleted(t *testing.T) {
 }
 
 func TestDeleteWebhookRelay_Success_WhenEverythingIsDeleted(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	setUpTestWebhookRelay(t, testSetup)
 	testSetup.fakeComputersClient.relayComputers = nil
@@ -713,7 +785,10 @@ func TestDeleteWebhookRelay_Success_WhenEverythingIsDeleted(t *testing.T) {
 }
 
 func TestDeleteWebhookRelay_Success_WhenLabelsAndWebhooksFail(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	createTestProject(t, testSetup, "davidh16/political-spotlight")
 	setUpTestWebhookRelay(t, testSetup)
 	testSetup.fakeComputersClient.relayComputers = nil
@@ -727,6 +802,7 @@ func TestDeleteWebhookRelay_Success_WhenLabelsAndWebhooksFail(t *testing.T) {
 	require.NoError(t, err)
 
 	leftOverItemDescriptions := []string{}
+
 	for _, leftOverItem := range deleteResult.LeftOverItems {
 		leftOverItemDescriptions = append(leftOverItemDescriptions, leftOverItem.ItemDescription)
 	}
@@ -736,14 +812,14 @@ func TestDeleteWebhookRelay_Success_WhenLabelsAndWebhooksFail(t *testing.T) {
 }
 
 func TestDeleteWebhookRelay_BadRequest_WhenComputersUseTheRelay(t *testing.T) {
-	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{workersSubdomain: "david"})
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{
+		workersSubdomain: "david",
+	})
+
 	setUpTestWebhookRelay(t, testSetup)
 
 	_, err := testSetup.webhookRelayService.DeleteWebhookRelay(context.Background(), &webhookRelayServicePackage.DeleteWebhookRelayInput{})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.WebhookRelayHasComputersErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.WebhookRelayHasComputersErrCategory)
 	assert.Empty(t, testSetup.fakeCloudflare.deletedWorkerNames)
-	testSetup.storedWebhookRelay(t)
+	assert.NotNil(t, testSetup.storedWebhookRelay(t))
 }

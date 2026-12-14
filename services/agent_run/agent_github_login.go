@@ -18,7 +18,7 @@ const githubTokenRenewalMargin = 15 * time.Minute
 // After a failed renewal, the bridge tries again after this time.
 const githubTokenRetryInterval = time.Minute
 
-// The verbs take the bot login and the token. gh reads this file again at each command.
+// The verbs take the bot login and the token.
 const ghHostsFileFormat = `github.com:
     users:
         "%[1]s":

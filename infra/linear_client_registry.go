@@ -7,7 +7,6 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
-// LinearClientRegistry holds the Linear client of each agent app.
 type LinearClientRegistry struct {
 	linearClientsByAgentKind map[agentSessionModel.AgentKindEnum]LinearClientInterface
 }
@@ -19,7 +18,12 @@ func NewLinearClientRegistry(linearClientsByAgentKind map[agentSessionModel.Agen
 }
 
 // CreateAgentActivity posts one message into a Linear agent session, as the app of agentKind.
-func (linearClientRegistry *LinearClientRegistry) CreateAgentActivity(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+func (linearClientRegistry *LinearClientRegistry) CreateAgentActivity(
+	ctx context.Context,
+	agentKind agentSessionModel.AgentKindEnum,
+	linearAgentSessionUuid string,
+	activityContent *LinearAgentActivityContent,
+) error {
 	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
 	if !found {
 		return fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)

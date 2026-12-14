@@ -4,20 +4,19 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/davidh16/fidi/infra"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
 // A remove action ID is the prefix and the ID of the computer.
-const removeComputerActionIDPrefix = "remove-computer:"
+const removeComputerActionIdPrefix = "remove-computer:"
 
 // The action IDs of the dialogs that delete the relay.
 const (
-	deleteRelayActionID             = "delete-relay"
-	deleteRelayWorkerOnlyActionID   = "delete-relay-worker-only"
-	deleteRelayWithWebhooksActionID = "delete-relay-with-webhooks-and-labels"
+	deleteRelayActionId             = "delete-relay"
+	deleteRelayWorkerOnlyActionId   = "delete-relay-worker-only"
+	deleteRelayWithWebhooksActionId = "delete-relay-with-webhooks-and-labels"
 )
 
 // The computers dialog shows the time of the last connection in this layout.
@@ -34,6 +33,7 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 		}
 
 		thisComputerId := ""
+
 		if bridgeMenu.webhookRelayClient != nil {
 			thisComputerId = bridgeMenu.webhookRelayClient.ComputerId()
 		}
@@ -47,28 +47,38 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 		}
 
 		if len(relayComputers) == 0 {
-			deleteRelayRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Delete the relay from Cloudflare", "Delete…", deleteRelayActionID)
+			deleteRelayRow := infra.DialogItemActionRow(
+				infra.NoDialogSymbolEnum,
+				"Delete the relay from Cloudflare",
+				"Delete…",
+				deleteRelayActionId,
+			)
+
 			deleteRelayRow.ActionIsDestructive = true
 
 			computerBlocks = append(computerBlocks, infra.DialogSection("No computer uses this relay", deleteRelayRow))
 		}
 
-		chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(menuCtx, infra.Dialog{
-			Title:              "Computers",
-			Blocks:             computerBlocks,
-			ConfirmButtonTitle: "Done",
-		}, false)
+		chosenActionId, err := bridgeMenu.dialogClient.ChooseAction(
+			menuCtx,
+			infra.Dialog{
+				Title:              "Computers",
+				Blocks:             computerBlocks,
+				ConfirmButtonTitle: "Done",
+			},
+			false,
+		)
 		if err != nil {
 			bridgeMenu.showDialogError(menuCtx, "The computers were not shown", err)
 			return
 		}
 
-		if chosenActionID == deleteRelayActionID {
+		if chosenActionId == deleteRelayActionId {
 			bridgeMenu.deleteWebhookRelayAfterChoice(menuCtx)
 			return
 		}
 
-		removedComputerId, isRemoveAction := strings.CutPrefix(chosenActionID, removeComputerActionIDPrefix)
+		removedComputerId, isRemoveAction := strings.CutPrefix(chosenActionId, removeComputerActionIdPrefix)
 		if !isRemoveAction {
 			return
 		}
@@ -85,41 +95,8 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 	}
 }
 
-// relayComputerSection shows the name, the connection and the projects of the computer, and its Remove button.
-func relayComputerSection(relayComputer infra.RelayComputer, isThisComputer bool) infra.DialogBlock {
-	sectionHeading := relayComputer.Name
-	if isThisComputer {
-		sectionHeading += " (this computer)"
-	}
-
-	connectionNote := "Last connected " + time.UnixMilli(relayComputer.LastSeenAtMs).Local().Format(computerLastSeenLayout)
-	if relayComputer.Connected {
-		connectionNote = "Connected"
-	}
-
-	projectRepositories := make([]string, 0, len(relayComputer.Projects))
-	for _, computerProject := range relayComputer.Projects {
-		projectRepositories = append(projectRepositories, computerProject.GithubRepository)
-	}
-
-	projectsText := strings.Join(projectRepositories, ", ")
-	if len(projectRepositories) == 0 {
-		projectsText = "None"
-	}
-
-	removeComputerRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Remove this computer", "Remove…", removeComputerActionIDPrefix+relayComputer.Id)
-	removeComputerRow.ActionIsDestructive = true
-
-	return infra.DialogSection(
-		sectionHeading,
-		infra.DialogStatusRow("Relay", relayComputer.Connected, connectionNote),
-		infra.DialogItemRow(infra.CodeDialogSymbolEnum, "Projects", projectsText),
-		removeComputerRow,
-	)
-}
-
 // removeRelayComputerAfterConfirmation removes the computer from the relay when the person confirms. It returns true after a removal.
-func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx context.Context, relayComputer infra.RelayComputer, isThisComputer bool) bool {
+func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx context.Context, relayComputer webhookRelayServicePackage.RelayComputer, isThisComputer bool) bool {
 	removalBlocks := []infra.DialogBlock{
 		infra.DialogText("The relay stops sending work to this computer, and refuses its connections from then on. Its label in Linear is deleted."),
 		infra.DialogText("Its issues go to another computer at their next message. Work that it did not push stays on it."),
@@ -157,40 +134,32 @@ func (bridgeMenu *BridgeMenu) removeRelayComputerAfterConfirmation(menuCtx conte
 // deleteWebhookRelayAfterChoice deletes the relay, and also the GitHub webhooks and the Linear labels when the person chooses it.
 // After the delete, Fidi restarts without the relay.
 func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Context) {
-	deleteWorkerOnlyRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Delete only the relay", "Delete relay", deleteRelayWorkerOnlyActionID)
-	deleteWorkerOnlyRow.ActionIsDestructive = true
+	deleteChoiceBlocks := []infra.DialogBlock{
+		infra.DialogText("Fidi deletes the relay Worker from Cloudflare. Linear and GitHub then cannot send work to any computer."),
+		infra.DialogText("You can also delete the relay webhooks of the projects on this computer, and the Computer labels in Linear."),
+	}
 
-	deleteEverythingRow := infra.DialogItemActionRow(
-		infra.NoDialogSymbolEnum,
-		"Delete the relay, the GitHub webhooks and the Linear labels",
-		"Delete all",
-		deleteRelayWithWebhooksActionID,
-	)
-	deleteEverythingRow.ActionIsDestructive = true
-
-	chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(menuCtx, infra.Dialog{
-		Title: "Delete the relay?",
-		Tone:  infra.WarningDialogToneEnum,
-		Blocks: []infra.DialogBlock{
-			infra.DialogText("Fidi deletes the relay Worker from Cloudflare. Linear and GitHub then cannot send work to any computer."),
-			infra.DialogText("You can also delete the relay webhooks of the projects on this computer, and the Computer labels in Linear."),
-			infra.DialogNote("Fidi does not know the projects of computers that were removed earlier. Their GitHub webhooks stay."),
-			deleteWorkerOnlyRow,
-			deleteEverythingRow,
+	chosenActionId, err := bridgeMenu.dialogClient.ChooseAction(
+		menuCtx,
+		infra.Dialog{
+			Title:              "Delete the relay?",
+			Tone:               infra.WarningDialogToneEnum,
+			Blocks:             append(deleteChoiceBlocks, relayDeleteChoiceBlocks()...),
+			ConfirmButtonTitle: "Keep the relay",
 		},
-		ConfirmButtonTitle: "Keep the relay",
-	}, false)
+		false,
+	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The relay was not deleted", err)
 		return
 	}
 
-	if chosenActionID != deleteRelayWorkerOnlyActionID && chosenActionID != deleteRelayWithWebhooksActionID {
+	if chosenActionId != deleteRelayWorkerOnlyActionId && chosenActionId != deleteRelayWithWebhooksActionId {
 		return
 	}
 
 	deleteResult, err := bridgeMenu.webhookRelayService.DeleteWebhookRelay(menuCtx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
-		DeletesGithubWebhooksAndLinearLabels: chosenActionID == deleteRelayWithWebhooksActionID,
+		DeletesGithubWebhooksAndLinearLabels: chosenActionId == deleteRelayWithWebhooksActionId,
 	})
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The relay was not deleted", err)
@@ -206,8 +175,9 @@ func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Cont
 
 	if len(deleteResult.LeftOverItems) > 0 {
 		leftOverRows := []infra.DialogBlock{}
+
 		for _, leftOverItem := range deleteResult.LeftOverItems {
-			leftOverRows = append(leftOverRows, infra.DialogStatusRow(leftOverItem.ItemDescription, false, leftOverItem.DeleteErr.Error()))
+			leftOverRows = append(leftOverRows, infra.DialogStatusRow(leftOverItem.ItemDescription, false, leftOverItem.DeleteFailure.Error()))
 		}
 
 		resultDialog.Tone = infra.WarningDialogToneEnum
@@ -221,4 +191,68 @@ func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Cont
 	bridgeMenu.showMessage(menuCtx, resultDialog)
 
 	bridgeMenu.restartBridge()
+}
+
+// relayComputerSection shows the name, the connection and the projects of the computer, and its Remove button.
+func relayComputerSection(relayComputer webhookRelayServicePackage.RelayComputer, isThisComputer bool) infra.DialogBlock {
+	sectionHeading := relayComputer.Name
+
+	if isThisComputer {
+		sectionHeading += " (this computer)"
+	}
+
+	connectionNote := "Last connected " + relayComputer.LastSeenAt.Local().Format(computerLastSeenLayout)
+
+	if relayComputer.Connected {
+		connectionNote = "Connected"
+	}
+
+	projectsText := strings.Join(relayComputer.GithubRepositories, ", ")
+
+	if len(relayComputer.GithubRepositories) == 0 {
+		projectsText = "None"
+	}
+
+	removeComputerRow := infra.DialogItemActionRow(
+		infra.NoDialogSymbolEnum,
+		"Remove this computer",
+		"Remove…",
+		removeComputerActionIdPrefix+relayComputer.Id,
+	)
+
+	removeComputerRow.ActionIsDestructive = true
+
+	return infra.DialogSection(
+		sectionHeading,
+		infra.DialogStatusRow("Relay", relayComputer.Connected, connectionNote),
+		infra.DialogItemRow(infra.CodeDialogSymbolEnum, "Projects", projectsText),
+		removeComputerRow,
+	)
+}
+
+// relayDeleteChoiceBlocks are the note and the two rows that let the person delete only the relay, or also the GitHub webhooks and the Linear labels.
+func relayDeleteChoiceBlocks() []infra.DialogBlock {
+	deleteWorkerOnlyRow := infra.DialogItemActionRow(
+		infra.NoDialogSymbolEnum,
+		"Delete only the relay",
+		"Delete relay",
+		deleteRelayWorkerOnlyActionId,
+	)
+
+	deleteWorkerOnlyRow.ActionIsDestructive = true
+
+	deleteEverythingRow := infra.DialogItemActionRow(
+		infra.NoDialogSymbolEnum,
+		"Delete the relay, the GitHub webhooks and the Linear labels",
+		"Delete all",
+		deleteRelayWithWebhooksActionId,
+	)
+
+	deleteEverythingRow.ActionIsDestructive = true
+
+	return []infra.DialogBlock{
+		infra.DialogNote("Fidi does not know the projects of computers that were removed earlier. Their GitHub webhooks stay."),
+		deleteWorkerOnlyRow,
+		deleteEverythingRow,
+	}
 }

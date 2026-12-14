@@ -28,12 +28,6 @@ func writeFakeCLI(t *testing.T, scriptBody string) string {
 func runFakeAgent(t *testing.T, ctx context.Context, agentKind agentSessionModel.AgentKindEnum, scriptBody string) (*infra.AgentRunResult, []string, error) {
 	t.Helper()
 
-	return runFakeAgentWithResume(t, ctx, agentKind, "", scriptBody)
-}
-
-func runFakeAgentWithResume(t *testing.T, ctx context.Context, agentKind agentSessionModel.AgentKindEnum, resumeCliSessionId string, scriptBody string) (*infra.AgentRunResult, []string, error) {
-	t.Helper()
-
 	fakeCLIPath := writeFakeCLI(t, scriptBody)
 	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
 
@@ -41,7 +35,6 @@ func runFakeAgentWithResume(t *testing.T, ctx context.Context, agentKind agentSe
 
 	agentRunResult, err := agentCLIClient.RunAgent(ctx, &infra.AgentRunRequest{
 		AgentKind:          agentKind,
-		ResumeCliSessionId: resumeCliSessionId,
 		WorkingDirectory:   t.TempDir(),
 		Prompt:             "Fix the bug.",
 		BridgeInstructions: "Work only here.",
@@ -52,6 +45,52 @@ func runFakeAgentWithResume(t *testing.T, ctx context.Context, agentKind agentSe
 	})
 
 	return agentRunResult, startedCliSessionIds, err
+}
+
+func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string) (*infra.AgentRunResult, []infra.AgentStep) {
+	t.Helper()
+
+	agentRunResult, agentSteps, err := runFakeAgentFromOutput(t, agentKind, agentOutputLines, "exit 0")
+	require.NoError(t, err)
+
+	return agentRunResult, agentSteps
+}
+
+// runFakeAgentFromOutput prints agentOutputLines as the CLI output, and then runs exitCommand.
+func runFakeAgentFromOutput(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string, exitCommand string) (*infra.AgentRunResult, []infra.AgentStep, error) {
+	t.Helper()
+
+	agentOutputPath := filepath.Join(t.TempDir(), "agent-output.jsonl")
+	require.NoError(t, os.WriteFile(agentOutputPath, []byte(agentOutputLines), 0o600))
+
+	fakeCLIPath := writeFakeCLI(t, "cat '"+agentOutputPath+"'\n"+exitCommand)
+	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
+
+	agentSteps := []infra.AgentStep{}
+
+	agentRunResult, err := agentCLIClient.RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:          agentKind,
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Fix the bug.",
+		BridgeInstructions: "Work only here.",
+		CliSessionStarted:  func(cliSessionId string) {},
+		AgentStepTaken: func(agentStep *infra.AgentStep) {
+			agentSteps = append(agentSteps, *agentStep)
+		},
+	})
+
+	return agentRunResult, agentSteps, err
+}
+
+func writeTestCodexLog(t *testing.T, codexThreadId string, codexLogLines string) {
+	t.Helper()
+
+	codexHomePath := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHomePath)
+
+	codexLogFolderPath := filepath.Join(codexHomePath, "sessions", "2026", "12", "12")
+	require.NoError(t, os.MkdirAll(codexLogFolderPath, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(codexLogFolderPath, "rollout-2026-12-12T11-05-56-"+codexThreadId+".jsonl"), []byte(codexLogLines), 0o600))
 }
 
 func TestAgentCLIClient_Success_WhenClaudeReportsResult(t *testing.T) {
@@ -120,7 +159,6 @@ func TestAgentCLIClient_Failure_WhenRunIsCancelled(t *testing.T) {
 	startedAt := time.Now()
 
 	_, _, err := runFakeAgent(t, agentRunCtx, agentSessionModel.ClaudeAgentKindEnum, `sleep 30`)
-
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "stopped")
 	assert.Less(t, time.Since(startedAt), 5*time.Second)
@@ -143,7 +181,6 @@ func TestAgentCLIClient_Success_WhenClaudeResumesSession(t *testing.T) {
 			startedCliSessionIds = append(startedCliSessionIds, cliSessionId)
 		},
 	})
-
 	require.NoError(t, err)
 	assert.Contains(t, agentRunResult.FinalMessage, "--resume claude-session-1")
 	assert.NotContains(t, agentRunResult.FinalMessage, "--session-id")
@@ -172,44 +209,9 @@ echo "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\"
 			startedCliSessionIds = append(startedCliSessionIds, cliSessionId)
 		},
 	})
-
 	require.NoError(t, err)
 	assert.Equal(t, "args=exec resume --json --dangerously-bypass-approvals-and-sandbox codex-thread-1 - prompt=Also add a test.", agentRunResult.FinalMessage)
 	assert.Empty(t, startedCliSessionIds)
-}
-
-func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string) (*infra.AgentRunResult, []infra.AgentStep) {
-	t.Helper()
-
-	agentRunResult, agentSteps, err := runFakeAgentFromOutput(t, agentKind, agentOutputLines, "exit 0")
-	require.NoError(t, err)
-
-	return agentRunResult, agentSteps
-}
-
-// runFakeAgentFromOutput prints agentOutputLines as the CLI output, and then runs exitCommand.
-func runFakeAgentFromOutput(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string, exitCommand string) (*infra.AgentRunResult, []infra.AgentStep, error) {
-	t.Helper()
-
-	agentOutputPath := filepath.Join(t.TempDir(), "agent-output.jsonl")
-	require.NoError(t, os.WriteFile(agentOutputPath, []byte(agentOutputLines), 0o600))
-
-	fakeCLIPath := writeFakeCLI(t, "cat '"+agentOutputPath+"'\n"+exitCommand)
-	agentCLIClient := infra.NewAgentCLIClient(fakeCLIPath, fakeCLIPath)
-
-	agentSteps := []infra.AgentStep{}
-
-	agentRunResult, err := agentCLIClient.RunAgent(context.Background(), &infra.AgentRunRequest{
-		AgentKind:          agentKind,
-		WorkingDirectory:   t.TempDir(),
-		Prompt:             "Fix the bug.",
-		BridgeInstructions: "Work only here.",
-		CliSessionStarted:  func(cliSessionId string) {},
-		AgentStepTaken: func(agentStep *infra.AgentStep) {
-			agentSteps = append(agentSteps, *agentStep)
-		},
-	})
-	return agentRunResult, agentSteps, err
 }
 
 func TestAgentCLIClient_Success_WhenClaudeReportsSteps(t *testing.T) {
@@ -224,11 +226,25 @@ func TestAgentCLIClient_Success_WhenClaudeReportsSteps(t *testing.T) {
 
 	assert.Equal(t, "Done.", agentRunResult.FinalMessage)
 	assert.Equal(t, []infra.AgentStep{
-		{Message: "I will read the README."},
-		{Action: "Read", Parameter: "/w/README.md"},
-		{Action: "Ran", Parameter: "cat <<EOF > notes.txt …"},
-		{Action: "Edited", Parameter: "/w/README.md"},
-		{Action: "Used", Parameter: "TodoWrite"},
+		{
+			Message: "I will read the README.",
+		},
+		{
+			Action:    "Read",
+			Parameter: "/w/README.md",
+		},
+		{
+			Action:    "Ran",
+			Parameter: "cat <<EOF > notes.txt …",
+		},
+		{
+			Action:    "Edited",
+			Parameter: "/w/README.md",
+		},
+		{
+			Action:    "Used",
+			Parameter: "TodoWrite",
+		},
 	}, agentSteps)
 }
 
@@ -243,9 +259,17 @@ func TestAgentCLIClient_Success_WhenCodexReportsSteps(t *testing.T) {
 
 	assert.Equal(t, "Done.", agentRunResult.FinalMessage)
 	assert.Equal(t, []infra.AgentStep{
-		{Message: "I will start."},
-		{Action: "Ran", Parameter: "ls -la"},
-		{Action: "Edited", Parameter: "README.md"},
+		{
+			Message: "I will start.",
+		},
+		{
+			Action:    "Ran",
+			Parameter: "ls -la",
+		},
+		{
+			Action:    "Edited",
+			Parameter: "README.md",
+		},
 	}, agentSteps)
 }
 
@@ -259,32 +283,16 @@ func TestAgentCLIClient_Success_WhenClaudeReportsContextSize(t *testing.T) {
 }
 
 func TestAgentCLIClient_Success_WhenCodexLogHoldsContextSize(t *testing.T) {
-	codexHomePath := t.TempDir()
-	t.Setenv("CODEX_HOME", codexHomePath)
-
-	codexLogFolderPath := filepath.Join(codexHomePath, "sessions", "2026", "12", "12")
-	require.NoError(t, os.MkdirAll(codexLogFolderPath, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(codexLogFolderPath, "rollout-2026-12-12T11-05-56-codex-thread-1.jsonl"), []byte(`{"type":"event_msg","payload":{"type":"token_count","info":null}}
+	writeTestCodexLog(t, "codex-thread-1", `{"type":"event_msg","payload":{"type":"token_count","info":null}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30000,"cached_input_tokens":25000,"output_tokens":100}}}}
 {"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":41000,"cached_input_tokens":40000,"output_tokens":200}}}}
-`), 0o600))
+`)
 
 	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
 {"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}
 `)
 
 	assert.Equal(t, 41200, agentRunResult.ContextTokens)
-}
-
-func writeTestCodexLog(t *testing.T, codexThreadId string, codexLogLines string) {
-	t.Helper()
-
-	codexHomePath := t.TempDir()
-	t.Setenv("CODEX_HOME", codexHomePath)
-
-	codexLogFolderPath := filepath.Join(codexHomePath, "sessions", "2026", "12", "12")
-	require.NoError(t, os.MkdirAll(codexLogFolderPath, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(codexLogFolderPath, "rollout-2026-12-12T11-05-56-"+codexThreadId+".jsonl"), []byte(codexLogLines), 0o600))
 }
 
 func TestAgentCLIClient_Success_WhenClaudeReportsUsage(t *testing.T) {

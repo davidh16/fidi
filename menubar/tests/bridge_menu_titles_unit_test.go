@@ -30,8 +30,16 @@ func TestBuildBridgeMenuTitles_Success_WhenBridgeIsIdle(t *testing.T) {
 func TestBuildBridgeMenuTitles_Success_WhenRunsWorkAndWait(t *testing.T) {
 	bridgeMenuTitles := menubar.BuildBridgeMenuTitles(&menubar.BridgeMenuState{
 		AgentRunStatuses: []agentRunServicePackage.AgentRunStatus{
-			{AgentKind: agentSessionModel.ClaudeAgentKindEnum, IssueIdentifier: "PER-28", State: agentRunServicePackage.WorkingAgentRunStateEnum},
-			{AgentKind: agentSessionModel.ClaudeAgentKindEnum, IssueIdentifier: "PER-28", State: agentRunServicePackage.QueuedAgentRunStateEnum},
+			{
+				AgentKind:       agentSessionModel.ClaudeAgentKindEnum,
+				IssueIdentifier: "PER-28",
+				State:           agentRunServicePackage.WorkingAgentRunStateEnum,
+			},
+			{
+				AgentKind:       agentSessionModel.ClaudeAgentKindEnum,
+				IssueIdentifier: "PER-28",
+				State:           agentRunServicePackage.QueuedAgentRunStateEnum,
+			},
 			{
 				AgentKind:       agentSessionModel.CodexAgentKindEnum,
 				IssueIdentifier: "PER-31",
@@ -46,8 +54,13 @@ func TestBuildBridgeMenuTitles_Success_WhenRunsWorkAndWait(t *testing.T) {
 			},
 		},
 		LatestAgentUsagesByAgentKind: map[agentSessionModel.AgentKindEnum]infra.AgentUsage{
-			agentSessionModel.ClaudeAgentKindEnum: {UsedPercent: 42.4, ResetsAt: time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)},
-			agentSessionModel.CodexAgentKindEnum:  {UsedPercent: 100},
+			agentSessionModel.ClaudeAgentKindEnum: {
+				UsedPercent: 42.4,
+				ResetsAt:    time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC),
+			},
+			agentSessionModel.CodexAgentKindEnum: {
+				UsedPercent: 100,
+			},
 		},
 		WebhookRelayState: menubar.ConnectedWebhookRelayStateEnum,
 		ReadAt:            testMenuReadAt,

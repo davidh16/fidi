@@ -2,7 +2,7 @@
 # Runs "fidi uninstall" of the installed app. It removes this computer from the relay, and deletes Fidi and its data.
 set -euo pipefail
 
-if [ "$(uname)" = Linux ]; then
+if [[ "$(uname)" == Linux ]]; then
 	installed_executable_path="$HOME/.local/bin/fidi"
 else
 	installed_executable_path="$HOME/Applications/Fidi.app/Contents/MacOS/fidi"
@@ -13,7 +13,7 @@ else
 	rm -f "$HOME/Library/LaunchAgents/$old_bundle_identifier.plist"
 fi
 
-if [ ! -x "$installed_executable_path" ]; then
+if [[ ! -x "$installed_executable_path" ]]; then
 	echo "Fidi is not installed at $installed_executable_path."
 	exit 1
 fi

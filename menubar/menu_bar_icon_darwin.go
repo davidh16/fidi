@@ -11,7 +11,7 @@ import (
 //go:embed icons/menu_bar_helmet.png
 var menuBarHelmetIcon []byte
 
-// setMenuBarIcon shows the helmet as a template image, so macOS colors it to fit a light or dark menu bar.
+// setMenuBarIcon shows the helmet as a template image.
 func setMenuBarIcon() {
 	systray.SetTemplateIcon(menuBarHelmetIcon, menuBarHelmetIcon)
 }

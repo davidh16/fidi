@@ -282,6 +282,10 @@ function storedComputers() {
   return durableObjectContext.storage.sql.exec("SELECT id, name, projects_json FROM computers ORDER BY name").toArray();
 }
 
+function storedWebhookCount() {
+  return durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count;
+}
+
 function storedRecipientCount() {
   return durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS recipient_count FROM webhook_recipients").one().recipient_count;
 }
@@ -292,8 +296,12 @@ function githubWebhookBody(githubRepository, webhookText) {
   return JSON.stringify({ repository: { full_name: githubRepository }, text: webhookText });
 }
 
+function decodedBody(relayedWebhook) {
+  return Buffer.from(relayedWebhook.bodyBase64, "base64").toString("utf8");
+}
+
 function relayedBodies(bridgeSocket) {
-  return bridgeSocket.sentWebhooks().map((relayedWebhook) => Buffer.from(relayedWebhook.bodyBase64, "base64").toString("utf8"));
+  return bridgeSocket.sentWebhooks().map((relayedWebhook) => decodedBody(relayedWebhook));
 }
 
 function sendProjects(bridgeSocket, computerProjects) {
@@ -323,7 +331,7 @@ test("a webhook reaches the connected bridge with its exact body and headers", a
   const [relayedWebhook] = bridgeSocket.sentWebhooks();
   assert.equal(relayedWebhook.type, "webhook");
   assert.equal(relayedWebhook.path, "/api/v1/webhooks/linear/claude");
-  assert.equal(Buffer.from(relayedWebhook.bodyBase64, "base64").toString("utf8"), webhookBody);
+  assert.equal(decodedBody(relayedWebhook), webhookBody);
   assert.equal(relayedWebhook.headers["linear-signature"], "abc123");
   assert.equal(relayedWebhook.headers["linear-delivery"], "delivery-1");
   assert.equal(relayedWebhook.headers["cf-connecting-ip"], undefined);
@@ -460,7 +468,7 @@ test("the relay does not store a webhook that no computer gets", async () => {
 
   const { bridgeSocket } = await connectBridge();
   assert.deepEqual(relayedBodies(bridgeSocket), []);
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
 });
 
 test("a webhook stays until each of its computers confirmed it", async () => {
@@ -475,7 +483,7 @@ test("a webhook stays until each of its computers confirmed it", async () => {
   assert.deepEqual(relayedBodies(linuxBridgeSocket), ["for both"]);
 
   await webhookRelay.webSocketMessage(linuxBridgeSocket, JSON.stringify({ type: "ack", id: macWebhook.id }));
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
   assert.equal(storedRecipientCount(), 0);
 });
 
@@ -669,7 +677,7 @@ test("the relay refuses a Linear webhook with a wrong signature", async () => {
   const webhookResponse = await postSignedLinearWebhook(sessionCreatedWebhook(), "wrong-secret");
 
   assert.equal(webhookResponse.status, 401);
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
 });
 
 test("the computer label of the issue decides the owner", async () => {
@@ -753,7 +761,7 @@ test("a stop before the answer forgets the waiting session", async () => {
   await webhookRelay.alarm();
 
   assert.deepEqual(relayedWebhookActions(macBridgeSocket), []);
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
   assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS session_count FROM agent_sessions").one().session_count, 0);
 });
 
@@ -803,7 +811,7 @@ test("the relay posts an error when no computer is registered", async () => {
   await webhookRelay.alarm();
 
   assert.equal(fakeLinear.postedActivities[0].content.type, "error");
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
 });
 
 test("a session from before the owner rules goes to every computer", async () => {
@@ -835,7 +843,6 @@ test("the relay adds the new column to the webhook table of an older relay", asy
   assert.deepEqual(relayedWebhookActions(macBridgeSocket), ["created"]);
 });
 
-
 function issueChangedWebhook() {
   return { type: "Issue", action: "update", data: { id: linearIssueUuid } };
 }
@@ -847,7 +854,7 @@ function relayedPaths(bridgeSocket) {
 function relayedMessageBody(bridgeSocket, messagePath) {
   const relayedMessage = bridgeSocket.sentWebhooks().find((relayedWebhook) => relayedWebhook.path === messagePath);
 
-  return JSON.parse(Buffer.from(relayedMessage.bodyBase64, "base64").toString("utf8"));
+  return JSON.parse(decodedBody(relayedMessage));
 }
 
 function sendHandover(bridgeSocket, handoffDocument) {
@@ -956,8 +963,8 @@ test("the move ends without a handoff when the old computer does not answer in t
   await postSignedLinearWebhook(issueChangedWebhook());
   await webhookRelay.alarm();
 
-  const issueMoveEnd = durableObjectContext.storage.sql.exec("SELECT ends_at_ms FROM issue_moves").one().ends_at_ms;
-  assert.equal(durableObjectContext.alarmTimes.at(-1), issueMoveEnd);
+  const issueMoveEndsAtMs = durableObjectContext.storage.sql.exec("SELECT ends_at_ms FROM issue_moves").one().ends_at_ms;
+  assert.equal(durableObjectContext.alarmTimes.at(-1), issueMoveEndsAtMs);
   assert.equal(storedIssueOwner(), "computer-mac");
 
   durableObjectContext.storage.sql.exec("UPDATE issue_moves SET ends_at_ms = ?", Date.now() - 1);
@@ -1132,7 +1139,7 @@ test("the unconfirmed webhooks of a removed computer are dropped", async () => {
   await requestComputers("DELETE", "/relay/computers/computer-mac");
 
   assert.equal(storedRecipientCount(), 0);
-  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+  assert.equal(storedWebhookCount(), 0);
 });
 
 test("an issue of a removed computer gets a new owner at its next webhook", async () => {

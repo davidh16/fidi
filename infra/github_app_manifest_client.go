@@ -33,7 +33,7 @@ type CreatedGithubApp struct {
 	PrivateKeyPEM string `json:"pem"`
 }
 
-// GithubAppManifestClient creates GitHub Apps with the manifest flow. It needs no login, because the one-time code is the credential.
+// GithubAppManifestClient creates GitHub Apps with the manifest flow. It needs no login.
 type GithubAppManifestClient struct {
 	githubAPIClient
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
-	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
 	webhookRelayRepo "github.com/davidh16/fidi/repos/webhook_relay"
 	"github.com/davidh16/fidi/services"
@@ -39,23 +38,6 @@ var sharedSettingNames = []string{
 	"CLOUDFLARE_API_TOKEN",
 	"CONTEXT_HANDOFF_CLAUDE_TOKENS",
 	"CONTEXT_HANDOFF_CODEX_TOKENS",
-}
-
-// githubAppPrivateKeyPathSetting is the setting of the key file of a GitHub app, and its default path in the data folder.
-type githubAppPrivateKeyPathSetting struct {
-	pathSettingName         string
-	defaultPathInDataFolder string
-}
-
-var githubAppPrivateKeyPathSettingsByAgentKind = map[agentSessionModel.AgentKindEnum]githubAppPrivateKeyPathSetting{
-	agentSessionModel.ClaudeAgentKindEnum: {
-		pathSettingName:         "GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH",
-		defaultPathInDataFolder: "github-apps/claude.pem",
-	},
-	agentSessionModel.CodexAgentKindEnum: {
-		pathSettingName:         "GITHUB_CODEX_APP_PRIVATE_KEY_PATH",
-		defaultPathInDataFolder: "github-apps/codex.pem",
-	},
 }
 
 type SettingsTransferServiceInterface interface {
@@ -103,13 +85,14 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 	}
 
 	for _, sharedSettingName := range sharedSettingNames {
-		if settingValue := os.Getenv(sharedSettingName); settingValue != "" {
+		settingValue := os.Getenv(sharedSettingName)
+		if settingValue != "" {
 			transferFile.SettingValuesByName[sharedSettingName] = settingValue
 		}
 	}
 
-	for agentKind, keyPathSetting := range githubAppPrivateKeyPathSettingsByAgentKind {
-		privateKeyPath, err := bridge_data.PathSetting(keyPathSetting.pathSettingName, keyPathSetting.defaultPathInDataFolder)
+	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
+		privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 		}
@@ -171,7 +154,9 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 		Bool("webhook_relay", transferFile.WebhookRelay != nil).
 		Msg("settings exported")
 
-	return &ExportSettingsResult{Password: settingsFilePassword}, nil
+	return &ExportSettingsResult{
+		Password: settingsFilePassword,
+	}, nil
 }
 
 func (settingsTransferService *SettingsTransferService) ImportSettings(ctx context.Context, input *ImportSettingsInput) (*ImportSettingsResult, error) {
@@ -212,13 +197,13 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 
 	importResult := &ImportSettingsResult{}
 
-	for agentKind, keyPathSetting := range githubAppPrivateKeyPathSettingsByAgentKind {
+	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
 		privateKeyText, fileHasKey := transferFile.GithubAppPrivateKeysByAgentKind[string(agentKind)]
 		if !fileHasKey {
 			continue
 		}
 
-		privateKeyPath, err := bridge_data.PathSetting(keyPathSetting.pathSettingName, keyPathSetting.defaultPathInDataFolder)
+		privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 		}
@@ -301,4 +286,20 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		Msg("settings imported")
 
 	return importResult, nil
+}
+
+// settingsTransferFile is the JSON inside a sealed settings file.
+type settingsTransferFile struct {
+	FormatVersion                   int                      `json:"formatVersion"`
+	SettingValuesByName             map[string]string        `json:"settingValuesByName"`
+	GithubAppPrivateKeysByAgentKind map[string]string        `json:"githubAppPrivateKeysByAgentKind"`
+	WebhookRelay                    *transferredWebhookRelay `json:"webhookRelay,omitempty"`
+}
+
+type transferredWebhookRelay struct {
+	Uuid                string `json:"uuid"`
+	CloudflareAccountId string `json:"cloudflareAccountId"`
+	WorkerURL           string `json:"workerUrl"`
+	RelaySecret         string `json:"relaySecret"`
+	WorkerDeployHash    string `json:"workerDeployHash"`
 }

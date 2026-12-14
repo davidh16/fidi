@@ -27,7 +27,6 @@ func TestPasswordSeal_Failure_WhenPasswordIsWrong(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = infra.OpenWithPassword(sealedBytes, "wrong password")
-
 	assert.ErrorIs(t, err, infra.ErrWrongPasswordOrDamagedSeal)
 }
 
@@ -46,11 +45,9 @@ func TestPasswordSeal_Failure_WhenAnyByteChanged(t *testing.T) {
 
 func TestPasswordSeal_Failure_WhenFileIsNotSealed(t *testing.T) {
 	_, err := infra.OpenWithPassword([]byte("LINEAR_CLAUDE_CLIENT_ID=abc\n"), testSealPassword)
-
 	assert.ErrorIs(t, err, infra.ErrNotSealedWithPassword)
 
 	_, err = infra.OpenWithPassword([]byte("FIDI-SEALED-1\nshort"), testSealPassword)
-
 	assert.ErrorIs(t, err, infra.ErrWrongPasswordOrDamagedSeal)
 }
 

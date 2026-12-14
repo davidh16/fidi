@@ -1,7 +1,7 @@
 package relay_message
 
-// IssueHandoverRequestRequest is the request of the relay to stop the work on an issue that moves to another computer.
-type IssueHandoverRequestRequest struct {
+// StartIssueHandoverRequest is the request of the relay to stop the work on an issue that moves to another computer.
+type StartIssueHandoverRequest struct {
 	LinearIssueUuid string `json:"issueUuid" validate:"required"`
 }
 

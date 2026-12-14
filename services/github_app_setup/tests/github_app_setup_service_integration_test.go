@@ -16,7 +16,6 @@ import (
 	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
-	"github.com/davidh16/fidi/services"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -79,6 +78,7 @@ func TestGithubAppSetup_Success_WhenAppIsCreated(t *testing.T) {
 			PrivateKeyPEM: "-----BEGIN RSA PRIVATE KEY-----\ntest\n-----END RSA PRIVATE KEY-----\n",
 		},
 	}
+
 	githubAppSetupService, dataFolderPath := newGithubAppSetupTestService(t, fakeClient)
 	ctx := context.Background()
 
@@ -141,6 +141,7 @@ func TestGithubAppSetup_Failure_WhenStateIsUnknownOrUsed(t *testing.T) {
 			Slug: "claude-agent-3f9a1c",
 		},
 	}
+
 	githubAppSetupService, _ := newGithubAppSetupTestService(t, fakeClient)
 	ctx := context.Background()
 
@@ -155,7 +156,7 @@ func TestGithubAppSetup_Failure_WhenStateIsUnknownOrUsed(t *testing.T) {
 		SetupState:   "wrong-state",
 		ManifestCode: "one-time-code",
 	})
-	requireBusinessStatus(t, err, http.StatusNotFound)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusNotFound)
 	assert.Empty(t, fakeClient.lastManifestCode)
 
 	_, err = githubAppSetupService.FinishGithubAppSetup(ctx, &githubAppSetupServicePackage.FinishGithubAppSetupInput{
@@ -168,11 +169,14 @@ func TestGithubAppSetup_Failure_WhenStateIsUnknownOrUsed(t *testing.T) {
 		SetupState:   setupState,
 		ManifestCode: "one-time-code",
 	})
-	requireBusinessStatus(t, err, http.StatusNotFound)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusNotFound)
 }
 
 func TestGithubAppSetup_Failure_WhenGithubRefusesCode(t *testing.T) {
-	fakeClient := &fakeGithubAppManifestClient{conversionErr: errors.New("GitHub answered 404")}
+	fakeClient := &fakeGithubAppManifestClient{
+		conversionErr: errors.New("GitHub answered 404"),
+	}
+
 	githubAppSetupService, dataFolderPath := newGithubAppSetupTestService(t, fakeClient)
 	ctx := context.Background()
 
@@ -185,7 +189,7 @@ func TestGithubAppSetup_Failure_WhenGithubRefusesCode(t *testing.T) {
 		SetupState:   setupStateOfPageURL(t, startSetupOutput.SetupPageURL),
 		ManifestCode: "expired-code",
 	})
-	requireBusinessStatus(t, err, http.StatusInternalServerError)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusInternalServerError)
 
 	githubAppSetupResult := <-startSetupOutput.GithubAppSetupResult
 	require.Error(t, githubAppSetupResult.Err)
@@ -199,8 +203,7 @@ func TestGithubAppSetup_Failure_WhenAppIsSetUpAlready(t *testing.T) {
 	_, err := githubAppSetupService.StartGithubAppSetup(context.Background(), &githubAppSetupServicePackage.StartGithubAppSetupInput{
 		AgentKind: agentSessionModel.ClaudeAgentKindEnum,
 	})
-
-	requireBusinessStatus(t, err, http.StatusConflict)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusConflict)
 }
 
 func TestGithubAppSetup_Success_WhenNewSetupReplacesOld(t *testing.T) {
@@ -224,13 +227,5 @@ func TestGithubAppSetup_Success_WhenNewSetupReplacesOld(t *testing.T) {
 	_, err = githubAppSetupService.GetGithubAppManifestForm(ctx, &githubAppSetupServicePackage.GetGithubAppManifestFormInput{
 		SetupState: setupStateOfPageURL(t, firstSetupOutput.SetupPageURL),
 	})
-	requireBusinessStatus(t, err, http.StatusNotFound)
-}
-
-func requireBusinessStatus(t *testing.T, err error, expectedStatus int) {
-	t.Helper()
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, expectedStatus, businessError.Status)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusNotFound)
 }

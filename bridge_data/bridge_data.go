@@ -23,6 +23,9 @@ const bridgeDataFolderName = "fidi"
 
 const bridgeSettingsFileName = "settings.env"
 
+// EnvFileName is the name of the optional .env file in the working folder and in the data folder.
+const EnvFileName = ".env"
+
 // The login shell gets this long to print its PATH.
 const loginShellTimeout = 10 * time.Second
 
@@ -120,7 +123,7 @@ func SaveBridgeSettings(settingValuesByName map[string]string) error {
 		return fmt.Errorf("write the settings: %w", err)
 	}
 
-	// The new file replaces the old one in one step, so a crash cannot leave half a file.
+	// The new file replaces the old one in one step.
 	temporarySettingsFilePath := bridgeSettingsFilePath + ".new"
 	if err := os.WriteFile(temporarySettingsFilePath, []byte(settingsFileText+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write the settings file: %w", err)
@@ -141,14 +144,12 @@ func RemoveSettingsFromDataFolderEnvFile(settingNames []string) error {
 		return err
 	}
 
-	envFilePath := filepath.Join(bridgeDataFolderPath, ".env")
+	envFilePath := filepath.Join(bridgeDataFolderPath, EnvFileName)
 
 	envFileText, err := os.ReadFile(envFilePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
-	}
-
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("read the .env file: %w", err)
 	}
 
@@ -166,29 +167,28 @@ func RemoveSettingsFromDataFolderEnvFile(settingNames []string) error {
 }
 
 // LoadLoginShellPath sets PATH to the PATH of the login shell of the person.
-// macOS starts an app with a short PATH, which does not hold claude, codex, git and gh.
 func LoadLoginShellPath(ctx context.Context) error {
-	loginShellPath := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
+	loginShellProgramPath := cmp.Or(os.Getenv("SHELL"), "/bin/zsh")
 
 	shellCtx, cancelShell := context.WithTimeout(ctx, loginShellTimeout)
 	defer cancelShell()
 
-	// The interactive shell also reads .zshrc, where tools such as nvm add to PATH. The markers keep out the text that the shell files print.
-	shellCommand := exec.CommandContext(shellCtx, loginShellPath, "-ilc", `printf '`+loginShellPathMarker+`%s`+loginShellPathMarker+`' "$PATH"`)
+	// The markers keep out the text that the shell files print.
+	shellCommand := exec.CommandContext(shellCtx, loginShellProgramPath, "-ilc", `printf '`+loginShellPathMarker+`%s`+loginShellPathMarker+`' "$PATH"`)
 
 	shellOutput, err := shellCommand.Output()
 	if err != nil {
-		return fmt.Errorf("read the PATH of %s: %w", loginShellPath, err)
+		return fmt.Errorf("read the PATH of %s: %w", loginShellProgramPath, err)
 	}
 
-	_, pathAndRest, found := strings.Cut(string(shellOutput), loginShellPathMarker)
-	if !found {
-		return fmt.Errorf("%s printed no PATH", loginShellPath)
+	_, pathAndRest, startMarkerFound := strings.Cut(string(shellOutput), loginShellPathMarker)
+	if !startMarkerFound {
+		return fmt.Errorf("%s printed no PATH", loginShellProgramPath)
 	}
 
-	shellPathValue, _, found := strings.Cut(pathAndRest, loginShellPathMarker)
-	if !found || shellPathValue == "" {
-		return fmt.Errorf("%s printed no PATH", loginShellPath)
+	shellPathValue, _, endMarkerFound := strings.Cut(pathAndRest, loginShellPathMarker)
+	if !endMarkerFound || shellPathValue == "" {
+		return fmt.Errorf("%s printed no PATH", loginShellProgramPath)
 	}
 
 	return os.Setenv("PATH", shellPathValue)
@@ -200,6 +200,11 @@ func LocalServerAddress() string {
 		cmp.Or(os.Getenv("SERVER_BIND_ADDRESS"), defaultServerBindAddress),
 		LocalServerPort(),
 	)
+}
+
+// LocalServerBaseURL returns the address of the server for a browser on this computer.
+func LocalServerBaseURL() string {
+	return "http://" + defaultServerBindAddress + ":" + LocalServerPort()
 }
 
 func LocalServerPort() string {

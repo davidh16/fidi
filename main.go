@@ -43,12 +43,12 @@ const restartedBridgeSettingName = "BRIDGE_RESTARTED"
 // The desktop entry action "Uninstall Fidi" sets this setting. The bridge then stops the running bridge, and opens the uninstall dialog.
 const uninstallAtStartSettingName = "FIDI_UNINSTALL"
 
-// The old bridge stops its runs first, so the new bridge waits up to this long for the lock.
+// The new bridge waits up to this long for the lock of the old bridge.
 const restartLockWaitTimeout = 2 * time.Minute
 
 const restartLockRetryInterval = 500 * time.Millisecond
 
-// The CLI gets 10 seconds to stop, and then Linear gets 10 seconds for the last reply of each run.
+// The bridge waits this long for the agent runs to stop at shutdown.
 const agentRunsStopTimeout = 30 * time.Second
 
 func main() {
@@ -79,11 +79,11 @@ func main() {
 
 	// The first .env that exists is loaded, then the settings file of the bridge.
 	// A value that the shell sets wins over .env, and .env wins over the settings file.
-	envFilePaths := []string{".env"}
+	envFilePaths := []string{bridge_data.EnvFileName}
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
 	if err == nil {
-		envFilePaths = append(envFilePaths, filepath.Join(bridgeDataFolderPath, ".env"))
+		envFilePaths = append(envFilePaths, filepath.Join(bridgeDataFolderPath, bridge_data.EnvFileName))
 	}
 
 	for _, envFilePath := range envFilePaths {
@@ -110,7 +110,7 @@ func main() {
 
 	runsAsDesktopApp := bridge_data.RunsAsDesktopApp()
 
-	// A desktop app has no terminal, so the app writes its logs to a file, and always shows the menu.
+	// A desktop app writes its logs to a file, and always shows the menu.
 	if runsAsDesktopApp {
 		if err := redirectOutputToLogFile(); err != nil {
 			fmt.Fprintln(os.Stderr, "failed to open the log file:", err)
@@ -142,6 +142,7 @@ func main() {
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to get the database connection pool")
 	}
+
 	defer sqlDatabase.Close()
 
 	centralInfra, err := infra.NewCentralInfra()
@@ -166,6 +167,7 @@ func main() {
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to open the bridge lock file")
 	}
+
 	defer bridgeLockFile.Close()
 
 	if len(os.Args) > 1 {
@@ -233,6 +235,7 @@ func main() {
 	}
 
 	var webhookRelayClient *infra.WebhookRelayClient
+
 	if webhookRelay != nil {
 		computerIdentity, err := bridge_data.LoadComputerIdentity()
 		if err != nil {
@@ -269,13 +272,16 @@ func main() {
 	}
 
 	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {
-		appLogger.Fatal().Err(err).Msg("failed to continue the stored agent runs")
+		appLogger.Fatal().
+			Err(err).
+			AnErr("original_error", errors.Unwrap(err)).
+			Msg("failed to continue the stored agent runs")
 	}
 
 	// serveBridge runs the server and the relay until the shutdown, and returns true when the shutdown failed.
 	serveBridge := func() bool {
-
 		serverWaitGroup.Add(1)
+
 		go func() {
 			defer serverWaitGroup.Done()
 
@@ -287,6 +293,7 @@ func main() {
 
 		if webhookRelayClient != nil {
 			serverWaitGroup.Add(1)
+
 			go func() {
 				defer serverWaitGroup.Done()
 
@@ -320,14 +327,17 @@ func main() {
 
 		serverWaitGroup.Wait()
 
-		// The server and the relay take no new webhooks now, so no new comment can arrive after the hand-over.
+		// The bridge hands over the collected comments after the server and the relay stop.
 		centralService.GithubWebhookService.HandOverCollectedPullRequestComments()
 
 		agentRunsStopCtx, cancelAgentRunsStop := context.WithTimeout(context.Background(), agentRunsStopTimeout)
 		defer cancelAgentRunsStop()
 
 		if err := centralService.AgentRunService.WaitForAgentRuns(agentRunsStopCtx); err != nil {
-			appLogger.Error().Err(err).Msg("agent runs did not stop")
+			appLogger.Error().
+				Err(err).
+				AnErr("original_error", errors.Unwrap(err)).
+				Msg("agent runs did not stop")
 			serverFailed = true
 		}
 
@@ -354,9 +364,10 @@ func main() {
 			restartBridge,
 			uninstallBridge,
 		)
+
 		serverFailedResult := make(chan bool, 1)
 
-		// macOS runs the menu bar only on the main thread, so systray.Run takes it, and the bridge runs beside it.
+		// systray.Run takes the main thread, and the bridge runs beside it.
 		systray.Run(func() {
 			bridgeMenu.ShowBridgeMenu(appCtx)
 
@@ -381,7 +392,7 @@ func main() {
 		sqlDatabase.Close()
 
 		for _, leftOverFidiItem := range centralService.UninstallService.DeleteFidiFiles() {
-			appLogger.Error().Err(leftOverFidiItem.DeleteErr).Str("item", leftOverFidiItem.ItemDescription).Msg("the uninstall did not delete this item")
+			appLogger.Error().Err(leftOverFidiItem.DeleteFailure).Str("item", leftOverFidiItem.ItemDescription).Msg("the uninstall did not delete this item")
 		}
 
 		return
@@ -409,7 +420,7 @@ func main() {
 	}
 }
 
-// lockBridge takes the bridge lock. A restarted bridge waits for the lock, because the old bridge still stops.
+// lockBridge takes the bridge lock. A restarted bridge waits for the lock.
 func lockBridge(ctx context.Context, bridgeLockFile *os.File, waitForOldBridge bool) error {
 	lockWaitDeadline := time.Now().Add(restartLockWaitTimeout)
 

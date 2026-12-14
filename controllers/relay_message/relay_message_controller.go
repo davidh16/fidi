@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/davidh16/fidi/controllers/controller_errors"
-	"github.com/davidh16/fidi/logger"
 	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
 	"github.com/davidh16/fidi/validator"
 
@@ -13,36 +12,35 @@ import (
 
 type RelayMessageController struct {
 	inputValidator   *validator.Validator
-	appLogger        *logger.Logger
 	IssueMoveService issueMoveServicePackage.IssueMoveServiceInterface
 }
 
 func NewRelayMessageController(
 	inputValidator *validator.Validator,
-	appLogger *logger.Logger,
 	issueMoveService issueMoveServicePackage.IssueMoveServiceInterface,
 ) *RelayMessageController {
 	return &RelayMessageController{
 		inputValidator:   inputValidator,
-		appLogger:        appLogger,
 		IssueMoveService: issueMoveService,
 	}
 }
 
 // ReceiveIssueHandoverRequest starts the hand-over of the issue, and answers before the hand-over ends.
 func (relayMessageController *RelayMessageController) ReceiveIssueHandoverRequest(echoContext echo.Context) error {
-	handoverRequestRequest := new(IssueHandoverRequestRequest)
-	if err := echoContext.Bind(handoverRequestRequest); err != nil {
+	startIssueHandoverRequest := new(StartIssueHandoverRequest)
+	if err := echoContext.Bind(startIssueHandoverRequest); err != nil {
 		return controller_errors.RequestBindingError(err)
 	}
 
-	if err := relayMessageController.inputValidator.ValidateRequest(handoverRequestRequest); err != nil {
+	if err := relayMessageController.inputValidator.ValidateRequest(startIssueHandoverRequest); err != nil {
 		return controller_errors.RequestValidationError(err)
 	}
 
-	err := relayMessageController.IssueMoveService.StartIssueHandover(echoContext.Request().Context(), &issueMoveServicePackage.StartIssueHandoverInput{
-		LinearIssueUuid: handoverRequestRequest.LinearIssueUuid,
-	})
+	startIssueHandoverInput := &issueMoveServicePackage.StartIssueHandoverInput{
+		LinearIssueUuid: startIssueHandoverRequest.LinearIssueUuid,
+	}
+
+	err := relayMessageController.IssueMoveService.StartIssueHandover(echoContext.Request().Context(), startIssueHandoverInput)
 	if err != nil {
 		return err
 	}
@@ -60,10 +58,12 @@ func (relayMessageController *RelayMessageController) ReceiveIssueHandover(echoC
 		return controller_errors.RequestValidationError(err)
 	}
 
-	err := relayMessageController.IssueMoveService.ReceiveIssueHandover(echoContext.Request().Context(), &issueMoveServicePackage.ReceiveIssueHandoverInput{
+	receiveIssueHandoverInput := &issueMoveServicePackage.ReceiveIssueHandoverInput{
 		LinearIssueUuid: handoverRequest.LinearIssueUuid,
 		HandoffDocument: handoverRequest.HandoffDocument,
-	})
+	}
+
+	err := relayMessageController.IssueMoveService.ReceiveIssueHandover(echoContext.Request().Context(), receiveIssueHandoverInput)
 	if err != nil {
 		return err
 	}

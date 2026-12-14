@@ -31,6 +31,7 @@ var (
 		LinearProjectUuid: "linear-project-1",
 		GithubRepository:  "davidh16/fidi",
 	}
+
 	secondTestProject = infra.ComputerProject{
 		LinearProjectUuid: "linear-project-2",
 		GithubRepository:  "davidh16/other",
@@ -39,13 +40,13 @@ var (
 
 // fakeWebhookRelay accepts the bridge, sends the queued webhooks on each connection, and collects the acks.
 type fakeWebhookRelay struct {
-	server               *httptest.Server
-	webhooksToSend       []map[string]any
-	ackedWebhookIds      chan int64
-	computerProjectLists chan []infra.ComputerProject
-	handoverMessages     chan issueHandoverTestMessage
-	connectionCount      chan int
-	closeAfterSending    bool
+	server                    *httptest.Server
+	webhooksToSend            []map[string]any
+	ackedWebhookIds           chan int64
+	computerProjectLists      chan []infra.ComputerProject
+	handoverMessages          chan issueHandoverTestMessage
+	acceptedConnectionNumbers chan int
+	closeAfterSending         bool
 	// refusalStatus is zero when the relay accepts the computer.
 	refusalStatus int
 
@@ -58,12 +59,12 @@ func newFakeWebhookRelay(t *testing.T, webhooksToSend []map[string]any, closeAft
 	t.Helper()
 
 	webhookRelay := &fakeWebhookRelay{
-		webhooksToSend:       webhooksToSend,
-		ackedWebhookIds:      make(chan int64, 10),
-		computerProjectLists: make(chan []infra.ComputerProject, 10),
-		handoverMessages:     make(chan issueHandoverTestMessage, 10),
-		connectionCount:      make(chan int, 10),
-		closeAfterSending:    closeAfterSending,
+		webhooksToSend:            webhooksToSend,
+		ackedWebhookIds:           make(chan int64, 10),
+		computerProjectLists:      make(chan []infra.ComputerProject, 10),
+		handoverMessages:          make(chan issueHandoverTestMessage, 10),
+		acceptedConnectionNumbers: make(chan int, 10),
+		closeAfterSending:         closeAfterSending,
 	}
 
 	webhookRelay.server = httptest.NewServer(http.HandlerFunc(webhookRelay.acceptBridge))
@@ -93,9 +94,10 @@ func (webhookRelay *fakeWebhookRelay) acceptBridge(responseWriter http.ResponseW
 	if err != nil {
 		return
 	}
+
 	defer bridgeConnection.CloseNow()
 
-	webhookRelay.connectionCount <- acceptedConnectionCount
+	webhookRelay.acceptedConnectionNumbers <- acceptedConnectionCount
 
 	for _, webhookToSend := range webhookRelay.webhooksToSend {
 		webhookMessage, _ := json.Marshal(webhookToSend)
@@ -143,6 +145,7 @@ func (webhookRelay *fakeWebhookRelay) collectBridgeMessage(bridgeMessage []byte)
 		IssueUuid       string                  `json:"issueUuid"`
 		HandoffDocument string                  `json:"handoffDocument"`
 	}
+
 	if json.Unmarshal(bridgeMessage, &parsedBridgeMessage) != nil {
 		return false
 	}
@@ -230,6 +233,18 @@ func runTestWebhookRelay(t *testing.T, webhookRelay *fakeWebhookRelay, responseS
 	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, []infra.ComputerProject{secondTestProject, firstTestProject}, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, webhookHandler)
+
+	t.Cleanup(func() {
+		stopWebhookRelay()
+		<-relayStopped
+	})
+
+	return receivedWebhooks
+}
+
+// startTestWebhookRelayClient runs the relay client until relayCtx ends. It closes the returned channel when the run stops.
+func startTestWebhookRelayClient(relayCtx context.Context, webhookRelayClient *infra.WebhookRelayClient, webhookHandler http.Handler) <-chan struct{} {
 	relayStopped := make(chan struct{})
 
 	go func() {
@@ -238,12 +253,7 @@ func runTestWebhookRelay(t *testing.T, webhookRelay *fakeWebhookRelay, responseS
 		webhookRelayClient.RunWebhookRelay(relayCtx, webhookHandler)
 	}()
 
-	t.Cleanup(func() {
-		stopWebhookRelay()
-		<-relayStopped
-	})
-
-	return receivedWebhooks
+	return relayStopped
 }
 
 func TestWebhookRelayClient_Success_WhenRelayedWebhookReachesHandler(t *testing.T) {
@@ -267,6 +277,7 @@ func TestWebhookRelayClient_Success_WhenRelayedWebhookReachesHandler(t *testing.
 
 	webhookRelay.mutex.Lock()
 	defer webhookRelay.mutex.Unlock()
+
 	assert.Equal(t, "Bearer "+testWebhookRelaySecret, webhookRelay.connectHeaders[0].Get("Authorization"))
 	assert.Equal(t, testComputerId, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Id"))
 	assert.Equal(t, testComputerName, webhookRelay.connectHeaders[0].Get("X-Fidi-Computer-Name"))
@@ -304,11 +315,11 @@ func TestWebhookRelayClient_Success_WhenRelayClosesConnection(t *testing.T) {
 
 	receivedWebhooks := runTestWebhookRelay(t, webhookRelay, http.StatusOK)
 
-	assert.Equal(t, 1, <-webhookRelay.connectionCount)
+	assert.Equal(t, 1, <-webhookRelay.acceptedConnectionNumbers)
 	<-receivedWebhooks
 
 	select {
-	case secondConnection := <-webhookRelay.connectionCount:
+	case secondConnection := <-webhookRelay.acceptedConnectionNumbers:
 		assert.Equal(t, 2, secondConnection)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the client did not connect again")
@@ -320,17 +331,11 @@ func TestWebhookRelayClient_Success_WhenContextEndsRunStops(t *testing.T) {
 	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := make(chan struct{})
-
-	go func() {
-		defer close(relayStopped)
-
-		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
-	}()
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
 
 	assert.False(t, webhookRelayClient.IsConnected())
 
-	<-webhookRelay.connectionCount
+	<-webhookRelay.acceptedConnectionNumbers
 	require.Eventually(t, webhookRelayClient.IsConnected, 5*time.Second, 10*time.Millisecond)
 
 	stopWebhookRelay()
@@ -349,13 +354,7 @@ func TestWebhookRelayClient_Failure_WhenRelayRefusesComputer(t *testing.T) {
 	webhookRelay.refusalStatus = http.StatusForbidden
 	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
-	relayStopped := make(chan struct{})
-
-	go func() {
-		defer close(relayStopped)
-
-		webhookRelayClient.RunWebhookRelay(context.Background(), http.NotFoundHandler())
-	}()
+	relayStopped := startTestWebhookRelayClient(context.Background(), webhookRelayClient, http.NotFoundHandler())
 
 	select {
 	case <-relayStopped:
@@ -375,13 +374,7 @@ func TestWebhookRelayClient_Success_WhenEmptyProjectListIsSent(t *testing.T) {
 	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, infra.NewWebhookRelayOutbox())
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := make(chan struct{})
-
-	go func() {
-		defer close(relayStopped)
-
-		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
-	}()
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
 
 	t.Cleanup(func() {
 		stopWebhookRelay()
@@ -399,13 +392,7 @@ func TestWebhookRelayClient_Success_WhenOutboxMessageIsSentAfterConnect(t *testi
 	webhookRelayClient := newTestWebhookRelayClient(t, webhookRelay, nil, webhookRelayOutbox)
 
 	relayCtx, stopWebhookRelay := context.WithCancel(context.Background())
-	relayStopped := make(chan struct{})
-
-	go func() {
-		defer close(relayStopped)
-
-		webhookRelayClient.RunWebhookRelay(relayCtx, http.NotFoundHandler())
-	}()
+	relayStopped := startTestWebhookRelayClient(relayCtx, webhookRelayClient, http.NotFoundHandler())
 
 	t.Cleanup(func() {
 		stopWebhookRelay()

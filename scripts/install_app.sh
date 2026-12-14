@@ -28,7 +28,7 @@ stop_app() {
 	fi
 }
 
-# Earlier versions started the app with a LaunchAgent. The app now opens like other apps.
+# Remove the LaunchAgent of earlier versions.
 if [[ -f "$old_launch_agent_path" ]]; then
 	echo "Removing the old LaunchAgent."
 	launchctl bootout "gui/$(id -u)/$old_bundle_identifier" 2>/dev/null || true
@@ -43,7 +43,7 @@ if [[ -d "$old_app_path" ]]; then
 	rm -rf "$old_app_path"
 fi
 
-# The database and git store full paths into the data folder, so a link keeps the old paths working.
+# A link at the old data path points to the new folder.
 if [[ -d "$old_data_path" && ! -L "$old_data_path" && ! -e "$data_path" ]]; then
 	echo "Moving the data to $data_path."
 	mv "$old_data_path" "$data_path"
@@ -57,15 +57,7 @@ fi
 echo "Building $app_path."
 "$repo_path/scripts/build_app.sh" "0.0.0-dev" "$app_path"
 
-mkdir -p "$data_path"
-
-if [[ -f "$data_path/.env" ]]; then
-	echo "Keeping the settings in $data_path/.env."
-elif [[ -f "$repo_path/.env" ]]; then
-	cp "$repo_path/.env" "$data_path/.env"
-	chmod 600 "$data_path/.env"
-	echo "Copied .env to $data_path/.env. Change the settings of the app there."
-fi
+"$repo_path/scripts/copy_repo_settings.sh" "$repo_path" "$data_path"
 
 open "$app_path"
 

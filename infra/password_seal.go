@@ -13,9 +13,6 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-// A sealed file starts with this text. The digit is the version of the format.
-var passwordSealHeader = []byte("FIDI-SEALED-1\n")
-
 // The Argon2id settings that turn a password into a key. A change needs a new header version.
 const (
 	passwordSealArgonPasses      = 3
@@ -38,6 +35,9 @@ var ErrWrongPasswordOrDamagedSeal = errors.New("the password is wrong, or the fi
 
 // ErrNotSealedWithPassword is the answer of OpenWithPassword for bytes that SealWithPassword did not make.
 var ErrNotSealedWithPassword = errors.New("the file is not a sealed Fidi file")
+
+// A sealed file starts with this text. The digit is the version of the format.
+var passwordSealHeader = []byte("FIDI-SEALED-1\n")
 
 // GenerateSealPassword returns a random password for SealWithPassword, for example "7QK2-M9XD-4HBN-T0RW-E5ZC".
 func GenerateSealPassword() (string, error) {

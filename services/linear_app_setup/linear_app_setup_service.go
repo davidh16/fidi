@@ -15,7 +15,7 @@ import (
 	"github.com/davidh16/fidi/validator"
 )
 
-// LinearNewAppPageURL is the Linear page that creates an OAuth app. Linear has no API that creates an app.
+// LinearNewAppPageURL is the Linear page that creates an OAuth app.
 const LinearNewAppPageURL = "https://linear.app/settings/api/applications/new"
 
 // linearAppSettingNames are the names of the settings that hold the Linear app of one agent.
@@ -59,7 +59,7 @@ func (linearAppSetupService *LinearAppSetupService) IsLinearAppSetUp(agentKind a
 }
 
 func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Context, input *SaveLinearAppInput) error {
-	input.ClientID = strings.TrimSpace(input.ClientID)
+	input.ClientId = strings.TrimSpace(input.ClientId)
 	input.ClientSecret = strings.TrimSpace(input.ClientSecret)
 	input.WebhookSecret = strings.TrimSpace(input.WebhookSecret)
 
@@ -73,7 +73,7 @@ func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Co
 
 	settingNames := linearAppSettingNamesOfAgent(input.AgentKind)
 
-	// A client ID in .env would win over the settings file, so the bridge does not replace an app.
+	// The bridge does not replace a Linear app.
 	if os.Getenv(settingNames.clientIdSettingName) != "" {
 		return services.Conflict(
 			sentinel_errors.LinearAppAlreadySetUpErrCategory,
@@ -82,7 +82,7 @@ func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Co
 		)
 	}
 
-	if err := linearAppSetupService.linearAppCredentialsChecker.CheckLinearAppCredentials(ctx, input.ClientID, input.ClientSecret); err != nil {
+	if err := linearAppSetupService.linearAppCredentialsChecker.CheckLinearAppCredentials(ctx, input.ClientId, input.ClientSecret); err != nil {
 		return services.BadRequest(
 			sentinel_errors.LinearAppCredentialsRefusedErrCategory,
 			sentinel_errors.LinearAppCredentialsRefusedErrMessage,
@@ -91,7 +91,7 @@ func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Co
 	}
 
 	if err := bridge_data.SaveBridgeSettings(map[string]string{
-		settingNames.clientIdSettingName:      input.ClientID,
+		settingNames.clientIdSettingName:      input.ClientId,
 		settingNames.clientSecretSettingName:  input.ClientSecret,
 		settingNames.webhookSecretSettingName: input.WebhookSecret,
 	}); err != nil {

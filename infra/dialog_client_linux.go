@@ -791,7 +791,7 @@ import (
 
 const openURLProgram = "xdg-open"
 
-// The Linux dialogs show this icon in their header, because Linux has no app bundle to take the icon from.
+// The Linux dialogs show this icon in their header.
 //
 //go:embed icons/fidi_app_icon.png
 var fidiAppIcon []byte
@@ -807,7 +807,7 @@ func startGtk() error {
 		C.setDialogAppIcon(unsafe.Pointer(&fidiAppIcon[0]), C.int(len(fidiAppIcon)))
 
 		go func() {
-			// GTK must run all its calls on the thread that started it.
+			// This goroutine runs all GTK calls on one locked thread.
 			runtime.LockOSThread()
 			C.runGtkMainLoop()
 		}()
@@ -856,6 +856,7 @@ func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButto
 	if chosenPath == nil {
 		return "", false, nil
 	}
+
 	defer C.g_free(C.gpointer(chosenPath))
 
 	return C.GoString(chosenPath), true, nil
@@ -863,11 +864,13 @@ func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButto
 
 // clipboardCopyCommand returns wl-copy on Wayland, or xclip on X11.
 func clipboardCopyCommand(ctx context.Context) (*exec.Cmd, error) {
-	if wlCopyPath, err := exec.LookPath("wl-copy"); err == nil {
+	wlCopyPath, err := exec.LookPath("wl-copy")
+	if err == nil {
 		return exec.CommandContext(ctx, wlCopyPath), nil
 	}
 
-	if xclipPath, err := exec.LookPath("xclip"); err == nil {
+	xclipPath, err := exec.LookPath("xclip")
+	if err == nil {
 		return exec.CommandContext(ctx, xclipPath, "-selection", "clipboard"), nil
 	}
 

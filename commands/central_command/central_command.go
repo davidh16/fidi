@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/davidh16/fidi/commands/bridge_process"
 	projectCommandPackage "github.com/davidh16/fidi/commands/project"
 	settingsTransferCommandPackage "github.com/davidh16/fidi/commands/settings_transfer"
 	uninstallCommandPackage "github.com/davidh16/fidi/commands/uninstall"
@@ -28,7 +29,7 @@ type CentralCommand struct {
 }
 
 // NewCentralCommand takes the terminal input for the questions of a command.
-func NewCentralCommand(centralService *central_service.CentralService, stopRunningBridge uninstallCommandPackage.StopRunningBridge, commandInput *os.File) *CentralCommand {
+func NewCentralCommand(centralService *central_service.CentralService, stopRunningBridge bridge_process.StopRunningBridge, commandInput *os.File) *CentralCommand {
 	return &CentralCommand{
 		ProjectCommand:      projectCommandPackage.NewProjectCommand(centralService.ProjectService, centralService.WebhookRelayService),
 		WebhookRelayCommand: webhookRelayCommandPackage.NewWebhookRelayCommand(centralService.WebhookRelayService),

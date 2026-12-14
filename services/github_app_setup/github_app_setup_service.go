@@ -20,8 +20,8 @@ import (
 	"github.com/davidh16/fidi/validator"
 )
 
-// GitHub accepts the one-time code of the manifest flow for one hour.
-const githubAppSetupTimeout = time.Hour
+// The maximum age of a pending setup.
+const pendingGithubAppSetupMaxAge = time.Hour
 
 const githubAppSetupPagePath = "/setup/github-app/"
 
@@ -30,32 +30,14 @@ const GithubAppSetupCallbackPath = "/setup/github-app/callback"
 
 const bridgeHomepageURL = "https://github.com/davidh16/fidi"
 
+const githubWebhookSecretSettingName = "GITHUB_WEBHOOK_SECRET"
+
 // The permissions that the installation tokens of the bridge ask for. Metadata read is part of every app.
 var githubAppPermissions = map[string]string{
 	"contents":         "write",
 	"pull_requests":    "write",
 	"repository_hooks": "write",
 	"metadata":         "read",
-}
-
-// githubAppSettingNames are the names of the settings that hold the GitHub App of one agent.
-type githubAppSettingNames struct {
-	appIdSettingName               string
-	privateKeyPathSettingName      string
-	defaultPrivateKeyPathInDataDir string
-}
-
-var githubAppSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]githubAppSettingNames{
-	agentSessionModel.ClaudeAgentKindEnum: {
-		appIdSettingName:               "GITHUB_CLAUDE_APP_ID",
-		privateKeyPathSettingName:      "GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH",
-		defaultPrivateKeyPathInDataDir: "github-apps/claude.pem",
-	},
-	agentSessionModel.CodexAgentKindEnum: {
-		appIdSettingName:               "GITHUB_CODEX_APP_ID",
-		privateKeyPathSettingName:      "GITHUB_CODEX_APP_PRIVATE_KEY_PATH",
-		defaultPrivateKeyPathInDataDir: "github-apps/codex.pem",
-	},
 }
 
 type GithubAppSetupServiceInterface interface {
@@ -95,7 +77,7 @@ func NewGithubAppSetupService(
 
 // IsGithubAppSetUp is true when the settings of the bridge had an app ID for agentKind at the start.
 func (githubAppSetupService *GithubAppSetupService) IsGithubAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
-	return os.Getenv(githubAppSettingNamesByAgentKind[agentKind].appIdSettingName) != ""
+	return os.Getenv(bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName) != ""
 }
 
 func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx context.Context, input *StartGithubAppSetupInput) (*StartGithubAppSetupOutput, error) {
@@ -107,7 +89,7 @@ func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx cont
 		)
 	}
 
-	// A second app ID in the settings file would lose to the one in .env, so the bridge does not replace an app.
+	// The bridge does not replace an app.
 	if githubAppSetupService.IsGithubAppSetUp(input.AgentKind) {
 		return nil, services.Conflict(
 			sentinel_errors.GithubAppAlreadySetUpErrCategory,
@@ -141,7 +123,7 @@ func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx cont
 	}
 
 	return &StartGithubAppSetupOutput{
-		SetupPageURL:         "http://127.0.0.1:" + bridge_data.LocalServerPort() + githubAppSetupPagePath + setupState,
+		SetupPageURL:         bridge_data.LocalServerBaseURL() + githubAppSetupPagePath + setupState,
 		GithubAppSetupResult: newPendingSetup.githubAppSetupResult,
 	}, nil
 }
@@ -168,7 +150,7 @@ func (githubAppSetupService *GithubAppSetupService) GetGithubAppManifestForm(ctx
 		)
 	}
 
-	// The random part makes the name unique on GitHub. The person can change the name on the GitHub page.
+	// The name gets a random part. The person can change the name on the GitHub page.
 	appNameSuffix, err := services.NewRandomHex(3)
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppCreationFailedErrCategory, err)
@@ -178,7 +160,7 @@ func (githubAppSetupService *GithubAppSetupService) GetGithubAppManifestForm(ctx
 		Name:               fmt.Sprintf("%s agent %s", pendingSetup.agentKind, appNameSuffix),
 		URL:                bridgeHomepageURL,
 		Description:        fmt.Sprintf("Pushes branches and opens pull requests for the %s agent of Fidi.", pendingSetup.agentKind),
-		RedirectURL:        "http://127.0.0.1:" + bridge_data.LocalServerPort() + GithubAppSetupCallbackPath,
+		RedirectURL:        bridge_data.LocalServerBaseURL() + GithubAppSetupCallbackPath,
 		Public:             false,
 		DefaultPermissions: githubAppPermissions,
 		DefaultEvents:      []string{},
@@ -204,7 +186,7 @@ func (githubAppSetupService *GithubAppSetupService) FinishGithubAppSetup(ctx con
 		)
 	}
 
-	// The setup is taken out before the work, so a second answer with the same state cannot use it.
+	// The setup is taken out before the work.
 	githubAppSetupService.pendingSetupMutex.Lock()
 	pendingSetup := githubAppSetupService.pendingSetup
 
@@ -250,9 +232,9 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		return nil, services.Internal(sentinel_errors.GithubAppCreationFailedErrCategory, err)
 	}
 
-	settingNames := githubAppSettingNamesByAgentKind[agentKind]
+	githubAppSettings := bridge_data.GithubAppSettingsByAgentKind[agentKind]
 
-	privateKeyPath, err := bridge_data.PathSetting(settingNames.privateKeyPathSettingName, settingNames.defaultPrivateKeyPathInDataDir)
+	privateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 	}
@@ -266,19 +248,19 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 	}
 
 	githubAppSettingValuesByName := map[string]string{
-		settingNames.appIdSettingName: fmt.Sprint(createdGithubApp.Id),
+		githubAppSettings.AppIdSettingName: fmt.Sprint(createdGithubApp.Id),
 	}
 
-	if os.Getenv("GITHUB_WEBHOOK_SECRET") == "" {
+	if os.Getenv(githubWebhookSecretSettingName) == "" {
 		githubWebhookSecret, err := services.NewRandomHex(32)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 		}
 
-		githubAppSettingValuesByName["GITHUB_WEBHOOK_SECRET"] = githubWebhookSecret
+		githubAppSettingValuesByName[githubWebhookSecretSettingName] = githubWebhookSecret
 
 		// The next setup in this run must not make a second secret.
-		os.Setenv("GITHUB_WEBHOOK_SECRET", githubWebhookSecret)
+		os.Setenv(githubWebhookSecretSettingName, githubWebhookSecret)
 	}
 
 	if err := bridge_data.SaveBridgeSettings(githubAppSettingValuesByName); err != nil {
@@ -297,5 +279,5 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 func isPendingSetupFor(pendingSetup *pendingGithubAppSetup, setupState string) bool {
 	return pendingSetup != nil &&
 		subtle.ConstantTimeCompare([]byte(pendingSetup.setupState), []byte(setupState)) == 1 &&
-		time.Since(pendingSetup.startedAt) < githubAppSetupTimeout
+		time.Since(pendingSetup.startedAt) < pendingGithubAppSetupMaxAge
 }

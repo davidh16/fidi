@@ -22,6 +22,11 @@ import (
 	"gorm.io/gorm"
 )
 
+type PostedLinearActivity struct {
+	LinearAgentSessionUuid string
+	ActivityContent        infra.LinearAgentActivityContent
+}
+
 // FakeLinearClient answers from its maps. A missing key gives an empty project UUID or LinearProjectErr.
 type FakeLinearClient struct {
 	ProjectUuidsByIssueUuid map[string]string
@@ -29,11 +34,6 @@ type FakeLinearClient struct {
 	LinearProjectErr        error
 	postedActivitiesMutex   sync.Mutex
 	postedActivities        []PostedLinearActivity
-}
-
-type PostedLinearActivity struct {
-	LinearAgentSessionUuid string
-	ActivityContent        infra.LinearAgentActivityContent
 }
 
 func (fakeLinearClient *FakeLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
@@ -70,14 +70,14 @@ func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActiv
 
 // FakeAgentRunService records each started and stopped run and runs nothing.
 type FakeAgentRunService struct {
-	startedRunsMutex sync.Mutex
-	startedRuns      []agentRunServicePackage.StartAgentRunInput
-	stoppedRuns      []agentRunServicePackage.StopAgentRunsInput
+	recordedRunsMutex sync.Mutex
+	startedRuns       []agentRunServicePackage.StartAgentRunInput
+	stoppedRuns       []agentRunServicePackage.StopAgentRunsInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunServicePackage.StartAgentRunInput) error {
-	fakeAgentRunService.startedRunsMutex.Lock()
-	defer fakeAgentRunService.startedRunsMutex.Unlock()
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	fakeAgentRunService.startedRuns = append(fakeAgentRunService.startedRuns, *input)
 
@@ -85,19 +85,12 @@ func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(input *agentRunSer
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StopAgentRuns(input *agentRunServicePackage.StopAgentRunsInput) error {
-	fakeAgentRunService.startedRunsMutex.Lock()
-	defer fakeAgentRunService.startedRunsMutex.Unlock()
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	fakeAgentRunService.stoppedRuns = append(fakeAgentRunService.stoppedRuns, *input)
 
 	return nil
-}
-
-func (fakeAgentRunService *FakeAgentRunService) StoppedRuns() []agentRunServicePackage.StopAgentRunsInput {
-	fakeAgentRunService.startedRunsMutex.Lock()
-	defer fakeAgentRunService.startedRunsMutex.Unlock()
-
-	return append([]agentRunServicePackage.StopAgentRunsInput{}, fakeAgentRunService.stoppedRuns...)
 }
 
 func (fakeAgentRunService *FakeAgentRunService) HandOverIssue(input *agentRunServicePackage.HandOverIssueInput) (string, error) {
@@ -129,26 +122,17 @@ func (fakeAgentRunService *FakeAgentRunService) SaveContextHandoffTokens(input *
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartedRuns() []agentRunServicePackage.StartAgentRunInput {
-	fakeAgentRunService.startedRunsMutex.Lock()
-	defer fakeAgentRunService.startedRunsMutex.Unlock()
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	return append([]agentRunServicePackage.StartAgentRunInput{}, fakeAgentRunService.startedRuns...)
 }
 
-// NewTestDatabase opens a new SQLite file in a temporary folder with the production constructor.
-func NewTestDatabase(t *testing.T) *gorm.DB {
-	t.Helper()
+func (fakeAgentRunService *FakeAgentRunService) StoppedRuns() []agentRunServicePackage.StopAgentRunsInput {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
-	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "bridge test.db"))
-
-	database, err := databases.NewSQLiteDatabase()
-	require.NoError(t, err)
-
-	sqlDatabase, err := database.DB()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sqlDatabase.Close() })
-
-	return database
+	return append([]agentRunServicePackage.StopAgentRunsInput{}, fakeAgentRunService.stoppedRuns...)
 }
 
 type TestDependencies struct {
@@ -170,6 +154,24 @@ func NewTestDependencies(t *testing.T) *TestDependencies {
 		Database:       database,
 		CentralRepo:    repos.NewCentralRepo(database),
 		InputValidator: inputValidator,
-		AppLogger:      &logger.Logger{Logger: zerolog.New(io.Discard)},
+		AppLogger: &logger.Logger{
+			Logger: zerolog.New(io.Discard),
+		},
 	}
+}
+
+// NewTestDatabase opens a new SQLite file in a temporary folder with the production constructor.
+func NewTestDatabase(t *testing.T) *gorm.DB {
+	t.Helper()
+
+	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "bridge test.db"))
+
+	database, err := databases.NewSQLiteDatabase()
+	require.NoError(t, err)
+
+	sqlDatabase, err := database.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDatabase.Close() })
+
+	return database
 }

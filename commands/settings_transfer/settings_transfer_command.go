@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	uninstallCommandPackage "github.com/davidh16/fidi/commands/uninstall"
+	"github.com/davidh16/fidi/commands/bridge_process"
 	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
 
 	"golang.org/x/term"
@@ -21,14 +21,14 @@ const settingsTransferCommandUsage = `usage:
 
 type SettingsTransferCommand struct {
 	SettingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface
-	StopRunningBridge       uninstallCommandPackage.StopRunningBridge
+	StopRunningBridge       bridge_process.StopRunningBridge
 	CommandInput            *os.File
 }
 
 // NewSettingsTransferCommand reads the password from commandInput. A terminal does not show it.
 func NewSettingsTransferCommand(
 	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface,
-	stopRunningBridge uninstallCommandPackage.StopRunningBridge,
+	stopRunningBridge bridge_process.StopRunningBridge,
 	commandInput *os.File,
 ) *SettingsTransferCommand {
 	return &SettingsTransferCommand{
@@ -60,7 +60,7 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 
 		return nil
 	case "import":
-		password, err := settingsTransferCommand.readPassword(bufio.NewReader(settingsTransferCommand.CommandInput), output, "Password of the file: ")
+		password, err := settingsTransferCommand.readPassword(output)
 		if err != nil {
 			return err
 		}
@@ -95,20 +95,20 @@ func (settingsTransferCommand *SettingsTransferCommand) RunSettingsTransferComma
 	}
 }
 
-// readPassword reads one line. From a terminal, it does not show the typed text.
-func (settingsTransferCommand *SettingsTransferCommand) readPassword(passwordReader *bufio.Reader, output io.Writer, passwordPrompt string) (string, error) {
-	fmt.Fprint(output, passwordPrompt)
+// readPassword asks for the password of the file, and reads one line. From a terminal, it does not show the typed text.
+func (settingsTransferCommand *SettingsTransferCommand) readPassword(output io.Writer) (string, error) {
+	fmt.Fprint(output, "Password of the file: ")
 
-	commandInputFd := int(settingsTransferCommand.CommandInput.Fd())
+	commandInputFileDescriptor := int(settingsTransferCommand.CommandInput.Fd())
 
-	if term.IsTerminal(commandInputFd) {
-		passwordBytes, err := term.ReadPassword(commandInputFd)
+	if term.IsTerminal(commandInputFileDescriptor) {
+		passwordBytes, err := term.ReadPassword(commandInputFileDescriptor)
 		fmt.Fprintln(output)
 
 		return string(passwordBytes), err
 	}
 
-	passwordLine, err := passwordReader.ReadString('\n')
+	passwordLine, err := bufio.NewReader(settingsTransferCommand.CommandInput).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
 	}

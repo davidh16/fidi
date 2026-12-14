@@ -46,6 +46,7 @@ func TestLoadComputerIdentity_Success_WhenIdentityIsSet(t *testing.T) {
 		ComputerId:   "computer-mac",
 		ComputerName: "mac",
 	}
+
 	assert.Equal(t, expectedComputerIdentity, computerIdentity)
 }
 

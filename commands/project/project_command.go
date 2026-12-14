@@ -10,7 +10,6 @@ import (
 	"slices"
 	"text/tabwriter"
 
-	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/services"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	"github.com/davidh16/fidi/services/sentinel_errors"
@@ -48,7 +47,7 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 		addFlags := flag.NewFlagSet("project add", flag.ContinueOnError)
 		addFlags.SetOutput(output)
 
-		linearProject := addFlags.String("linear-project", "", "the URL, slug or UUID of the Linear project")
+		linearProjectReference := addFlags.String("linear-project", "", "the URL, slug or UUID of the Linear project")
 		githubRepository := addFlags.String("github-repository", "", "the GitHub repository as owner/name; empty reads the origin remote of --local-path")
 		localRepositoryPath := addFlags.String("local-path", "", "the folder of the repository clone on this computer")
 
@@ -57,7 +56,7 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 		}
 
 		createdProject, err := projectCommand.ProjectService.CreateProject(ctx, &projectServicePackage.CreateProjectInput{
-			LinearProjectReference: *linearProject,
+			LinearProjectReference: *linearProjectReference,
 			GithubRepository:       *githubRepository,
 			LocalRepositoryPath:    *localRepositoryPath,
 		})
@@ -82,7 +81,6 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 		}
 
 		err := projectCommand.connectGithubRepositoryToRelay(ctx, *githubRepository, output)
-
 		var businessError *services.BusinessError
 		if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.ProjectNotFoundErrCategory {
 			return err
@@ -105,6 +103,7 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 
 		for _, project := range projects {
 			githubWebhookState := "not set"
+
 			if project.GithubWebhookSet {
 				githubWebhookState = "set"
 			}
@@ -149,14 +148,15 @@ func (projectCommand *ProjectCommand) RunProjectCommand(ctx context.Context, pro
 // connectGithubRepositoryToRelay sets the webhook of the project of githubRepository, prints the result, and returns the error.
 // When the GitHub apps are not installed on the repository, it prints their install pages. It prints no unknown project.
 func (projectCommand *ProjectCommand) connectGithubRepositoryToRelay(ctx context.Context, githubRepository string, output io.Writer) error {
-	connectedToRelay, err := projectCommand.WebhookRelayService.ConnectGithubRepositoryToRelay(ctx, githubRepository)
-
+	connectedToRelay, err := projectCommand.WebhookRelayService.ConnectGithubRepositoryToRelay(ctx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: githubRepository,
+	})
 	var businessError *services.BusinessError
 	if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.ProjectNotFoundErrCategory {
 		return err
 	}
 
-	if errors.Is(err, infra.ErrGithubAppNotInstalled) {
+	if errors.As(err, &businessError) && businessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory {
 		fmt.Fprintf(output, "the GitHub webhook of %s was not set, because the GitHub apps of the agents are not installed on it\n", githubRepository)
 		projectCommand.printGithubAppInstallStates(ctx, githubRepository, output)
 		fmt.Fprintf(output, "add %s to the missing apps, then run \"fidi project connect --github-repository %s\"\n", githubRepository, githubRepository)
@@ -183,7 +183,9 @@ func (projectCommand *ProjectCommand) connectGithubRepositoryToRelay(ctx context
 
 // printGithubAppInstallStates prints for the GitHub App of each agent whether it is installed on githubRepository, or its install page.
 func (projectCommand *ProjectCommand) printGithubAppInstallStates(ctx context.Context, githubRepository string, output io.Writer) {
-	githubAppInstallStatesByAgentKind, err := projectCommand.WebhookRelayService.GetGithubAppInstallStates(ctx, githubRepository)
+	githubAppInstallStatesByAgentKind, err := projectCommand.WebhookRelayService.GetGithubAppInstallStates(ctx, &webhookRelayServicePackage.GetGithubAppInstallStatesInput{
+		GithubRepository: githubRepository,
+	})
 	if err != nil {
 		fmt.Fprintf(output, "the install states of the GitHub apps were not read: %v\n", errors.Unwrap(err))
 		return

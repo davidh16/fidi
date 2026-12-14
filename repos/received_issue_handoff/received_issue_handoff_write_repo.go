@@ -27,7 +27,9 @@ func NewReceivedIssueHandoffWriteRepo(database *gorm.DB) *ReceivedIssueHandoffWr
 
 func (receivedIssueHandoffWriteRepo *ReceivedIssueHandoffWriteRepo) SaveReceivedIssueHandoff(ctx context.Context, receivedIssueHandoff *receivedIssueHandoffModel.ReceivedIssueHandoff) error {
 	return receivedIssueHandoffWriteRepo.database.WithContext(ctx).
-		Clauses(clause.OnConflict{UpdateAll: true}).
+		Clauses(clause.OnConflict{
+			UpdateAll: true,
+		}).
 		Create(receivedIssueHandoff).Error
 }
 

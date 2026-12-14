@@ -19,7 +19,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.LinearWebhookService, *infrastructure.TestDependencies, *infrastructure.FakeLinearClient, *infrastructure.FakeAgentRunService) {
+func newLinearWebhookTestService(t *testing.T) (
+	*linearWebhookServicePackage.LinearWebhookService,
+	*infrastructure.TestDependencies,
+	*infrastructure.FakeLinearClient,
+	*infrastructure.FakeAgentRunService,
+) {
 	t.Helper()
 
 	testDependencies := infrastructure.NewTestDependencies(t)
@@ -65,7 +70,12 @@ func newLinearWebhookTestService(t *testing.T) (*linearWebhookServicePackage.Lin
 	return linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService
 }
 
-func registerInput(deliveryUuid string, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, linearIssueUuid string) *linearWebhookServicePackage.RegisterAgentSessionInput {
+func newRegisterAgentSessionInput(
+	deliveryUuid string,
+	agentKind agentSessionModel.AgentKindEnum,
+	linearAgentSessionUuid string,
+	linearIssueUuid string,
+) *linearWebhookServicePackage.RegisterAgentSessionInput {
 	return &linearWebhookServicePackage.RegisterAgentSessionInput{
 		AgentKind:              agentKind,
 		DeliveryUuid:           deliveryUuid,
@@ -80,7 +90,7 @@ func TestRegisterAgentSession_Success_WhenFirstSessionBecomesMain(t *testing.T) 
 	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	err := linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1"))
+	err := linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1"))
 	require.NoError(t, err)
 
 	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByLinearIssueUuid(ctx, "linear-issue-1")
@@ -107,8 +117,8 @@ func TestRegisterAgentSession_Success_WhenSecondSessionBecomesMain(t *testing.T)
 	linearWebhookService, testDependencies, _, _ := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-2", agentSessionModel.CodexAgentKindEnum, "linear-session-2", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-2", agentSessionModel.CodexAgentKindEnum, "linear-session-2", "linear-issue-1")))
 
 	firstAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-1")
 	require.NoError(t, err)
@@ -127,11 +137,11 @@ func TestRegisterAgentSession_Success_WhenNewMentionContinuesCliSessionOfSameAge
 	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.CodexAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.CodexAgentKindEnum, "linear-session-1", "linear-issue-1")))
 	require.NoError(t, testDependencies.CentralRepo.AgentSessionWriteRepo.SetCliSessionId(ctx, fakeAgentRunService.StartedRuns()[0].AgentSessionUuid, "codex-thread-1"))
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-3", agentSessionModel.CodexAgentKindEnum, "linear-session-3", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-3", agentSessionModel.CodexAgentKindEnum, "linear-session-3", "linear-issue-1")))
 
 	claudeAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-2")
 	require.NoError(t, err)
@@ -151,8 +161,8 @@ func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
 	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 
 	var agentSessionCount int64
 	require.NoError(t, testDependencies.Database.Model(&agentSessionModel.AgentSession{}).Count(&agentSessionCount).Error)
@@ -165,7 +175,7 @@ func TestRegisterAgentSession_Success_WhenDeliveryIsRepeated(t *testing.T) {
 func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
 	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
 
-	err := linearWebhookService.RegisterAgentSession(context.Background(), registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-2"))
+	err := linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-2"))
 	require.NoError(t, err)
 
 	var issueCount int64
@@ -180,16 +190,51 @@ func TestRegisterAgentSession_Success_WhenProjectIsNotSetUp(t *testing.T) {
 func TestRegisterAgentSession_Failure_WhenAgentKindIsMissing(t *testing.T) {
 	linearWebhookService, _, _, _ := newLinearWebhookTestService(t)
 
-	err := linearWebhookService.RegisterAgentSession(context.Background(), registerInput("delivery-1", agentSessionModel.NoneAgentKindEnum, "linear-session-1", "linear-issue-1"))
-
+	err := linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.NoneAgentKindEnum, "linear-session-1", "linear-issue-1"))
 	require.Error(t, err)
+}
+
+func TestRegisterAgentSession_Success_WhenOtherAgentTakesOverHandoff(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	issueUuid := fakeAgentRunService.StartedRuns()[0].IssueUuid
+	require.NoError(t, testDependencies.CentralRepo.IssueWriteRepo.SetIssueHandoff(ctx, issueUuid, agentSessionModel.ClaudeAgentKindEnum, "The tests still fail."))
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-2", agentSessionModel.CodexAgentKindEnum, "linear-session-2", "linear-issue-1")))
+
+	codexRun := fakeAgentRunService.StartedRuns()[1]
+	assert.Contains(t, codexRun.Prompt, "The Claude agent worked on this issue before you")
+	assert.Contains(t, codexRun.Prompt, "<handoff>\nThe tests still fail.\n</handoff>")
+
+	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, issueUuid)
+	require.NoError(t, err)
+	assert.Nil(t, issue.HandoffDocument)
+}
+
+func TestRegisterAgentSession_Success_WhenSameAgentIgnoresOwnHandoff(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	issueUuid := fakeAgentRunService.StartedRuns()[0].IssueUuid
+	require.NoError(t, testDependencies.CentralRepo.IssueWriteRepo.SetIssueHandoff(ctx, issueUuid, agentSessionModel.ClaudeAgentKindEnum, "The tests still fail."))
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
+
+	assert.NotContains(t, fakeAgentRunService.StartedRuns()[1].Prompt, "<handoff>")
+
+	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, issueUuid)
+	require.NoError(t, err)
+	assert.NotNil(t, issue.HandoffDocument)
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenMessageResumesSession(t *testing.T) {
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
 		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
 		DeliveryUuid:           "delivery-2",
@@ -209,7 +254,7 @@ func TestRouteAgentSessionPrompt_Success_WhenStopSignalStopsSession(t *testing.T
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
 		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
 		DeliveryUuid:           "delivery-2",
@@ -230,7 +275,7 @@ func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testi
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
 
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
 		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
 		DeliveryUuid:           "delivery-3",
@@ -239,42 +284,6 @@ func TestRouteAgentSessionPrompt_Success_WhenPromptHasNoMessageForAgent(t *testi
 
 	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
 	assert.Empty(t, fakeAgentRunService.StoppedRuns())
-}
-
-func TestRegisterAgentSession_Success_WhenOtherAgentTakesOverHandoff(t *testing.T) {
-	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
-	ctx := context.Background()
-
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
-	issueUuid := fakeAgentRunService.StartedRuns()[0].IssueUuid
-	require.NoError(t, testDependencies.CentralRepo.IssueWriteRepo.SetIssueHandoff(ctx, issueUuid, agentSessionModel.ClaudeAgentKindEnum, "The tests still fail."))
-
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-2", agentSessionModel.CodexAgentKindEnum, "linear-session-2", "linear-issue-1")))
-
-	codexRun := fakeAgentRunService.StartedRuns()[1]
-	assert.Contains(t, codexRun.Prompt, "The Claude agent worked on this issue before you")
-	assert.Contains(t, codexRun.Prompt, "<handoff>\nThe tests still fail.\n</handoff>")
-
-	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, issueUuid)
-	require.NoError(t, err)
-	assert.Nil(t, issue.HandoffDocument)
-}
-
-func TestRegisterAgentSession_Success_WhenSameAgentIgnoresOwnHandoff(t *testing.T) {
-	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
-	ctx := context.Background()
-
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
-	issueUuid := fakeAgentRunService.StartedRuns()[0].IssueUuid
-	require.NoError(t, testDependencies.CentralRepo.IssueWriteRepo.SetIssueHandoff(ctx, issueUuid, agentSessionModel.ClaudeAgentKindEnum, "The tests still fail."))
-
-	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, registerInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
-
-	assert.NotContains(t, fakeAgentRunService.StartedRuns()[1].Prompt, "<handoff>")
-
-	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, issueUuid)
-	require.NoError(t, err)
-	assert.NotNil(t, issue.HandoffDocument)
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenSessionIsUnknown(t *testing.T) {

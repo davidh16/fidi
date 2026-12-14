@@ -69,50 +69,6 @@ type GithubBotIdentity struct {
 	Email string
 }
 
-type githubInstallationResponse struct {
-	Id int64 `json:"id"`
-}
-
-type githubAccessTokenRequest struct {
-	Repositories []string          `json:"repositories"`
-	Permissions  map[string]string `json:"permissions"`
-}
-
-type githubAccessTokenResponse struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
-
-type githubRepositoryHookResponse struct {
-	Id     int64 `json:"id"`
-	Config struct {
-		URL string `json:"url"`
-	} `json:"config"`
-}
-
-type githubRepositoryHookConfig struct {
-	URL         string `json:"url"`
-	ContentType string `json:"content_type"`
-	InsecureSSL string `json:"insecure_ssl"`
-	Secret      string `json:"secret"`
-}
-
-type githubRepositoryHookCreateRequest struct {
-	Name   string                     `json:"name"`
-	Active bool                       `json:"active"`
-	Events []string                   `json:"events"`
-	Config githubRepositoryHookConfig `json:"config"`
-}
-
-type githubAppResponse struct {
-	Slug string `json:"slug"`
-}
-
-type githubUserResponse struct {
-	Id    int64  `json:"id"`
-	Login string `json:"login"`
-}
-
 // GithubAPIError is an answer of the GitHub API with a status outside 2xx.
 type GithubAPIError struct {
 	StatusCode   int
@@ -121,19 +77,6 @@ type GithubAPIError struct {
 
 func (githubAPIError *GithubAPIError) Error() string {
 	return fmt.Sprintf("GitHub answered %d: %s", githubAPIError.StatusCode, githubAPIError.ResponseBody)
-}
-
-// githubAPIClient sends requests to the GitHub REST API. The GitHub clients embed it.
-type githubAPIClient struct {
-	apiBaseURL string
-	httpClient *http.Client
-}
-
-func newGithubAPIClient(apiBaseURL string) githubAPIClient {
-	return githubAPIClient{
-		apiBaseURL: strings.TrimRight(apiBaseURL, "/"),
-		httpClient: &http.Client{Timeout: githubRequestTimeout},
-	}
 }
 
 type GithubAppClient struct {
@@ -278,12 +221,14 @@ func (githubAppClient *GithubAppClient) SetRepositoryWebhook(ctx context.Context
 		return nil
 	}
 
-	if err := githubAppClient.doJSON(ctx, http.MethodPost, "/repos/"+githubRepository+"/hooks", webhookToken.Token, &githubRepositoryHookCreateRequest{
+	hookCreateRequest := &githubRepositoryHookCreateRequest{
 		Name:   "web",
 		Active: true,
 		Events: repositoryWebhook.Events,
 		Config: hookConfig,
-	}, nil); err != nil {
+	}
+
+	if err := githubAppClient.doJSON(ctx, http.MethodPost, "/repos/"+githubRepository+"/hooks", webhookToken.Token, hookCreateRequest, nil); err != nil {
 		return fmt.Errorf("create the webhook of %s: %w", githubRepository, err)
 	}
 
@@ -427,6 +372,21 @@ func (githubAppClient *GithubAppClient) signAppJWT(signedAt time.Time) (string, 
 	return signingInput + "." + base64.RawURLEncoding.EncodeToString(jwtSignature), nil
 }
 
+// githubAPIClient sends requests to the GitHub REST API. The GitHub clients embed it.
+type githubAPIClient struct {
+	apiBaseURL string
+	httpClient *http.Client
+}
+
+func newGithubAPIClient(apiBaseURL string) githubAPIClient {
+	return githubAPIClient{
+		apiBaseURL: strings.TrimRight(apiBaseURL, "/"),
+		httpClient: &http.Client{
+			Timeout: githubRequestTimeout,
+		},
+	}
+}
+
 // doJSON sends one request to the GitHub API and decodes the JSON answer. An empty bearerToken sends no login. A nil responseBody skips the answer.
 func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, apiPath string, bearerToken string, requestBody any, responseBody any) error {
 	var requestBodyReader io.Reader
@@ -460,6 +420,7 @@ func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, api
 	if err != nil {
 		return err
 	}
+
 	defer githubResponse.Body.Close()
 
 	githubResponseBody, err := io.ReadAll(githubResponse.Body)
@@ -483,4 +444,48 @@ func (githubAPI *githubAPIClient) doJSON(ctx context.Context, method string, api
 	}
 
 	return nil
+}
+
+type githubInstallationResponse struct {
+	Id int64 `json:"id"`
+}
+
+type githubAccessTokenRequest struct {
+	Repositories []string          `json:"repositories"`
+	Permissions  map[string]string `json:"permissions"`
+}
+
+type githubAccessTokenResponse struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type githubRepositoryHookResponse struct {
+	Id     int64 `json:"id"`
+	Config struct {
+		URL string `json:"url"`
+	} `json:"config"`
+}
+
+type githubRepositoryHookConfig struct {
+	URL         string `json:"url"`
+	ContentType string `json:"content_type"`
+	InsecureSSL string `json:"insecure_ssl"`
+	Secret      string `json:"secret"`
+}
+
+type githubRepositoryHookCreateRequest struct {
+	Name   string                     `json:"name"`
+	Active bool                       `json:"active"`
+	Events []string                   `json:"events"`
+	Config githubRepositoryHookConfig `json:"config"`
+}
+
+type githubAppResponse struct {
+	Slug string `json:"slug"`
+}
+
+type githubUserResponse struct {
+	Id    int64  `json:"id"`
+	Login string `json:"login"`
 }

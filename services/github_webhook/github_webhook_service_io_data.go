@@ -12,7 +12,7 @@ type RoutePullRequestCommentInput struct {
 	DeliveryUuid       string `validate:"required"`
 	RepositoryFullName string `validate:"required"`
 	PullRequestNumber  int    `validate:"required"`
-	SenderLogin        string
+	SenderLogin        string `validate:"required"`
 	SenderIsBot        bool
 	CommentBody        string
 	CommentUrl         string

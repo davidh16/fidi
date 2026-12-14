@@ -85,15 +85,6 @@ func (cloudflareAPIError *CloudflareAPIError) hasErrorCode(errorCode int) bool {
 	return false
 }
 
-type cloudflareAnswer struct {
-	Success bool `json:"success"`
-	Errors  []struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
-	} `json:"errors"`
-	Result json.RawMessage `json:"result"`
-}
-
 type CloudflareClient struct {
 	apiBaseURL string
 	httpClient *http.Client
@@ -102,7 +93,9 @@ type CloudflareClient struct {
 func NewCloudflareClient(apiBaseURL string) *CloudflareClient {
 	return &CloudflareClient{
 		apiBaseURL: strings.TrimRight(apiBaseURL, "/"),
-		httpClient: &http.Client{Timeout: cloudflareRequestTimeout},
+		httpClient: &http.Client{
+			Timeout: cloudflareRequestTimeout,
+		},
 	}
 }
 
@@ -111,11 +104,18 @@ func (cloudflareClient *CloudflareClient) ListAccountIds(ctx context.Context, ap
 		Id string `json:"id"`
 	}
 
-	if err := cloudflareClient.doCloudflareRequest(ctx, http.MethodGet, "/accounts", apiToken, "", nil, &cloudflareAccounts); err != nil {
+	listAccountsRequest := cloudflareAPIRequest{
+		method:   http.MethodGet,
+		apiPath:  "/accounts",
+		apiToken: apiToken,
+	}
+
+	if err := cloudflareClient.doCloudflareRequest(ctx, listAccountsRequest, &cloudflareAccounts); err != nil {
 		return nil, err
 	}
 
 	accountIds := make([]string, 0, len(cloudflareAccounts))
+
 	for _, cloudflareAccount := range cloudflareAccounts {
 		accountIds = append(accountIds, cloudflareAccount.Id)
 	}
@@ -128,7 +128,13 @@ func (cloudflareClient *CloudflareClient) GetWorkersSubdomain(ctx context.Contex
 		Subdomain string `json:"subdomain"`
 	}
 
-	err := cloudflareClient.doCloudflareRequest(ctx, http.MethodGet, "/accounts/"+accountId+"/workers/subdomain", apiToken, "", nil, &workersSubdomain)
+	getSubdomainRequest := cloudflareAPIRequest{
+		method:   http.MethodGet,
+		apiPath:  "/accounts/" + accountId + "/workers/subdomain",
+		apiToken: apiToken,
+	}
+
+	err := cloudflareClient.doCloudflareRequest(ctx, getSubdomainRequest, &workersSubdomain)
 
 	var cloudflareAPIError *CloudflareAPIError
 	if errors.As(err, &cloudflareAPIError) && cloudflareAPIError.hasErrorCode(cloudflareNotFoundErrorCode) {
@@ -144,15 +150,15 @@ func (cloudflareClient *CloudflareClient) CreateWorkersSubdomain(ctx context.Con
 		return err
 	}
 
-	return cloudflareClient.doCloudflareRequest(
-		ctx,
-		http.MethodPut,
-		"/accounts/"+accountId+"/workers/subdomain",
-		apiToken,
-		"application/json",
-		bytes.NewReader(requestBody),
-		nil,
-	)
+	createSubdomainRequest := cloudflareAPIRequest{
+		method:      http.MethodPut,
+		apiPath:     "/accounts/" + accountId + "/workers/subdomain",
+		apiToken:    apiToken,
+		contentType: "application/json",
+		requestBody: bytes.NewReader(requestBody),
+	}
+
+	return cloudflareClient.doCloudflareRequest(ctx, createSubdomainRequest, nil)
 }
 
 func (cloudflareClient *CloudflareClient) GetWorkerMigrationTag(ctx context.Context, apiToken string, accountId string, workerName string) (string, error) {
@@ -164,7 +170,13 @@ func (cloudflareClient *CloudflareClient) GetWorkerMigrationTag(ctx context.Cont
 		} `json:"default_environment"`
 	}
 
-	err := cloudflareClient.doCloudflareRequest(ctx, http.MethodGet, "/accounts/"+accountId+"/workers/services/"+workerName, apiToken, "", nil, &workerService)
+	getWorkerServiceRequest := cloudflareAPIRequest{
+		method:   http.MethodGet,
+		apiPath:  "/accounts/" + accountId + "/workers/services/" + workerName,
+		apiToken: apiToken,
+	}
+
+	err := cloudflareClient.doCloudflareRequest(ctx, getWorkerServiceRequest, &workerService)
 
 	var cloudflareAPIError *CloudflareAPIError
 	if errors.As(err, &cloudflareAPIError) && cloudflareAPIError.StatusCode == http.StatusNotFound {
@@ -211,15 +223,15 @@ func (cloudflareClient *CloudflareClient) UploadWorker(ctx context.Context, apiT
 		return err
 	}
 
-	return cloudflareClient.doCloudflareRequest(
-		ctx,
-		http.MethodPut,
-		"/accounts/"+accountId+"/workers/scripts/"+workerName,
-		apiToken,
-		uploadWriter.FormDataContentType(),
-		&uploadBody,
-		nil,
-	)
+	uploadWorkerRequest := cloudflareAPIRequest{
+		method:      http.MethodPut,
+		apiPath:     "/accounts/" + accountId + "/workers/scripts/" + workerName,
+		apiToken:    apiToken,
+		contentType: uploadWriter.FormDataContentType(),
+		requestBody: &uploadBody,
+	}
+
+	return cloudflareClient.doCloudflareRequest(ctx, uploadWorkerRequest, nil)
 }
 
 func (cloudflareClient *CloudflareClient) EnableWorkerOnWorkersSubdomain(ctx context.Context, apiToken string, accountId string, workerName string) error {
@@ -228,27 +240,25 @@ func (cloudflareClient *CloudflareClient) EnableWorkerOnWorkersSubdomain(ctx con
 		return err
 	}
 
-	return cloudflareClient.doCloudflareRequest(
-		ctx,
-		http.MethodPost,
-		"/accounts/"+accountId+"/workers/scripts/"+workerName+"/subdomain",
-		apiToken,
-		"application/json",
-		bytes.NewReader(requestBody),
-		nil,
-	)
+	enableWorkerRequest := cloudflareAPIRequest{
+		method:      http.MethodPost,
+		apiPath:     "/accounts/" + accountId + "/workers/scripts/" + workerName + "/subdomain",
+		apiToken:    apiToken,
+		contentType: "application/json",
+		requestBody: bytes.NewReader(requestBody),
+	}
+
+	return cloudflareClient.doCloudflareRequest(ctx, enableWorkerRequest, nil)
 }
 
 func (cloudflareClient *CloudflareClient) DeleteWorker(ctx context.Context, apiToken string, accountId string, workerName string) error {
-	err := cloudflareClient.doCloudflareRequest(
-		ctx,
-		http.MethodDelete,
-		"/accounts/"+accountId+"/workers/scripts/"+workerName+"?force=true",
-		apiToken,
-		"",
-		nil,
-		nil,
-	)
+	deleteWorkerRequest := cloudflareAPIRequest{
+		method:   http.MethodDelete,
+		apiPath:  "/accounts/" + accountId + "/workers/scripts/" + workerName + "?force=true",
+		apiToken: apiToken,
+	}
+
+	err := cloudflareClient.doCloudflareRequest(ctx, deleteWorkerRequest, nil)
 
 	var cloudflareAPIError *CloudflareAPIError
 	if errors.As(err, &cloudflareAPIError) && (cloudflareAPIError.StatusCode == http.StatusNotFound || cloudflareAPIError.hasErrorCode(cloudflareNotFoundErrorCode)) {
@@ -259,22 +269,23 @@ func (cloudflareClient *CloudflareClient) DeleteWorker(ctx context.Context, apiT
 }
 
 // doCloudflareRequest sends one request, and decodes the "result" of the answer into resultBody. A nil resultBody skips the result.
-func (cloudflareClient *CloudflareClient) doCloudflareRequest(ctx context.Context, method string, apiPath string, apiToken string, contentType string, requestBody io.Reader, resultBody any) error {
-	cloudflareRequest, err := http.NewRequestWithContext(ctx, method, cloudflareClient.apiBaseURL+apiPath, requestBody)
+func (cloudflareClient *CloudflareClient) doCloudflareRequest(ctx context.Context, apiRequest cloudflareAPIRequest, resultBody any) error {
+	cloudflareRequest, err := http.NewRequestWithContext(ctx, apiRequest.method, cloudflareClient.apiBaseURL+apiRequest.apiPath, apiRequest.requestBody)
 	if err != nil {
 		return err
 	}
 
-	cloudflareRequest.Header.Set("Authorization", "Bearer "+apiToken)
+	cloudflareRequest.Header.Set("Authorization", "Bearer "+apiRequest.apiToken)
 
-	if contentType != "" {
-		cloudflareRequest.Header.Set("Content-Type", contentType)
+	if apiRequest.contentType != "" {
+		cloudflareRequest.Header.Set("Content-Type", apiRequest.contentType)
 	}
 
 	cloudflareResponse, err := cloudflareClient.httpClient.Do(cloudflareRequest)
 	if err != nil {
 		return err
 	}
+
 	defer cloudflareResponse.Body.Close()
 
 	cloudflareResponseBody, err := io.ReadAll(cloudflareResponse.Body)
@@ -292,6 +303,7 @@ func (cloudflareClient *CloudflareClient) doCloudflareRequest(ctx context.Contex
 		}
 
 		errorMessages := []string{}
+
 		for _, answerError := range answer.Errors {
 			cloudflareAPIError.ErrorCodes = append(cloudflareAPIError.ErrorCodes, answerError.Code)
 			errorMessages = append(errorMessages, fmt.Sprintf("%s (code %d)", answerError.Message, answerError.Code))
@@ -313,4 +325,22 @@ func (cloudflareClient *CloudflareClient) doCloudflareRequest(ctx context.Contex
 	}
 
 	return nil
+}
+
+// cloudflareAPIRequest is one call of the Cloudflare API. An empty contentType sends no Content-Type header.
+type cloudflareAPIRequest struct {
+	method      string
+	apiPath     string
+	apiToken    string
+	contentType string
+	requestBody io.Reader
+}
+
+type cloudflareAnswer struct {
+	Success bool `json:"success"`
+	Errors  []struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"errors"`
+	Result json.RawMessage `json:"result"`
 }

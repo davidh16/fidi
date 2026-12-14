@@ -43,7 +43,10 @@ func newGithubAppTestKey(t *testing.T) (*rsa.PrivateKey, string) {
 	require.NoError(t, err)
 
 	privateKeyPath := filepath.Join(t.TempDir(), "app.pem")
-	privateKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(appPrivateKey)})
+	privateKeyPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(appPrivateKey),
+	})
 	require.NoError(t, os.WriteFile(privateKeyPath, privateKeyPEM, 0o600))
 
 	return appPrivateKey, privateKeyPath
@@ -136,7 +139,10 @@ func newFakeGithubServer(t *testing.T, fakeAPI *fakeGithubAPI) *httptest.Server 
 
 func TestGithubAppClient_Success_WhenInstallationTokenIsCreated(t *testing.T) {
 	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
-	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -153,19 +159,24 @@ func TestGithubAppClient_Success_WhenInstallationTokenIsCreated(t *testing.T) {
 
 func TestGithubAppClient_Failure_WhenAppIsNotInstalled(t *testing.T) {
 	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
-	githubServer := newFakeGithubServer(t, &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey, installationNotFound: true})
+	githubServer := newFakeGithubServer(t, &fakeGithubAPI{
+		appPublicKey:         &appPrivateKey.PublicKey,
+		installationNotFound: true,
+	})
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
 	require.NoError(t, err)
 
 	_, err = githubAppClient.CreateInstallationToken(context.Background(), "davidh16/political-spotlight")
-
 	assert.ErrorIs(t, err, infra.ErrGithubAppNotInstalled)
 }
 
 func TestGithubAppClient_Success_WhenInstallStateIsRead(t *testing.T) {
 	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
-	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -184,7 +195,10 @@ func TestGithubAppClient_Success_WhenInstallStateIsRead(t *testing.T) {
 
 func TestGithubAppClient_Success_WhenInstallPageURLIsRead(t *testing.T) {
 	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
-	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -202,7 +216,10 @@ func TestGithubAppClient_Success_WhenInstallPageURLIsRead(t *testing.T) {
 
 func TestGithubAppClient_Success_WhenBotIdentityIsReadOnce(t *testing.T) {
 	appPrivateKey, privateKeyPath := newGithubAppTestKey(t)
-	fakeAPI := &fakeGithubAPI{appPublicKey: &appPrivateKey.PublicKey}
+	fakeAPI := &fakeGithubAPI{
+		appPublicKey: &appPrivateKey.PublicKey,
+	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -225,7 +242,6 @@ func TestNewGithubAppClient_Failure_WhenKeyFileIsNotPEM(t *testing.T) {
 	require.NoError(t, os.WriteFile(privateKeyPath, []byte("not a key"), 0o600))
 
 	_, err := infra.NewGithubAppClient(infra.GithubAPIBaseURL, "42", privateKeyPath)
-
 	require.Error(t, err)
 }
 
@@ -238,6 +254,7 @@ func TestGithubAppClient_Success_WhenRepositoryWebhookIsUpdated(t *testing.T) {
 			{"id":5,"config":{"url":"https://old-tunnel.trycloudflare.com/api/v1/webhooks/github"}}
 		]`,
 	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -266,6 +283,7 @@ func TestGithubAppClient_Success_WhenRepositoryWebhookIsCreated(t *testing.T) {
 		appPublicKey:        &appPrivateKey.PublicKey,
 		repositoryHooksJSON: `[{"id":4,"config":{"url":"https://ci.example.com/hook"}}]`,
 	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)
@@ -301,6 +319,7 @@ func TestGithubAppClient_Success_WhenRepositoryWebhookIsDeleted(t *testing.T) {
 			{"id":5,"config":{"url":"https://relay.example.workers.dev/api/v1/webhooks/github"}}
 		]`,
 	}
+
 	githubServer := newFakeGithubServer(t, fakeAPI)
 
 	githubAppClient, err := infra.NewGithubAppClient(githubServer.URL, "42", privateKeyPath)

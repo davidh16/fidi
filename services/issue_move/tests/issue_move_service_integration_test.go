@@ -80,7 +80,9 @@ func newIssueMoveTestSetup(t *testing.T) *issueMoveTestSetup {
 		LocalRepositoryPath: cloneRepositoryPath,
 	}))
 
-	fakeOutbox := &fakeWebhookRelayOutbox{sentIssueHandovers: make(chan sentIssueHandover, 1)}
+	fakeOutbox := &fakeWebhookRelayOutbox{
+		sentIssueHandovers: make(chan sentIssueHandover, 1),
+	}
 
 	issueMoveService := issueMoveServicePackage.NewIssueMoveService(
 		testDependencies.InputValidator,
@@ -146,7 +148,9 @@ func TestStartIssueHandover_Success_WhenIssueIsUnknown(t *testing.T) {
 		LinearIssueUuid: "linear-issue-unknown",
 	}))
 
-	assert.Equal(t, sentIssueHandover{linearIssueUuid: "linear-issue-unknown"}, <-testSetup.fakeOutbox.sentIssueHandovers)
+	assert.Equal(t, sentIssueHandover{
+		linearIssueUuid: "linear-issue-unknown",
+	}, <-testSetup.fakeOutbox.sentIssueHandovers)
 }
 
 func TestStartIssueHandover_Success_WhenIssueIsHandedOver(t *testing.T) {
@@ -157,7 +161,9 @@ func TestStartIssueHandover_Success_WhenIssueIsHandedOver(t *testing.T) {
 		LinearIssueUuid: "linear-issue-1",
 	}))
 
-	assert.Equal(t, sentIssueHandover{linearIssueUuid: "linear-issue-1"}, <-testSetup.fakeOutbox.sentIssueHandovers)
+	assert.Equal(t, sentIssueHandover{
+		linearIssueUuid: "linear-issue-1",
+	}, <-testSetup.fakeOutbox.sentIssueHandovers)
 }
 
 func TestReceiveIssueHandover_Success_WhenWorktreeCatchesUpWithPushedBranch(t *testing.T) {

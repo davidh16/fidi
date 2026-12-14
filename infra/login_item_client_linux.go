@@ -17,12 +17,12 @@ func NewLoginItemClient() *LoginItemClient {
 }
 
 func (loginItemClient *LoginItemClient) GetLoginItemStatus() LoginItemStatusEnum {
-	autostartEntryPath, err := autostartEntryPath()
+	entryPath, err := autostartEntryPath()
 	if err != nil {
 		return UnsupportedLoginItemStatusEnum
 	}
 
-	if _, err := os.Stat(autostartEntryPath); err != nil {
+	if _, err := os.Stat(entryPath); err != nil {
 		return NotRegisteredLoginItemStatusEnum
 	}
 
@@ -30,13 +30,13 @@ func (loginItemClient *LoginItemClient) GetLoginItemStatus() LoginItemStatusEnum
 }
 
 func (loginItemClient *LoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
-	autostartEntryPath, err := autostartEntryPath()
+	entryPath, err := autostartEntryPath()
 	if err != nil {
 		return err
 	}
 
 	if !openAtLogin {
-		if err := os.Remove(autostartEntryPath); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(entryPath); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove the autostart entry: %w", err)
 		}
 
@@ -60,18 +60,18 @@ Terminal=false
 X-GNOME-Autostart-enabled=true
 `, executablePath, installedAppIconPath())
 
-	if err := os.MkdirAll(filepath.Dir(autostartEntryPath), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(entryPath), 0o700); err != nil {
 		return fmt.Errorf("create the autostart folder: %w", err)
 	}
 
-	if err := os.WriteFile(autostartEntryPath, []byte(autostartEntryText), 0o600); err != nil {
+	if err := os.WriteFile(entryPath, []byte(autostartEntryText), 0o600); err != nil {
 		return fmt.Errorf("write the autostart entry: %w", err)
 	}
 
 	return nil
 }
 
-// OpenLoginItemSettings does nothing, because Linux needs no approval for an autostart entry.
+// OpenLoginItemSettings does nothing on Linux.
 func (loginItemClient *LoginItemClient) OpenLoginItemSettings() {}
 
 // installedAppIconPath returns the icon that scripts/install_linux_app.sh installs.

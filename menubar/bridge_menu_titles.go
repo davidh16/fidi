@@ -56,7 +56,7 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 			agentRunTitle += "working"
 		case agentRunServicePackage.WaitingForUsageLimitAgentRunStateEnum:
 			activeAgentRunCount++
-			agentRunTitle += "usage limit, continues " + menuTime(agentRunStatus.ContinuesAt, bridgeMenuState.ReadAt)
+			agentRunTitle += "usage limit, continues " + formatMenuTime(agentRunStatus.ContinuesAt, bridgeMenuState.ReadAt)
 		default:
 			agentRunTitle += "queued"
 		}
@@ -87,8 +87,9 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 		}
 
 		agentUsageTitle := fmt.Sprintf("%s usage: %.0f%%", usageAgentKind, agentUsage.UsedPercent)
+
 		if !agentUsage.ResetsAt.IsZero() {
-			agentUsageTitle += ", resets " + menuTime(agentUsage.ResetsAt, bridgeMenuState.ReadAt)
+			agentUsageTitle += ", resets " + formatMenuTime(agentUsage.ResetsAt, bridgeMenuState.ReadAt)
 		}
 
 		bridgeMenuTitles.AgentUsageTitles = append(bridgeMenuTitles.AgentUsageTitles, agentUsageTitle)
@@ -97,8 +98,8 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 	return bridgeMenuTitles
 }
 
-// menuTime shows a time of today as "15:04", and a later time with its weekday, as "Mon 15:04".
-func menuTime(shownTime time.Time, readAt time.Time) string {
+// formatMenuTime shows a time of today as "15:04", and a later time with its weekday, as "Mon 15:04".
+func formatMenuTime(shownTime time.Time, readAt time.Time) string {
 	shownTime = shownTime.In(readAt.Location())
 
 	if shownTime.YearDay() == readAt.YearDay() && shownTime.Year() == readAt.Year() {

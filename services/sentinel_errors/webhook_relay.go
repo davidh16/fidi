@@ -26,5 +26,8 @@ const (
 	WebhookRelayHasComputersErrCategory = "WEBHOOK_RELAY_HAS_COMPUTERS"
 	WebhookRelayHasComputersErrMessage  = "Computers still use the relay. Remove them first."
 
+	InvalidWebhookRelayDeleteInputErrCategory = "INVALID_WEBHOOK_RELAY_DELETE_INPUT"
+	InvalidWebhookRelayDeleteInputErrMessage  = "The webhook relay delete input does not meet the service contract."
+
 	WebhookRelayDeleteFailedErrCategory = "WEBHOOK_RELAY_DELETE_FAILED"
 )

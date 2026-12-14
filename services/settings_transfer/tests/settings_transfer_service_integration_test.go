@@ -12,7 +12,6 @@ import (
 
 	"github.com/davidh16/fidi/bridge_data"
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
-	"github.com/davidh16/fidi/services"
 	"github.com/davidh16/fidi/services/sentinel_errors"
 	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
 	"github.com/davidh16/fidi/tests/infrastructure"
@@ -36,8 +35,8 @@ type settingsTransferTestComputer struct {
 	settingsTransferService *settingsTransferServicePackage.SettingsTransferService
 }
 
-// useTestComputer gives the test a new home folder and database, as on a second computer.
-func useTestComputer(t *testing.T) *settingsTransferTestComputer {
+// newSettingsTransferTestComputer gives the test a new home folder and database, as on a second computer.
+func newSettingsTransferTestComputer(t *testing.T) *settingsTransferTestComputer {
 	t.Helper()
 
 	t.Setenv("HOME", t.TempDir())
@@ -72,7 +71,7 @@ func useTestComputer(t *testing.T) *settingsTransferTestComputer {
 func exportTestSettings(t *testing.T) (string, string) {
 	t.Helper()
 
-	exportingComputer := useTestComputer(t)
+	exportingComputer := newSettingsTransferTestComputer(t)
 
 	for settingName, settingValue := range exportedTestSettingValuesByName {
 		t.Setenv(settingName, settingValue)
@@ -114,7 +113,7 @@ func TestExportAndImportSettings_Success_WhenSecondComputerImports(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), settingsFileInfo.Mode().Perm())
 
-	importingComputer := useTestComputer(t)
+	importingComputer := newSettingsTransferTestComputer(t)
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()
 	require.NoError(t, err)
@@ -166,7 +165,7 @@ func TestExportAndImportSettings_Success_WhenSecondComputerImports(t *testing.T)
 
 func TestImportSettings_Success_WhenComputerHasAnotherRelay(t *testing.T) {
 	settingsFilePath, settingsFilePassword := exportTestSettings(t)
-	importingComputer := useTestComputer(t)
+	importingComputer := newSettingsTransferTestComputer(t)
 
 	require.NoError(t, importingComputer.testDependencies.CentralRepo.WebhookRelayWriteRepo.SaveWebhookRelay(context.Background(), &webhookRelayModel.WebhookRelay{
 		Uuid:                "old-relay-uuid",
@@ -193,18 +192,15 @@ func TestImportSettings_Success_WhenComputerHasAnotherRelay(t *testing.T) {
 	assert.Equal(t, "relay-uuid", importedWebhookRelay.Uuid)
 }
 
-func TestImportSettings_BadRequest_WhenPasswordIsWrong(t *testing.T) {
+func TestImportSettings_Failure_WhenPasswordIsWrong(t *testing.T) {
 	settingsFilePath, _ := exportTestSettings(t)
-	importingComputer := useTestComputer(t)
+	importingComputer := newSettingsTransferTestComputer(t)
 
 	_, err := importingComputer.settingsTransferService.ImportSettings(context.Background(), &settingsTransferServicePackage.ImportSettingsInput{
 		SettingsFilePath: settingsFilePath,
 		Password:         "AAAA-AAAA-AAAA-AAAA-AAAA",
 	})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.SettingsFileUnreadableErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.SettingsFileUnreadableErrCategory)
 
 	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
 	require.NoError(t, err)
@@ -213,22 +209,18 @@ func TestImportSettings_BadRequest_WhenPasswordIsWrong(t *testing.T) {
 
 func TestImportSettings_Success_WhenPasswordIsLowercaseWithoutDashes(t *testing.T) {
 	settingsFilePath, settingsFilePassword := exportTestSettings(t)
-	importingComputer := useTestComputer(t)
+	importingComputer := newSettingsTransferTestComputer(t)
 
 	_, err := importingComputer.settingsTransferService.ImportSettings(context.Background(), &settingsTransferServicePackage.ImportSettingsInput{
 		SettingsFilePath: settingsFilePath,
 		Password:         " " + strings.ToLower(strings.ReplaceAll(settingsFilePassword, "-", "")) + "\n",
 	})
-
 	require.NoError(t, err)
 }
 
-func TestExportSettings_BadRequest_WhenFilePathIsEmpty(t *testing.T) {
-	exportingComputer := useTestComputer(t)
+func TestExportSettings_Failure_WhenFilePathIsEmpty(t *testing.T) {
+	exportingComputer := newSettingsTransferTestComputer(t)
 
 	_, err := exportingComputer.settingsTransferService.ExportSettings(context.Background(), &settingsTransferServicePackage.ExportSettingsInput{})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.InvalidSettingsExportInputErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.InvalidSettingsExportInputErrCategory)
 }

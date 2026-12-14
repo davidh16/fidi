@@ -3,6 +3,8 @@ package pull_request
 import (
 	"context"
 
+	"github.com/davidh16/fidi/repos/optional_row"
+
 	pullRequestModel "github.com/davidh16/fidi/models/pull_request"
 
 	"gorm.io/gorm"
@@ -24,15 +26,8 @@ func NewPullRequestReadRepo(database *gorm.DB) *PullRequestReadRepo {
 
 // GetPullRequestByProjectAndNumber returns nil and no error when no pull request matches.
 func (pullRequestReadRepo *PullRequestReadRepo) GetPullRequestByProjectAndNumber(ctx context.Context, projectUuid string, pullRequestNumber int) (*pullRequestModel.PullRequest, error) {
-	var pullRequests []pullRequestModel.PullRequest
-
-	err := pullRequestReadRepo.database.WithContext(ctx).
-		Where("project_uuid = ? AND number = ?", projectUuid, pullRequestNumber).
-		Limit(1).
-		Find(&pullRequests).Error
-	if err != nil || len(pullRequests) == 0 {
-		return nil, err
-	}
-
-	return &pullRequests[0], nil
+	return optional_row.FindOptionalRow[pullRequestModel.PullRequest](
+		pullRequestReadRepo.database.WithContext(ctx).
+			Where("project_uuid = ? AND number = ?", projectUuid, pullRequestNumber),
+	)
 }

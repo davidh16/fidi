@@ -45,6 +45,7 @@ func (inputValidator *Validator) ValidateRequest(request any) error {
 	}
 
 	fieldMessages := make([]string, 0, len(fieldErrors))
+
 	for _, fieldError := range fieldErrors {
 		_, fieldPath, _ := strings.Cut(fieldError.Namespace(), ".")
 

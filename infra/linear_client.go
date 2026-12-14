@@ -23,6 +23,9 @@ const linearAccessTokenRenewalMargin = time.Hour
 
 const linearClientCredentialsScope = "read,write,app:assignable,app:mentionable"
 
+// ErrLinearAppNotSetUp is the error of every Linear call while no Linear app is set up.
+var ErrLinearAppNotSetUp = errors.New("no Linear app is set up: set up the Linear app of Claude or Codex first")
+
 type LinearAgentActivityTypeEnum string
 
 const (
@@ -54,50 +57,10 @@ type LinearProject struct {
 	Name string
 }
 
-type linearAccessTokenResponse struct {
-	AccessToken      string `json:"access_token"`
-	ExpiresInSeconds int64  `json:"expires_in"`
-}
-
-type linearGraphQLRequest struct {
-	Query     string         `json:"query"`
-	Variables map[string]any `json:"variables"`
-}
-
-type linearGraphQLResponse struct {
-	Data   json.RawMessage      `json:"data"`
-	Errors []linearGraphQLError `json:"errors"`
-}
-
-type linearGraphQLError struct {
-	Message string `json:"message"`
-}
-
-type linearIssueProjectData struct {
-	Issue struct {
-		Project *struct {
-			Id string `json:"id"`
-		} `json:"project"`
-	} `json:"issue"`
-}
-
-type linearProjectData struct {
-	Project struct {
-		Id   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"project"`
-}
-
-type linearAgentActivityCreateData struct {
-	AgentActivityCreate struct {
-		Success bool `json:"success"`
-	} `json:"agentActivityCreate"`
-}
-
 type LinearClient struct {
 	httpClient           *http.Client
 	apiBaseURL           string
-	clientID             string
+	clientId             string
 	clientSecret         string
 	accessTokenMutex     sync.Mutex
 	accessToken          string
@@ -105,13 +68,13 @@ type LinearClient struct {
 }
 
 // NewLinearClient authenticates as one Linear agent app with the client_credentials grant.
-func NewLinearClient(apiBaseURL string, clientID string, clientSecret string) *LinearClient {
+func NewLinearClient(apiBaseURL string, clientId string, clientSecret string) *LinearClient {
 	return &LinearClient{
 		httpClient: &http.Client{
 			Timeout: linearRequestTimeout,
 		},
 		apiBaseURL:   strings.TrimRight(apiBaseURL, "/"),
-		clientID:     clientID,
+		clientId:     clientId,
 		clientSecret: clientSecret,
 	}
 }
@@ -215,6 +178,7 @@ func (linearClient *LinearClient) queryGraphQL(ctx context.Context, query string
 	if err != nil {
 		return fmt.Errorf("send the Linear GraphQL request: %w", err)
 	}
+
 	defer graphQLHTTPResponse.Body.Close()
 
 	graphQLResponseBody, err := io.ReadAll(graphQLHTTPResponse.Body)
@@ -256,7 +220,7 @@ func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, e
 	tokenForm := url.Values{
 		"grant_type":    {"client_credentials"},
 		"scope":         {linearClientCredentialsScope},
-		"client_id":     {linearClient.clientID},
+		"client_id":     {linearClient.clientId},
 		"client_secret": {linearClient.clientSecret},
 	}
 
@@ -276,6 +240,7 @@ func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, e
 	if err != nil {
 		return "", fmt.Errorf("send the Linear token request: %w", err)
 	}
+
 	defer tokenResponse.Body.Close()
 
 	tokenResponseBody, err := io.ReadAll(tokenResponse.Body)
@@ -298,42 +263,57 @@ func (linearClient *LinearClient) getAccessToken(ctx context.Context) (string, e
 	return linearClient.accessToken, nil
 }
 
-// ErrLinearAppNotSetUp is the error of every Linear call while no Linear app is set up.
-var ErrLinearAppNotSetUp = errors.New("no Linear app is set up: set up the Linear app of Claude or Codex first")
+type linearAccessTokenResponse struct {
+	AccessToken      string `json:"access_token"`
+	ExpiresInSeconds int64  `json:"expires_in"`
+}
 
-// missingLinearClient stands in for the Linear read client while no Linear app is set up, so the bridge can start and show the setup.
+type linearGraphQLRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+type linearGraphQLResponse struct {
+	Data   json.RawMessage      `json:"data"`
+	Errors []linearGraphQLError `json:"errors"`
+}
+
+type linearGraphQLError struct {
+	Message string `json:"message"`
+}
+
+type linearIssueProjectData struct {
+	Issue struct {
+		Project *struct {
+			Id string `json:"id"`
+		} `json:"project"`
+	} `json:"issue"`
+}
+
+type linearProjectData struct {
+	Project struct {
+		Id   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"project"`
+}
+
+type linearAgentActivityCreateData struct {
+	AgentActivityCreate struct {
+		Success bool `json:"success"`
+	} `json:"agentActivityCreate"`
+}
+
+// missingLinearClient stands in for the Linear read client while no Linear app is set up.
 type missingLinearClient struct{}
 
-func (missingClient missingLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
+func (missingLinearClient missingLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
 	return "", ErrLinearAppNotSetUp
 }
 
-func (missingClient missingLinearClient) GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error) {
+func (missingLinearClient missingLinearClient) GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error) {
 	return nil, ErrLinearAppNotSetUp
 }
 
-func (missingClient missingLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+func (missingLinearClient missingLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
 	return ErrLinearAppNotSetUp
-}
-
-// LinearAppCredentialsCheckerInterface checks the client ID and secret of a Linear app before the bridge saves them.
-type LinearAppCredentialsCheckerInterface interface {
-	CheckLinearAppCredentials(ctx context.Context, clientID string, clientSecret string) error
-}
-
-type LinearAppCredentialsChecker struct {
-	apiBaseURL string
-}
-
-func NewLinearAppCredentialsChecker(apiBaseURL string) *LinearAppCredentialsChecker {
-	return &LinearAppCredentialsChecker{
-		apiBaseURL: apiBaseURL,
-	}
-}
-
-// CheckLinearAppCredentials requests an access token. The request also installs the app in the workspace.
-func (linearAppCredentialsChecker *LinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientID string, clientSecret string) error {
-	_, err := NewLinearClient(linearAppCredentialsChecker.apiBaseURL, clientID, clientSecret).getAccessToken(ctx)
-
-	return err
 }

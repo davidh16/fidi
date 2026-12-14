@@ -3,6 +3,8 @@ package webhook_relay
 import (
 	"context"
 
+	"github.com/davidh16/fidi/repos/optional_row"
+
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
 
 	"gorm.io/gorm"
@@ -24,15 +26,8 @@ func NewWebhookRelayReadRepo(database *gorm.DB) *WebhookRelayReadRepo {
 
 // GetWebhookRelay returns nil and no error when the relay is not set up.
 func (webhookRelayReadRepo *WebhookRelayReadRepo) GetWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error) {
-	var webhookRelays []webhookRelayModel.WebhookRelay
-
-	err := webhookRelayReadRepo.database.WithContext(ctx).
-		Order("created_at ASC").
-		Limit(1).
-		Find(&webhookRelays).Error
-	if err != nil || len(webhookRelays) == 0 {
-		return nil, err
-	}
-
-	return &webhookRelays[0], nil
+	return optional_row.FindOptionalRow[webhookRelayModel.WebhookRelay](
+		webhookRelayReadRepo.database.WithContext(ctx).
+			Order("created_at ASC"),
+	)
 }

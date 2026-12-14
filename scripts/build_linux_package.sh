@@ -6,7 +6,7 @@ set -euo pipefail
 package_path="$1"
 repo_path="$(cd "$(dirname "$0")/.." && pwd)"
 
-# The SQLite driver and the dialogs use C code, so the build needs a C compiler.
+# The build needs a C compiler.
 if ! command -v gcc >/dev/null; then
 	echo "Fidi needs gcc to build. Install it, for example with: sudo apt install build-essential" >&2
 	exit 1

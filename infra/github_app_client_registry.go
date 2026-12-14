@@ -7,7 +7,6 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
-// GithubAppClientRegistry holds the GitHub App client of each agent.
 type GithubAppClientRegistry struct {
 	githubAppClientsByAgentKind map[agentSessionModel.AgentKindEnum]GithubAppClientInterface
 }

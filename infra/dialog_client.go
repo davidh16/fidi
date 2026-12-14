@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// The button title of a dialog that sets no ConfirmButtonTitle.
 const defaultDialogConfirmButtonTitle = "OK"
 
 // ErrDialogCanceled is the error of a dialog that the user closed with "Cancel".
@@ -60,6 +59,16 @@ const (
 	saveFileFilePanelKind filePanelKind = 2
 )
 
+// dialogInputKindEnum says which input a dialog shows under its blocks.
+type dialogInputKindEnum string
+
+const (
+	noneDialogInputKindEnum   dialogInputKindEnum = "none"
+	textDialogInputKindEnum   dialogInputKindEnum = "text"
+	secretDialogInputKindEnum dialogInputKindEnum = "secret"
+	numberDialogInputKindEnum dialogInputKindEnum = "number"
+)
+
 // Dialog is one dialog: a title, then its blocks from top to bottom, then the input and the buttons.
 type Dialog struct {
 	Title  string
@@ -83,66 +92,93 @@ type DialogBlock struct {
 	Done        bool                `json:"done,omitempty"`
 	Symbol      DialogSymbolEnum    `json:"symbol,omitempty"`
 	ActionTitle string              `json:"actionTitle,omitempty"`
-	ActionID    string              `json:"actionID,omitempty"`
+	ActionId    string              `json:"actionID,omitempty"`
 	// ActionIsDestructive shows the button of the row in red, for an action that deletes something.
 	ActionIsDestructive bool `json:"actionIsDestructive,omitempty"`
 }
 
 // DialogText is a paragraph in the normal text size.
 func DialogText(paragraphText string) DialogBlock {
-	return DialogBlock{Kind: TextDialogBlockKindEnum, Text: paragraphText}
+	return DialogBlock{
+		Kind: TextDialogBlockKindEnum,
+		Text: paragraphText,
+	}
 }
 
 // DialogNote is a paragraph in a smaller, grey text.
 func DialogNote(noteText string) DialogBlock {
-	return DialogBlock{Kind: NoteDialogBlockKindEnum, Text: noteText}
+	return DialogBlock{
+		Kind: NoteDialogBlockKindEnum,
+		Text: noteText,
+	}
 }
 
 // DialogSteps shows each step after a number in a circle.
 func DialogSteps(stepTexts ...string) DialogBlock {
-	return DialogBlock{Kind: StepsDialogBlockKindEnum, Steps: stepTexts}
+	return DialogBlock{
+		Kind:  StepsDialogBlockKindEnum,
+		Steps: stepTexts,
+	}
 }
 
 // DialogSection shows the rows in a rounded card. An empty heading shows no heading.
 func DialogSection(sectionHeading string, sectionRows ...DialogBlock) DialogBlock {
-	return DialogBlock{Kind: SectionDialogBlockKindEnum, Heading: sectionHeading, Rows: sectionRows}
+	return DialogBlock{
+		Kind:    SectionDialogBlockKindEnum,
+		Heading: sectionHeading,
+		Rows:    sectionRows,
+	}
 }
 
 // DialogStatusRow shows a green checkmark when done, or an empty circle. statusNote shows on the right.
 func DialogStatusRow(statusLabel string, done bool, statusNote string) DialogBlock {
-	return DialogBlock{Kind: StatusDialogBlockKindEnum, Label: statusLabel, Done: done, Value: statusNote}
+	return DialogBlock{
+		Kind:  StatusDialogBlockKindEnum,
+		Label: statusLabel,
+		Done:  done,
+		Value: statusNote,
+	}
 }
 
-// DialogActionRow is a status row with a button on the right. The button closes the dialog, and ChooseAction returns actionID.
-func DialogActionRow(statusLabel string, done bool, actionTitle string, actionID string) DialogBlock {
+// DialogActionRow is a status row with a button on the right. The button closes the dialog, and ChooseAction returns actionId.
+func DialogActionRow(statusLabel string, done bool, actionTitle string, actionId string) DialogBlock {
 	return DialogBlock{
 		Kind:        StatusDialogBlockKindEnum,
 		Label:       statusLabel,
 		Done:        done,
 		ActionTitle: actionTitle,
-		ActionID:    actionID,
+		ActionId:    actionId,
 	}
 }
 
 // DialogItemRow shows a label on the left and itemValue on the right, with the icon of itemSymbol before the label.
 func DialogItemRow(itemSymbol DialogSymbolEnum, itemLabel string, itemValue string) DialogBlock {
-	return DialogBlock{Kind: ItemDialogBlockKindEnum, Symbol: itemSymbol, Label: itemLabel, Value: itemValue}
+	return DialogBlock{
+		Kind:   ItemDialogBlockKindEnum,
+		Symbol: itemSymbol,
+		Label:  itemLabel,
+		Value:  itemValue,
+	}
 }
 
-// DialogItemActionRow is an item row with a button on the right. The button closes the dialog, and ChooseAction returns actionID.
-func DialogItemActionRow(itemSymbol DialogSymbolEnum, itemLabel string, actionTitle string, actionID string) DialogBlock {
+// DialogItemActionRow is an item row with a button on the right. The button closes the dialog, and ChooseAction returns actionId.
+func DialogItemActionRow(itemSymbol DialogSymbolEnum, itemLabel string, actionTitle string, actionId string) DialogBlock {
 	return DialogBlock{
 		Kind:        ItemDialogBlockKindEnum,
 		Symbol:      itemSymbol,
 		Label:       itemLabel,
 		ActionTitle: actionTitle,
-		ActionID:    actionID,
+		ActionId:    actionId,
 	}
 }
 
 // DialogCopyRow shows clipboardValue on one line, with a button that copies it to the clipboard.
 func DialogCopyRow(copyLabel string, clipboardValue string) DialogBlock {
-	return DialogBlock{Kind: CopyDialogBlockKindEnum, Label: copyLabel, Value: clipboardValue}
+	return DialogBlock{
+		Kind:  CopyDialogBlockKindEnum,
+		Label: copyLabel,
+		Value: clipboardValue,
+	}
 }
 
 type DialogTextField struct {
@@ -152,10 +188,10 @@ type DialogTextField struct {
 
 // DialogNumberRange is the range of a slider. The slider moves in steps of Step, and the number field takes any whole number.
 type DialogNumberRange struct {
-	Minimum int
-	Maximum int
-	Step    int
-	Initial int
+	Minimum       int
+	Maximum       int
+	Step          int
+	InitialNumber int
 	// MarkedNumbers get a label under the slider.
 	MarkedNumbers []int
 }
@@ -175,7 +211,7 @@ type DialogClientInterface interface {
 }
 
 // DialogClient shows the dialogs of Fidi in its own native window. Each system draws the window in its own file.
-// Call it only from a goroutine that is not on the main thread, because the dialogs run on the main thread.
+// Call it only from a goroutine that is not on the main thread.
 type DialogClient struct{}
 
 func NewDialogClient() *DialogClient {
@@ -242,7 +278,7 @@ func (dialogClient *DialogClient) ChooseFileToSave(ctx context.Context, dialog D
 // AskForText returns the trimmed text of the field.
 func (dialogClient *DialogClient) AskForText(ctx context.Context, dialog Dialog, textField DialogTextField) (string, error) {
 	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{
-		Kind:        "text",
+		Kind:        textDialogInputKindEnum,
 		InitialText: textField.InitialText,
 		Placeholder: textField.Placeholder,
 	}, true)
@@ -256,7 +292,7 @@ func (dialogClient *DialogClient) AskForText(ctx context.Context, dialog Dialog,
 // AskForSecretText shows dots instead of the typed text, for a token or a password.
 func (dialogClient *DialogClient) AskForSecretText(ctx context.Context, dialog Dialog, textField DialogTextField) (string, error) {
 	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{
-		Kind:        "secret",
+		Kind:        secretDialogInputKindEnum,
 		InitialText: textField.InitialText,
 		Placeholder: textField.Placeholder,
 	}, true)
@@ -267,15 +303,15 @@ func (dialogClient *DialogClient) AskForSecretText(ctx context.Context, dialog D
 	return strings.TrimSpace(dialogResult.EnteredText), nil
 }
 
-// AskForNumber returns the number of the field. It can be outside the range, because the person can type any number.
+// AskForNumber returns the number of the field, also outside the range.
 // An empty field gives 0.
 func (dialogClient *DialogClient) AskForNumber(ctx context.Context, dialog Dialog, numberRange DialogNumberRange) (int, error) {
 	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{
-		Kind:          "number",
+		Kind:          numberDialogInputKindEnum,
 		NumberMinimum: numberRange.Minimum,
 		NumberMaximum: numberRange.Maximum,
 		NumberStep:    numberRange.Step,
-		NumberInitial: numberRange.Initial,
+		NumberInitial: numberRange.InitialNumber,
 		MarkedNumbers: numberRange.MarkedNumbers,
 	}, true)
 	if err != nil {
@@ -297,7 +333,9 @@ func (dialogClient *DialogClient) AskForNumber(ctx context.Context, dialog Dialo
 
 // AskForConfirmation returns ErrDialogCanceled when the user does not confirm.
 func (dialogClient *DialogClient) AskForConfirmation(ctx context.Context, dialog Dialog) error {
-	_, err := runDialog(ctx, dialog, dialogInputSpec{Kind: "none"}, true)
+	_, err := runDialog(ctx, dialog, dialogInputSpec{
+		Kind: noneDialogInputKindEnum,
+	}, true)
 
 	return err
 }
@@ -305,31 +343,60 @@ func (dialogClient *DialogClient) AskForConfirmation(ctx context.Context, dialog
 // ChooseAction shows the dialog, and returns the action ID of the row button that the person clicked.
 // The confirm button gives an empty action ID. The cancel button gives ErrDialogCanceled.
 func (dialogClient *DialogClient) ChooseAction(ctx context.Context, dialog Dialog, showsCancelButton bool) (string, error) {
-	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{Kind: "none"}, showsCancelButton)
+	dialogResult, err := runDialog(ctx, dialog, dialogInputSpec{
+		Kind: noneDialogInputKindEnum,
+	}, showsCancelButton)
 	if err != nil {
 		return "", err
 	}
 
-	return dialogResult.ActionID, nil
+	return dialogResult.ActionId, nil
 }
 
 // ShowMessage shows the dialog with only its confirm button.
 func (dialogClient *DialogClient) ShowMessage(ctx context.Context, dialog Dialog) error {
-	_, err := runDialog(ctx, dialog, dialogInputSpec{Kind: "none"}, false)
+	_, err := runDialog(ctx, dialog, dialogInputSpec{
+		Kind: noneDialogInputKindEnum,
+	}, false)
 
 	return err
 }
 
-// dialogInputSpec is the input under the blocks of one dialog. Kind is "none", "text", "secret" or "number".
+// OpenURL opens pageURL in the default browser.
+func (dialogClient *DialogClient) OpenURL(ctx context.Context, pageURL string) error {
+	openCommandOutput, err := exec.CommandContext(ctx, openURLProgram, pageURL).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("open %s: %w: %s", pageURL, err, strings.TrimSpace(string(openCommandOutput)))
+	}
+
+	return nil
+}
+
+func (dialogClient *DialogClient) CopyToClipboard(ctx context.Context, clipboardText string) error {
+	copyCommand, err := clipboardCopyCommand(ctx)
+	if err != nil {
+		return err
+	}
+
+	copyCommand.Stdin = strings.NewReader(clipboardText)
+
+	if err := copyCommand.Run(); err != nil {
+		return fmt.Errorf("%s: %w", copyCommand.Path, err)
+	}
+
+	return nil
+}
+
+// dialogInputSpec is the input under the blocks of one dialog.
 type dialogInputSpec struct {
-	Kind          string `json:"kind"`
-	InitialText   string `json:"initialText,omitempty"`
-	Placeholder   string `json:"placeholder,omitempty"`
-	NumberMinimum int    `json:"numberMinimum,omitempty"`
-	NumberMaximum int    `json:"numberMaximum,omitempty"`
-	NumberStep    int    `json:"numberStep,omitempty"`
-	NumberInitial int    `json:"numberInitial,omitempty"`
-	MarkedNumbers []int  `json:"markedNumbers,omitempty"`
+	Kind          dialogInputKindEnum `json:"kind"`
+	InitialText   string              `json:"initialText,omitempty"`
+	Placeholder   string              `json:"placeholder,omitempty"`
+	NumberMinimum int                 `json:"numberMinimum,omitempty"`
+	NumberMaximum int                 `json:"numberMaximum,omitempty"`
+	NumberStep    int                 `json:"numberStep,omitempty"`
+	NumberInitial int                 `json:"numberInitial,omitempty"`
+	MarkedNumbers []int               `json:"markedNumbers,omitempty"`
 }
 
 // dialogSpec is the JSON that the native code reads to build the dialog.
@@ -346,7 +413,7 @@ type dialogSpec struct {
 // dialogResultSpec is the JSON that the native code returns when the dialog closes.
 type dialogResultSpec struct {
 	Confirmed   bool   `json:"confirmed"`
-	ActionID    string `json:"actionID"`
+	ActionId    string `json:"actionID"`
 	EnteredText string `json:"enteredText"`
 }
 
@@ -416,29 +483,4 @@ func keepDigit(textRune rune) rune {
 	}
 
 	return -1
-}
-
-// OpenURL opens pageURL in the default browser.
-func (dialogClient *DialogClient) OpenURL(ctx context.Context, pageURL string) error {
-	openCommandOutput, err := exec.CommandContext(ctx, openURLProgram, pageURL).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("open %s: %w: %s", pageURL, err, strings.TrimSpace(string(openCommandOutput)))
-	}
-
-	return nil
-}
-
-func (dialogClient *DialogClient) CopyToClipboard(ctx context.Context, clipboardText string) error {
-	copyCommand, err := clipboardCopyCommand(ctx)
-	if err != nil {
-		return err
-	}
-
-	copyCommand.Stdin = strings.NewReader(clipboardText)
-
-	if err := copyCommand.Run(); err != nil {
-		return fmt.Errorf("%s: %w", copyCommand.Path, err)
-	}
-
-	return nil
 }

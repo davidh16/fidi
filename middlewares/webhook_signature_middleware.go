@@ -28,7 +28,7 @@ type linearWebhookTimestamp struct {
 }
 
 // NewLinearWebhookSignatureMiddleware checks a Linear agent app webhook with the secret of that agent app.
-// An agent with no secret has no Linear app yet, so its webhooks get "not found".
+// An agent with no secret gets "not found".
 func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecretsByAgentKind := map[agentSessionModel.AgentKindEnum]string{}
 
@@ -53,8 +53,8 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 				)
 			}
 
-			webhookSecret, configured := webhookSecretsByAgentKind[agentKind]
-			if !configured {
+			webhookSecret, hasWebhookSecret := webhookSecretsByAgentKind[agentKind]
+			if !hasWebhookSecret {
 				return services.NotFound(
 					sentinel_errors.UnknownLinearAgentErrCategory,
 					sentinel_errors.UnknownLinearAgentErrMessage,
@@ -84,7 +84,7 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 				)
 			}
 
-			// A relayed webhook can wait in the relay while the Mac sleeps, so its age counts until it reached the relay.
+			// The age of a relayed webhook counts until it reached the relay.
 			webhookReceivedAt, cameThroughRelay := infra.WebhookRelayReceivedAt(echoContext.Request().Context())
 			if !cameThroughRelay {
 				webhookReceivedAt = time.Now()
@@ -104,8 +104,8 @@ func NewLinearWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	}, nil
 }
 
-// NewGithubWebhookSignatureMiddleware checks the X-Hub-Signature-256 header of a GitHub App webhook.
-// With no secret, no GitHub App is set up yet, so every webhook is refused.
+// NewGithubWebhookSignatureMiddleware checks the X-Hub-Signature-256 header of a repository webhook.
+// With no secret, the middleware refuses every webhook.
 func NewGithubWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 	webhookSecret := os.Getenv("GITHUB_WEBHOOK_SECRET")
 
@@ -125,8 +125,8 @@ func NewGithubWebhookSignatureMiddleware() (echo.MiddlewareFunc, error) {
 			}
 
 			signatureHeader := echoContext.Request().Header.Get("X-Hub-Signature-256")
-			hexSignature, hasPrefix := strings.CutPrefix(signatureHeader, githubSignaturePrefix)
-			if !hasPrefix || !signatureMatches(webhookSecret, requestBody, hexSignature) {
+			hexSignature, hasGithubSignaturePrefix := strings.CutPrefix(signatureHeader, githubSignaturePrefix)
+			if !hasGithubSignaturePrefix || !signatureMatches(webhookSecret, requestBody, hexSignature) {
 				return services.Unauthorized(
 					sentinel_errors.InvalidWebhookSignatureErrCategory,
 					sentinel_errors.InvalidWebhookSignatureErrMessage,

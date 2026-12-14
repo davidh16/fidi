@@ -25,7 +25,7 @@ import (
 type fakeWebhookRelayService struct {
 	webhookRelayServicePackage.WebhookRelayServiceInterface
 	relayIsSetUp        bool
-	relayComputers      []infra.RelayComputer
+	relayComputers      []webhookRelayServicePackage.RelayComputer
 	listComputersErr    error
 	removeComputerErr   error
 	removedComputerIds  []string
@@ -37,10 +37,12 @@ func (fakeRelayService *fakeWebhookRelayService) GetWebhookRelayAddresses(ctx co
 		return nil, nil
 	}
 
-	return &webhookRelayServicePackage.WebhookRelayAddresses{WorkerURL: "https://relay.example.workers.dev"}, nil
+	return &webhookRelayServicePackage.WebhookRelayAddresses{
+		WorkerURL: "https://relay.example.workers.dev",
+	}, nil
 }
 
-func (fakeRelayService *fakeWebhookRelayService) ListRelayComputers(ctx context.Context) ([]infra.RelayComputer, error) {
+func (fakeRelayService *fakeWebhookRelayService) ListRelayComputers(ctx context.Context) ([]webhookRelayServicePackage.RelayComputer, error) {
 	return fakeRelayService.relayComputers, fakeRelayService.listComputersErr
 }
 
@@ -50,7 +52,10 @@ func (fakeRelayService *fakeWebhookRelayService) RemoveRelayComputer(ctx context
 	return fakeRelayService.removeComputerErr
 }
 
-func (fakeRelayService *fakeWebhookRelayService) DeleteWebhookRelay(ctx context.Context, input *webhookRelayServicePackage.DeleteWebhookRelayInput) (*webhookRelayServicePackage.DeleteWebhookRelayResult, error) {
+func (fakeRelayService *fakeWebhookRelayService) DeleteWebhookRelay(
+	ctx context.Context,
+	input *webhookRelayServicePackage.DeleteWebhookRelayInput,
+) (*webhookRelayServicePackage.DeleteWebhookRelayResult, error) {
 	fakeRelayService.webhookRelayDeletes = append(fakeRelayService.webhookRelayDeletes, input)
 
 	return &webhookRelayServicePackage.DeleteWebhookRelayResult{}, nil
@@ -66,6 +71,7 @@ func (fakeLoginItem *fakeLoginItemClient) GetLoginItemStatus() infra.LoginItemSt
 
 func (fakeLoginItem *fakeLoginItemClient) SetOpenAtLogin(openAtLogin bool) error {
 	fakeLoginItem.loginItemStatus = infra.NotRegisteredLoginItemStatusEnum
+
 	if openAtLogin {
 		fakeLoginItem.loginItemStatus = infra.EnabledLoginItemStatusEnum
 	}
@@ -83,6 +89,8 @@ func newUninstallTestService(t *testing.T, fakeRelayService *fakeWebhookRelaySer
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("FIDI_COMPUTER_ID", "computer-mac")
+	t.Setenv("FIDI_COMPUTER_NAME", "mac")
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 
@@ -91,12 +99,18 @@ func newUninstallTestService(t *testing.T, fakeRelayService *fakeWebhookRelaySer
 
 func TestGetUninstallState_Success_WhenThisComputerIsTheLastOne(t *testing.T) {
 	fakeRelayService := &fakeWebhookRelayService{
-		relayIsSetUp:   true,
-		relayComputers: []infra.RelayComputer{{Id: "computer-mac", Name: "mac"}},
+		relayIsSetUp: true,
+		relayComputers: []webhookRelayServicePackage.RelayComputer{
+			{
+				Id:   "computer-mac",
+				Name: "mac",
+			},
+		},
 	}
+
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
-	uninstallState, err := uninstallService.GetUninstallState(context.Background(), "computer-mac")
+	uninstallState, err := uninstallService.GetUninstallState(context.Background())
 	require.NoError(t, err)
 
 	assert.True(t, uninstallState.RelayIsSetUp)
@@ -106,12 +120,20 @@ func TestGetUninstallState_Success_WhenThisComputerIsTheLastOne(t *testing.T) {
 
 func TestGetUninstallState_Success_WhenAnotherComputerUsesTheRelay(t *testing.T) {
 	fakeRelayService := &fakeWebhookRelayService{
-		relayIsSetUp:   true,
-		relayComputers: []infra.RelayComputer{{Id: "computer-mac"}, {Id: "computer-linux"}},
+		relayIsSetUp: true,
+		relayComputers: []webhookRelayServicePackage.RelayComputer{
+			{
+				Id: "computer-mac",
+			},
+			{
+				Id: "computer-linux",
+			},
+		},
 	}
+
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
-	uninstallState, err := uninstallService.GetUninstallState(context.Background(), "computer-mac")
+	uninstallState, err := uninstallService.GetUninstallState(context.Background())
 	require.NoError(t, err)
 
 	assert.False(t, uninstallState.IsLastRelayComputer)
@@ -122,9 +144,10 @@ func TestGetUninstallState_Success_WhenRelayDoesNotAnswer(t *testing.T) {
 		relayIsSetUp:     true,
 		listComputersErr: services.Internal(sentinel_errors.RelayComputersRequestFailedErrCategory, os.ErrDeadlineExceeded),
 	}
+
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
-	uninstallState, err := uninstallService.GetUninstallState(context.Background(), "computer-mac")
+	uninstallState, err := uninstallService.GetUninstallState(context.Background())
 	require.NoError(t, err)
 
 	assert.True(t, uninstallState.RelayDoesNotAnswer)
@@ -132,11 +155,13 @@ func TestGetUninstallState_Success_WhenRelayDoesNotAnswer(t *testing.T) {
 }
 
 func TestLeaveWebhookRelay_Success_WhenRelayIsKept(t *testing.T) {
-	fakeRelayService := &fakeWebhookRelayService{relayIsSetUp: true}
+	fakeRelayService := &fakeWebhookRelayService{
+		relayIsSetUp: true,
+	}
+
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
 	_, err := uninstallService.LeaveWebhookRelay(context.Background(), &uninstallServicePackage.LeaveWebhookRelayInput{
-		ComputerId:        "computer-mac",
 		RelayDeleteChoice: uninstallServicePackage.KeepRelayDeleteChoiceEnum,
 	})
 	require.NoError(t, err)
@@ -154,15 +179,17 @@ func TestLeaveWebhookRelay_Success_WhenEverythingIsDeletedAfterAnEarlierRemove(t
 			infra.ErrRelayComputerNotFound,
 		),
 	}
+
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
 	_, err := uninstallService.LeaveWebhookRelay(context.Background(), &uninstallServicePackage.LeaveWebhookRelayInput{
-		ComputerId:        "computer-mac",
-		RelayDeleteChoice: uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsChoiceEnum,
+		RelayDeleteChoice: uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, []*webhookRelayServicePackage.DeleteWebhookRelayInput{{DeletesGithubWebhooksAndLinearLabels: true}}, fakeRelayService.webhookRelayDeletes)
+	assert.Equal(t, []*webhookRelayServicePackage.DeleteWebhookRelayInput{{
+		DeletesGithubWebhooksAndLinearLabels: true,
+	}}, fakeRelayService.webhookRelayDeletes)
 }
 
 func TestLeaveWebhookRelay_Success_WhenNoRelayIsSetUp(t *testing.T) {
@@ -170,7 +197,6 @@ func TestLeaveWebhookRelay_Success_WhenNoRelayIsSetUp(t *testing.T) {
 	uninstallService := newUninstallTestService(t, fakeRelayService, &fakeLoginItemClient{})
 
 	_, err := uninstallService.LeaveWebhookRelay(context.Background(), &uninstallServicePackage.LeaveWebhookRelayInput{
-		ComputerId:        "computer-mac",
 		RelayDeleteChoice: uninstallServicePackage.KeepRelayDeleteChoiceEnum,
 	})
 	require.NoError(t, err)
@@ -178,21 +204,22 @@ func TestLeaveWebhookRelay_Success_WhenNoRelayIsSetUp(t *testing.T) {
 	assert.Empty(t, fakeRelayService.removedComputerIds)
 }
 
-func TestLeaveWebhookRelay_BadRequest_WhenChoiceIsUnknown(t *testing.T) {
-	uninstallService := newUninstallTestService(t, &fakeWebhookRelayService{relayIsSetUp: true}, &fakeLoginItemClient{})
+func TestLeaveWebhookRelay_Failure_WhenChoiceIsUnknown(t *testing.T) {
+	uninstallService := newUninstallTestService(t, &fakeWebhookRelayService{
+		relayIsSetUp: true,
+	}, &fakeLoginItemClient{})
 
 	_, err := uninstallService.LeaveWebhookRelay(context.Background(), &uninstallServicePackage.LeaveWebhookRelayInput{
-		ComputerId:        "computer-mac",
 		RelayDeleteChoice: "everything",
 	})
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, sentinel_errors.InvalidUninstallInputErrCategory, businessError.ErrorCategory)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.InvalidUninstallInputErrCategory)
 }
 
 func TestDeleteFidiFiles_Success_WhenDataFolderAndLoginItemExist(t *testing.T) {
-	fakeLoginItem := &fakeLoginItemClient{loginItemStatus: infra.EnabledLoginItemStatusEnum}
+	fakeLoginItem := &fakeLoginItemClient{
+		loginItemStatus: infra.EnabledLoginItemStatusEnum,
+	}
+
 	uninstallService := newUninstallTestService(t, &fakeWebhookRelayService{}, fakeLoginItem)
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()

@@ -32,25 +32,18 @@ import (
 
 const defaultAgentRunTimeout = 2 * time.Hour
 
-const defaultContextHandoffTokens = 250000
-
-const MinContextHandoffTokens = 50000
-
-const MaxContextHandoffTokens = 1000000
-
-// Each agent has its own context handoff limit, because Claude and Codex have different context sizes.
-var contextHandoffTokensSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]string{
-	agentSessionModel.ClaudeAgentKindEnum: "CONTEXT_HANDOFF_CLAUDE_TOKENS",
-	agentSessionModel.CodexAgentKindEnum:  "CONTEXT_HANDOFF_CODEX_TOKENS",
-}
+const (
+	defaultContextHandoffTokens = 250000
+	MinContextHandoffTokens     = 50000
+	MaxContextHandoffTokens     = 1000000
+)
 
 // At this usage of its subscription, an agent writes a handoff for the other agent.
 const usageHandoffPercent = 95
 
-// The bridge waits this long when the CLI reports no reset time of its usage limit.
-const usageLimitRetryWait = 30 * time.Minute
+const usageLimitWaitWithoutResetTime = 30 * time.Minute
 
-// The bridge wakes an agent this long after the reported reset time, so the limit has surely reset.
+// The bridge wakes an agent this long after the reported reset time.
 const usageLimitResetMargin = time.Minute
 
 // The bridge gives Linear this long to accept one reply.
@@ -62,8 +55,8 @@ const maxWaitingAgentSteps = 100
 // A final message that starts with this marker is a question to the person.
 const agentQuestionMarker = "QUESTION:"
 
-// The bridge gives the database this long to store or delete one pending run.
-const pendingAgentRunStoreTimeout = 5 * time.Second
+// The bridge gives the database this long for one call.
+const databaseCallTimeout = 5 * time.Second
 
 const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
 
@@ -80,7 +73,7 @@ const issueMovedAwayMessage = "I stopped the work, because this issue moves to a
 // The bridge checks at this interval whether the stopped runs of a moving issue have ended.
 const issueRunsStopCheckInterval = 100 * time.Millisecond
 
-// The relay waits 10 minutes for the handoff of a moving issue. The agent gets this part of that time.
+// The agent gets this long to write the handoff of a moving issue.
 const issueMoveHandoffTimeout = 8 * time.Minute
 
 // The agent receives this prompt in the CLI session of the main agent session when the issue moves to another computer.
@@ -117,6 +110,9 @@ const usageHandoffFailedMessage = "I could not write the handoff for the other a
 // The verb takes the time at which the agent continues.
 const usageLimitReachedMessageFormat = "I stopped because I reached my usage limit. I continue at %s. You can also delegate this issue to the other agent."
 
+// usageLimitResetTimeLayout is the Go time layout of the reset time in usageLimitReachedMessageFormat, for example "18:00 on 14 December".
+const usageLimitResetTimeLayout = "15:04 on 2 January"
+
 const usageLimitResetMessage = "My usage limit has reset, so I continue the work."
 
 const issueDelegatedMessage = "This issue now belongs to the other agent, so I do not continue."
@@ -140,6 +136,12 @@ Work only in the current folder. It is a git worktree on branch %[2]s.
 On GitHub you act as the GitHub App user %[3]s. gh and git already use its login, and new commits already have it as author and committer. Do not use another GitHub login, and do not change the git author. To verify the identity and its repository access, run: gh api /installation/repositories --jq '.repositories[].full_name'
 When the work is done, commit the changes, push the branch to origin, and open a pull request with "gh pr create" against the default branch. Put %[1]s at the start of the pull request title.
 Your final message is posted to the Linear issue. Summarize what you did, and give the URL of the pull request.`
+
+// Each agent has its own context handoff limit.
+var contextHandoffTokensSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]string{
+	agentSessionModel.ClaudeAgentKindEnum: "CONTEXT_HANDOFF_CLAUDE_TOKENS",
+	agentSessionModel.CodexAgentKindEnum:  "CONTEXT_HANDOFF_CODEX_TOKENS",
+}
 
 type AgentRunServiceInterface interface {
 	StartAgentRun(input *StartAgentRunInput) error
@@ -181,23 +183,9 @@ type AgentRunService struct {
 	// An issue is in this map while it has an active run. The slice holds the runs that wait for it.
 	queuedAgentRunsByIssueUuid   map[string][]*queuedAgentRun
 	activeAgentRunsByIssueUuid   map[string]*queuedAgentRun
-	activeIssueQueues            sync.WaitGroup
+	runningIssueQueuesWaitGroup  sync.WaitGroup
 	latestAgentUsageMutex        sync.Mutex
 	latestAgentUsagesByAgentKind map[agentSessionModel.AgentKindEnum]infra.AgentUsage
-}
-
-// queuedAgentRun is a run in memory, with the database row that keeps it over a restart.
-type queuedAgentRun struct {
-	input               *StartAgentRunInput
-	pendingAgentRunUuid string
-	// continuesInterruptedRun is set when the bridge stopped during this run before.
-	continuesInterruptedRun bool
-	// notBefore is the time at which the usage limit of the agent resets. Zero means at once.
-	// notBefore, cancelAgentRun and stopReply are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
-	notBefore      time.Time
-	cancelAgentRun context.CancelFunc
-	// stopReply is the reply of a run that the person or an issue move stopped. Empty means the run was not stopped.
-	stopReply string
 }
 
 // NewAgentRunService reads WORKTREES_PATH (empty means the worktrees folder in the data folder), AGENT_RUN_TIMEOUT and the CONTEXT_HANDOFF_<AGENT>_TOKENS settings. Agent runs stop when runContext ends.
@@ -228,7 +216,8 @@ func NewAgentRunService(
 
 	agentRunTimeout := defaultAgentRunTimeout
 
-	if agentRunTimeoutText := os.Getenv("AGENT_RUN_TIMEOUT"); agentRunTimeoutText != "" {
+	agentRunTimeoutText := os.Getenv("AGENT_RUN_TIMEOUT")
+	if agentRunTimeoutText != "" {
 		parsedAgentRunTimeout, err := time.ParseDuration(agentRunTimeoutText)
 		if err != nil || parsedAgentRunTimeout <= 0 {
 			return nil, fmt.Errorf("set AGENT_RUN_TIMEOUT to a positive duration such as 2h, not %q", agentRunTimeoutText)
@@ -290,7 +279,7 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 		)
 	}
 
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
 	defer cancelStore()
 
 	pendingAgentRun := &pendingAgentRunModel.PendingAgentRun{
@@ -302,7 +291,7 @@ func (agentRunService *AgentRunService) StartAgentRun(input *StartAgentRunInput)
 	}
 
 	if err := agentRunService.pendingAgentRunWriteRepo.CreatePendingAgentRun(storeCtx, pendingAgentRun); err != nil {
-		return fmt.Errorf("store the agent run: %w", err)
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("store the agent run: %w", err))
 	}
 
 	if agentRunService.runContext.Err() != nil {
@@ -363,17 +352,19 @@ func (agentRunService *AgentRunService) StopAgentRuns(input *StopAgentRunsInput)
 		}
 	}
 
-	if _, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]; issueHasActiveRun {
+	_, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]
+	if issueHasActiveRun {
 		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = keptAgentRuns
 	}
+
 	agentRunService.agentRunQueueMutex.Unlock()
 
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
 	defer cancelStore()
 
 	for _, removedAgentRun := range removedAgentRuns {
 		if err := agentRunService.pendingAgentRunWriteRepo.DeletePendingAgentRun(storeCtx, removedAgentRun.pendingAgentRunUuid); err != nil {
-			return fmt.Errorf("delete a stopped agent run: %w", err)
+			return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("delete a stopped agent run: %w", err))
 		}
 	}
 
@@ -389,6 +380,7 @@ func (agentRunService *AgentRunService) StopAgentRuns(input *StopAgentRunsInput)
 	}
 
 	stopReply := agentRunStoppedMessage
+
 	if len(removedAgentRuns) == 0 {
 		stopReply = noAgentRunToStopMessage
 	}
@@ -437,12 +429,12 @@ func (agentRunService *AgentRunService) HandOverIssue(input *HandOverIssueInput)
 	defer cancelHandoff()
 
 	if err := agentRunService.waitUntilIssueRunsEnd(handoffCtx, input.IssueUuid); err != nil {
-		return "", err
+		return "", services.Internal(sentinel_errors.IssueHandoffFailedErrCategory, err)
 	}
 
 	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(handoffCtx, input.IssueUuid)
 	if err != nil {
-		return "", fmt.Errorf("read the issue: %w", err)
+		return "", services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the issue: %w", err))
 	}
 
 	if issue.MainAgentSessionUuid == nil {
@@ -451,7 +443,7 @@ func (agentRunService *AgentRunService) HandOverIssue(input *HandOverIssueInput)
 
 	mainAgentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(handoffCtx, *issue.MainAgentSessionUuid)
 	if err != nil {
-		return "", fmt.Errorf("read the main agent session: %w", err)
+		return "", services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the main agent session: %w", err))
 	}
 
 	if mainAgentSession == nil || mainAgentSession.CliSessionId == nil {
@@ -467,7 +459,7 @@ func (agentRunService *AgentRunService) HandOverIssue(input *HandOverIssueInput)
 		ResumeCliSession:       true,
 	}, false)
 	if err != nil {
-		return "", fmt.Errorf("write the handoff of the moving issue: %w", err)
+		return "", services.Internal(sentinel_errors.IssueHandoffFailedErrCategory, fmt.Errorf("write the handoff of the moving issue: %w", err))
 	}
 
 	agentRunService.appLogger.Info().
@@ -478,43 +470,21 @@ func (agentRunService *AgentRunService) HandOverIssue(input *HandOverIssueInput)
 	return handoffResult.FinalMessage, nil
 }
 
-// waitUntilIssueRunsEnd returns when the issue has no active run, or an error when ctx ends first.
-func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Context, issueUuid string) error {
-	stopCheckTicker := time.NewTicker(issueRunsStopCheckInterval)
-	defer stopCheckTicker.Stop()
-
-	for {
-		agentRunService.agentRunQueueMutex.Lock()
-		_, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[issueUuid]
-		agentRunService.agentRunQueueMutex.Unlock()
-
-		if !issueHasActiveRun {
-			return nil
-		}
-
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the runs of the moving issue did not stop: %w", ctx.Err())
-		case <-stopCheckTicker.C:
-		}
-	}
-}
-
 // ContinuePendingAgentRuns starts the stored runs again, in the order in which they came. Call it once, before the server starts.
 func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {
 	pendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListPendingAgentRuns(ctx)
 	if err != nil {
-		return fmt.Errorf("read the stored agent runs: %w", err)
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the stored agent runs: %w", err))
 	}
 
 	for _, pendingAgentRun := range pendingAgentRuns {
 		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, pendingAgentRun.AgentSessionUuid)
 		if err != nil {
-			return fmt.Errorf("read the agent session of a stored agent run: %w", err)
+			return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the agent session of a stored agent run: %w", err))
 		}
 
 		if agentSession == nil {
-			return fmt.Errorf("the agent session %s of a stored agent run does not exist", pendingAgentRun.AgentSessionUuid)
+			return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("the agent session %s of a stored agent run does not exist", pendingAgentRun.AgentSessionUuid))
 		}
 
 		storedAgentRun := &queuedAgentRun{
@@ -561,7 +531,7 @@ func (agentRunService *AgentRunService) WaitForAgentRuns(ctx context.Context) er
 	agentRunsStopped := make(chan struct{})
 
 	go func() {
-		agentRunService.activeIssueQueues.Wait()
+		agentRunService.runningIssueQueuesWaitGroup.Wait()
 		close(agentRunsStopped)
 	}()
 
@@ -569,7 +539,139 @@ func (agentRunService *AgentRunService) WaitForAgentRuns(ctx context.Context) er
 	case <-agentRunsStopped:
 		return nil
 	case <-ctx.Done():
-		return fmt.Errorf("the agent runs did not stop in time: %w", ctx.Err())
+		return services.Internal(sentinel_errors.AgentRunsStopTimedOutErrCategory, fmt.Errorf("the agent runs did not stop in time: %w", ctx.Err()))
+	}
+}
+
+func (agentRunService *AgentRunService) ListAgentRunStatuses(ctx context.Context) ([]AgentRunStatus, error) {
+	type agentRunSnapshot struct {
+		agentRunStatus AgentRunStatus
+		issueUuid      string
+	}
+
+	agentRunSnapshots := []agentRunSnapshot{}
+
+	agentRunService.agentRunQueueMutex.Lock()
+
+	for issueUuid, activeAgentRun := range agentRunService.activeAgentRunsByIssueUuid {
+		activeAgentRunStatus := AgentRunStatus{
+			AgentKind: activeAgentRun.input.AgentKind,
+			State:     WorkingAgentRunStateEnum,
+		}
+
+		if time.Now().Before(activeAgentRun.notBefore) {
+			activeAgentRunStatus.State = WaitingForUsageLimitAgentRunStateEnum
+			activeAgentRunStatus.ContinuesAt = activeAgentRun.notBefore
+		}
+
+		agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{
+			agentRunStatus: activeAgentRunStatus,
+			issueUuid:      issueUuid,
+		})
+	}
+
+	for issueUuid, queuedAgentRuns := range agentRunService.queuedAgentRunsByIssueUuid {
+		for _, waitingAgentRun := range queuedAgentRuns {
+			agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{
+				agentRunStatus: AgentRunStatus{
+					AgentKind: waitingAgentRun.input.AgentKind,
+					State:     QueuedAgentRunStateEnum,
+				},
+				issueUuid: issueUuid,
+			})
+		}
+	}
+
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	agentRunStatuses := make([]AgentRunStatus, 0, len(agentRunSnapshots))
+
+	for _, agentRunSnapshot := range agentRunSnapshots {
+		issue, err := agentRunService.issueReadRepo.GetIssueByUuid(ctx, agentRunSnapshot.issueUuid)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, err)
+		}
+
+		agentRunSnapshot.agentRunStatus.IssueIdentifier = issue.Identifier
+		agentRunStatuses = append(agentRunStatuses, agentRunSnapshot.agentRunStatus)
+	}
+
+	// The working run of an issue comes before its queued runs.
+	slices.SortStableFunc(agentRunStatuses, func(firstAgentRunStatus AgentRunStatus, secondAgentRunStatus AgentRunStatus) int {
+		return cmp.Or(
+			cmp.Compare(firstAgentRunStatus.IssueIdentifier, secondAgentRunStatus.IssueIdentifier),
+			cmp.Compare(agentRunStateOrder(firstAgentRunStatus.State), agentRunStateOrder(secondAgentRunStatus.State)),
+		)
+	})
+
+	return agentRunStatuses, nil
+}
+
+func (agentRunService *AgentRunService) GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage {
+	agentRunService.latestAgentUsageMutex.Lock()
+	defer agentRunService.latestAgentUsageMutex.Unlock()
+
+	return maps.Clone(agentRunService.latestAgentUsagesByAgentKind)
+}
+
+func (agentRunService *AgentRunService) GetContextHandoffTokens() map[agentSessionModel.AgentKindEnum]int {
+	agentRunService.contextHandoffTokensMutex.RLock()
+	defer agentRunService.contextHandoffTokensMutex.RUnlock()
+
+	return maps.Clone(agentRunService.contextHandoffTokensByAgentKind)
+}
+
+func (agentRunService *AgentRunService) SaveContextHandoffTokens(input *SaveContextHandoffTokensInput) (int, error) {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return 0, services.BadRequest(
+			sentinel_errors.InvalidContextHandoffTokensErrCategory,
+			sentinel_errors.InvalidContextHandoffTokensErrMessage,
+			err,
+		)
+	}
+
+	contextHandoffTokensSettingName := contextHandoffTokensSettingNamesByAgentKind[input.AgentKind]
+	contextHandoffTokensSetting := strconv.Itoa(input.ContextHandoffTokens)
+
+	if err := bridge_data.SaveBridgeSettings(map[string]string{contextHandoffTokensSettingName: contextHandoffTokensSetting}); err != nil {
+		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
+	}
+
+	if err := os.Setenv(contextHandoffTokensSettingName, contextHandoffTokensSetting); err != nil {
+		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
+	}
+
+	agentRunService.contextHandoffTokensMutex.Lock()
+	agentRunService.contextHandoffTokensByAgentKind[input.AgentKind] = input.ContextHandoffTokens
+	agentRunService.contextHandoffTokensMutex.Unlock()
+
+	agentRunService.appLogger.Info().
+		Str("agent_kind", string(input.AgentKind)).
+		Int("context_handoff_tokens", input.ContextHandoffTokens).
+		Msg("context handoff limit saved")
+
+	return input.ContextHandoffTokens, nil
+}
+
+// waitUntilIssueRunsEnd returns when the issue has no active run, or an error when ctx ends first.
+func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Context, issueUuid string) error {
+	stopCheckTicker := time.NewTicker(issueRunsStopCheckInterval)
+	defer stopCheckTicker.Stop()
+
+	for {
+		agentRunService.agentRunQueueMutex.Lock()
+		_, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[issueUuid]
+		agentRunService.agentRunQueueMutex.Unlock()
+
+		if !issueHasActiveRun {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the runs of the moving issue did not stop: %w", ctx.Err())
+		case <-stopCheckTicker.C:
+		}
 	}
 }
 
@@ -585,7 +687,7 @@ func (agentRunService *AgentRunService) queueAgentRun(agentRun *queuedAgentRun) 
 	}
 
 	agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid] = nil
-	agentRunService.activeIssueQueues.Add(1)
+	agentRunService.runningIssueQueuesWaitGroup.Add(1)
 
 	go agentRunService.runIssueQueueInBackground(agentRun)
 
@@ -594,7 +696,7 @@ func (agentRunService *AgentRunService) queueAgentRun(agentRun *queuedAgentRun) 
 
 // runIssueQueueInBackground runs firstAgentRun, and then each run that waits for the same issue. It stops when runContext ends.
 func (agentRunService *AgentRunService) runIssueQueueInBackground(firstAgentRun *queuedAgentRun) {
-	defer agentRunService.activeIssueQueues.Done()
+	defer agentRunService.runningIssueQueuesWaitGroup.Done()
 
 	issueUuid := firstAgentRun.input.IssueUuid
 	nextAgentRun := firstAgentRun
@@ -616,6 +718,7 @@ func (agentRunService *AgentRunService) runIssueQueueInBackground(firstAgentRun 
 			nextAgentRun = queuedAgentRuns[0]
 			agentRunService.queuedAgentRunsByIssueUuid[issueUuid] = queuedAgentRuns[1:]
 		}
+
 		agentRunService.agentRunQueueMutex.Unlock()
 	}
 }
@@ -680,7 +783,7 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 		})
 	}
 
-	startStoreCtx, cancelStartStore := context.WithTimeout(agentRunService.runContext, pendingAgentRunStoreTimeout)
+	startStoreCtx, cancelStartStore := context.WithTimeout(agentRunService.runContext, databaseCallTimeout)
 	err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunStarted(startStoreCtx, agentRun.pendingAgentRunUuid, time.Now())
 	cancelStartStore()
 	if err != nil {
@@ -785,122 +888,6 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	return false
 }
 
-func (agentRunService *AgentRunService) ListAgentRunStatuses(ctx context.Context) ([]AgentRunStatus, error) {
-	type agentRunSnapshot struct {
-		agentRunStatus AgentRunStatus
-		issueUuid      string
-	}
-
-	agentRunSnapshots := []agentRunSnapshot{}
-
-	agentRunService.agentRunQueueMutex.Lock()
-
-	for issueUuid, activeAgentRun := range agentRunService.activeAgentRunsByIssueUuid {
-		activeAgentRunStatus := AgentRunStatus{
-			AgentKind: activeAgentRun.input.AgentKind,
-			State:     WorkingAgentRunStateEnum,
-		}
-
-		if time.Now().Before(activeAgentRun.notBefore) {
-			activeAgentRunStatus.State = WaitingForUsageLimitAgentRunStateEnum
-			activeAgentRunStatus.ContinuesAt = activeAgentRun.notBefore
-		}
-
-		agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{agentRunStatus: activeAgentRunStatus, issueUuid: issueUuid})
-	}
-
-	for issueUuid, queuedAgentRuns := range agentRunService.queuedAgentRunsByIssueUuid {
-		for _, queuedAgentRun := range queuedAgentRuns {
-			agentRunSnapshots = append(agentRunSnapshots, agentRunSnapshot{
-				agentRunStatus: AgentRunStatus{
-					AgentKind: queuedAgentRun.input.AgentKind,
-					State:     QueuedAgentRunStateEnum,
-				},
-				issueUuid: issueUuid,
-			})
-		}
-	}
-
-	agentRunService.agentRunQueueMutex.Unlock()
-
-	agentRunStatuses := make([]AgentRunStatus, 0, len(agentRunSnapshots))
-
-	for _, agentRunSnapshot := range agentRunSnapshots {
-		issue, err := agentRunService.issueReadRepo.GetIssueByUuid(ctx, agentRunSnapshot.issueUuid)
-		if err != nil {
-			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, err)
-		}
-
-		agentRunSnapshot.agentRunStatus.IssueIdentifier = issue.Identifier
-		agentRunStatuses = append(agentRunStatuses, agentRunSnapshot.agentRunStatus)
-	}
-
-	// The working run of an issue comes before its queued runs.
-	slices.SortStableFunc(agentRunStatuses, func(firstAgentRunStatus AgentRunStatus, secondAgentRunStatus AgentRunStatus) int {
-		return cmp.Or(
-			cmp.Compare(firstAgentRunStatus.IssueIdentifier, secondAgentRunStatus.IssueIdentifier),
-			cmp.Compare(agentRunStateOrder(firstAgentRunStatus.State), agentRunStateOrder(secondAgentRunStatus.State)),
-		)
-	})
-
-	return agentRunStatuses, nil
-}
-
-func (agentRunService *AgentRunService) GetLatestAgentUsages() map[agentSessionModel.AgentKindEnum]infra.AgentUsage {
-	agentRunService.latestAgentUsageMutex.Lock()
-	defer agentRunService.latestAgentUsageMutex.Unlock()
-
-	return maps.Clone(agentRunService.latestAgentUsagesByAgentKind)
-}
-
-func (agentRunService *AgentRunService) GetContextHandoffTokens() map[agentSessionModel.AgentKindEnum]int {
-	agentRunService.contextHandoffTokensMutex.RLock()
-	defer agentRunService.contextHandoffTokensMutex.RUnlock()
-
-	return maps.Clone(agentRunService.contextHandoffTokensByAgentKind)
-}
-
-func (agentRunService *AgentRunService) SaveContextHandoffTokens(input *SaveContextHandoffTokensInput) (int, error) {
-	if err := agentRunService.inputValidator.Struct(input); err != nil {
-		return 0, services.BadRequest(
-			sentinel_errors.InvalidContextHandoffTokensErrCategory,
-			sentinel_errors.InvalidContextHandoffTokensErrMessage,
-			err,
-		)
-	}
-
-	contextHandoffTokens, err := parseContextHandoffTokens(input.ContextHandoffTokensText)
-	if err != nil {
-		return 0, services.BadRequest(
-			sentinel_errors.InvalidContextHandoffTokensErrCategory,
-			sentinel_errors.InvalidContextHandoffTokensErrMessage,
-			err,
-		)
-	}
-
-	contextHandoffTokensSettingName := contextHandoffTokensSettingNamesByAgentKind[input.AgentKind]
-	contextHandoffTokensSetting := strconv.Itoa(contextHandoffTokens)
-
-	if err := bridge_data.SaveBridgeSettings(map[string]string{contextHandoffTokensSettingName: contextHandoffTokensSetting}); err != nil {
-		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
-	}
-
-	if err := os.Setenv(contextHandoffTokensSettingName, contextHandoffTokensSetting); err != nil {
-		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
-	}
-
-	agentRunService.contextHandoffTokensMutex.Lock()
-	agentRunService.contextHandoffTokensByAgentKind[input.AgentKind] = contextHandoffTokens
-	agentRunService.contextHandoffTokensMutex.Unlock()
-
-	agentRunService.appLogger.Info().
-		Str("agent_kind", string(input.AgentKind)).
-		Int("context_handoff_tokens", contextHandoffTokens).
-		Msg("context handoff limit saved")
-
-	return contextHandoffTokens, nil
-}
-
 func (agentRunService *AgentRunService) storeLatestAgentUsage(agentKind agentSessionModel.AgentKindEnum, agentUsage infra.AgentUsage) {
 	agentRunService.latestAgentUsageMutex.Lock()
 	defer agentRunService.latestAgentUsageMutex.Unlock()
@@ -919,7 +906,7 @@ func (agentRunService *AgentRunService) endActiveAgentRun(agentRun *queuedAgentR
 }
 
 func (agentRunService *AgentRunService) deletePendingAgentRunOrLogFailure(agentRun *queuedAgentRun) {
-	deleteStoreCtx, cancelDeleteStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	deleteStoreCtx, cancelDeleteStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
 	defer cancelDeleteStore()
 
 	if err := agentRunService.pendingAgentRunWriteRepo.DeletePendingAgentRun(deleteStoreCtx, agentRun.pendingAgentRunUuid); err != nil {
@@ -935,7 +922,7 @@ func (agentRunService *AgentRunService) deletePendingAgentRunOrLogFailure(agentR
 func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedAgentRun, usageLimitError *infra.AgentUsageLimitError) {
 	usageLimitResetsAt := usageLimitError.ResetsAt
 	if usageLimitResetsAt.Before(time.Now()) {
-		usageLimitResetsAt = time.Now().Add(usageLimitRetryWait)
+		usageLimitResetsAt = time.Now().Add(usageLimitWaitWithoutResetTime)
 	}
 
 	agentRunService.agentRunQueueMutex.Lock()
@@ -949,17 +936,17 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 
 	agentRun.continuesInterruptedRun = false
 
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	databaseCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
 	defer cancelStore()
 
-	if err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunNotBefore(storeCtx, agentRun.pendingAgentRunUuid, agentRun.notBefore); err != nil {
+	if err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunNotBefore(databaseCtx, agentRun.pendingAgentRunUuid, agentRun.notBefore); err != nil {
 		agentRunService.appLogger.Error().
 			Err(err).
 			Str("agent_session_uuid", agentRun.input.AgentSessionUuid).
 			Msg("failed to store the reset time of the usage limit")
 	}
 
-	agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(storeCtx, agentRun.input.AgentSessionUuid)
+	agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(databaseCtx, agentRun.input.AgentSessionUuid)
 	if err == nil && agentSession != nil && agentSession.CliSessionId != nil {
 		continueInput := *agentRun.input
 		continueInput.Prompt = usageLimitContinuePrompt
@@ -976,13 +963,13 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 
 	agentRunService.postAgentActivityOrLogFailure(agentRun.input, &infra.LinearAgentActivityContent{
 		Type: infra.ResponseLinearAgentActivityTypeEnum,
-		Body: fmt.Sprintf(usageLimitReachedMessageFormat, agentRun.notBefore.Local().Format("15:04 on 2 January")),
+		Body: fmt.Sprintf(usageLimitReachedMessageFormat, agentRun.notBefore.Local().Format(usageLimitResetTimeLayout)),
 	})
 }
 
 // issueBelongsToOtherAgent returns true when the main session of the issue is a session of the other agent.
 func (agentRunService *AgentRunService) issueBelongsToOtherAgent(input *StartAgentRunInput) bool {
-	readCtx, cancelRead := context.WithTimeout(agentRunService.runContext, pendingAgentRunStoreTimeout)
+	readCtx, cancelRead := context.WithTimeout(agentRunService.runContext, databaseCallTimeout)
 	defer cancelRead()
 
 	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(readCtx, input.IssueUuid)
@@ -1043,7 +1030,7 @@ func (agentRunService *AgentRunService) writeUsageHandoff(input *StartAgentRunIn
 }
 
 // handOffToFreshCliSession asks the full CLI session for a handoff, and starts a fresh CLI session with it.
-// Its last reply is a response, because Linear shows a session as active until its last activity is a response.
+// Its last reply is a response.
 // All agent sessions that used the full CLI session then use the fresh one.
 func (agentRunService *AgentRunService) handOffToFreshCliSession(input *StartAgentRunInput, fullAgentRunResult *infra.AgentRunResult) {
 	agentRunService.postAgentActivityOrLogFailure(input, &infra.LinearAgentActivityContent{
@@ -1099,7 +1086,7 @@ func (agentRunService *AgentRunService) failContextHandoff(input *StartAgentRunI
 		Str("agent_session_uuid", input.AgentSessionUuid).
 		Msg("context handoff failed")
 
-	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), pendingAgentRunStoreTimeout)
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
 	defer cancelStore()
 
 	if err := agentRunService.agentSessionWriteRepo.SetCliSessionId(storeCtx, input.AgentSessionUuid, fullCliSessionId); err != nil {
@@ -1153,6 +1140,7 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 			project.LocalRepositoryPath,
 			"rev-parse", "--verify", "--quiet", "refs/heads/"+branchName,
 		)
+
 		_, pushedBranchLookupErr := agentRunService.gitClient.RunGitCommand(
 			agentRunCtx,
 			project.LocalRepositoryPath,
@@ -1161,11 +1149,13 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 
 		// The new branch starts from the pushed branch of the issue, when another computer pushed one, and else from the default branch.
 		worktreeStartPoint := "origin/HEAD"
+
 		if pushedBranchLookupErr == nil {
 			worktreeStartPoint = "origin/" + branchName
 		}
 
 		worktreeAddArgs := []string{"worktree", "add", "--no-track", "-b", branchName, worktreePath, worktreeStartPoint}
+
 		if branchLookupErr == nil {
 			worktreeAddArgs = []string{"worktree", "add", worktreePath, branchName}
 		}
@@ -1212,6 +1202,7 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 
 	go func() {
 		defer close(tokenRenewalStopped)
+
 		githubLogin.keepTokenRenewed(tokenRenewalCtx, agentRunService.appLogger)
 	}()
 
@@ -1226,10 +1217,11 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 
 	go func() {
 		defer close(agentStepsPosted)
+
 		agentRunService.postAgentSteps(input, waitingAgentSteps)
 	}()
 
-	// The steps are posted before the final message, so Linear shows them in order.
+	// The steps are posted before the final message.
 	defer func() {
 		close(waitingAgentSteps)
 		<-agentStepsPosted
@@ -1299,7 +1291,7 @@ func (agentRunService *AgentRunService) postAgentSteps(input *StartAgentRunInput
 	}
 }
 
-// postAgentActivityOrLogFailure posts with its own timeout, so a reply works also after the run timed out.
+// postAgentActivityOrLogFailure posts with its own timeout.
 func (agentRunService *AgentRunService) postAgentActivityOrLogFailure(input *StartAgentRunInput, activityContent *infra.LinearAgentActivityContent) {
 	replyCtx, cancelReply := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), linearReplyTimeout)
 	defer cancelReply()
@@ -1311,6 +1303,20 @@ func (agentRunService *AgentRunService) postAgentActivityOrLogFailure(input *Sta
 			Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
 			Msg("failed to post the agent activity to Linear")
 	}
+}
+
+// queuedAgentRun is a run in memory, with the database row that keeps it over a restart.
+type queuedAgentRun struct {
+	input               *StartAgentRunInput
+	pendingAgentRunUuid string
+	// continuesInterruptedRun is set when the bridge stopped during this run before.
+	continuesInterruptedRun bool
+	// notBefore is the time at which the usage limit of the agent resets. Zero means at once.
+	// notBefore, cancelAgentRun and stopReply are guarded by agentRunQueueMutex. cancelAgentRun is set while the agent runs.
+	notBefore      time.Time
+	cancelAgentRun context.CancelFunc
+	// stopReply is the reply of a run that the person or an issue move stopped. Empty means the run was not stopped.
+	stopReply string
 }
 
 func agentRunStateOrder(agentRunState AgentRunStateEnum) int {

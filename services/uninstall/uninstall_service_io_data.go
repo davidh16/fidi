@@ -4,29 +4,29 @@ type RelayDeleteChoiceEnum string
 
 // A choice other than KeepRelayDeleteChoiceEnum applies only when this computer is the last computer of the relay.
 const (
-	KeepRelayDeleteChoiceEnum                  RelayDeleteChoiceEnum = "keep"
-	DeleteRelayOnlyDeleteChoiceEnum            RelayDeleteChoiceEnum = "relay"
-	DeleteRelayWithWebhooksAndLabelsChoiceEnum RelayDeleteChoiceEnum = "relay-webhooks-labels"
+	KeepRelayDeleteChoiceEnum                        RelayDeleteChoiceEnum = "keep"
+	DeleteRelayOnlyDeleteChoiceEnum                  RelayDeleteChoiceEnum = "relay"
+	DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum RelayDeleteChoiceEnum = "relay-webhooks-labels"
 )
 
 // UninstallState says what the uninstall of Fidi from this computer does.
 type UninstallState struct {
+	ComputerName string
 	RelayIsSetUp bool
 	// RelayDoesNotAnswer is true when the relay did not list its computers. The uninstall then cannot remove this computer from the relay.
 	RelayDoesNotAnswer bool
 	// IsLastRelayComputer is true when no other computer uses the relay.
 	IsLastRelayComputer bool
-	// DeletedFidiPaths are the files and folders that DeleteFidiFiles deletes.
-	DeletedFidiPaths []string
+	// FidiPathsToDelete are the files and folders that DeleteFidiFiles deletes.
+	FidiPathsToDelete []string
 }
 
 type LeaveWebhookRelayInput struct {
-	ComputerId        string                `validate:"required"`
 	RelayDeleteChoice RelayDeleteChoiceEnum `validate:"required,oneof=keep relay relay-webhooks-labels"`
 }
 
 // LeftOverFidiItem is an item that the uninstall did not delete. The person deletes it by hand.
 type LeftOverFidiItem struct {
 	ItemDescription string
-	DeleteErr       error
+	DeleteFailure   error
 }

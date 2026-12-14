@@ -49,7 +49,8 @@ install_on_macos() {
 	done
 
 	if (( ${#missing_tools[@]} > 0 )); then
-		echo "Warning: these tools are missing: ${missing_tools[*]}. Fidi needs git and gh, and the CLI of each agent that you use."
+		echo "Warning: these tools are missing: ${missing_tools[*]}." \
+			"Fidi needs git and gh, and the CLI of each agent that you use."
 	fi
 
 	open "$app_path"
@@ -86,12 +87,13 @@ install_on_linux() {
 	fi
 
 	local package_file_name="fidi-linux-$package_architecture.tar.gz"
+	local package_path="$download_path/fidi-linux-$package_architecture"
 
 	echo "Downloading Fidi."
 	download_release_file "$package_file_name"
 	tar -xzf "$download_path/$package_file_name" -C "$download_path"
 
-	"$download_path/fidi-linux-$package_architecture/install_linux_files.sh" "$download_path/fidi-linux-$package_architecture"
+	"$package_path/install_linux_files.sh" "$package_path"
 }
 
 case "$(uname -s)" in

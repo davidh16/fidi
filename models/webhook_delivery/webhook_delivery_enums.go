@@ -40,7 +40,8 @@ func (webhookProvider *WebhookProviderEnum) UnmarshalJSON(jsonBytes []byte) erro
 
 func (webhookProvider *WebhookProviderEnum) UnmarshalParam(param string) error {
 	parsedWebhookProvider := WebhookProviderEnum(param)
-	if _, known := webhookProviderEnumMap[parsedWebhookProvider]; !known {
+	_, known := webhookProviderEnumMap[parsedWebhookProvider]
+	if !known {
 		return fmt.Errorf("unknown webhook provider %q", param)
 	}
 

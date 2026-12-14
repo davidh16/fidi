@@ -7,7 +7,7 @@ import (
 // SaveLinearAppInput holds the values that the person copies from the new Linear app.
 type SaveLinearAppInput struct {
 	AgentKind     agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
-	ClientID      string                          `validate:"required"`
+	ClientId      string                          `validate:"required"`
 	ClientSecret  string                          `validate:"required"`
 	WebhookSecret string                          `validate:"required"`
 }

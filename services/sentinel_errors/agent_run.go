@@ -5,4 +5,8 @@ const (
 	InvalidAgentRunInputErrMessage  = "The agent run input does not meet the service contract."
 
 	AgentRunStorageFailedErrCategory = "AGENT_RUN_STORAGE_FAILED"
+
+	IssueHandoffFailedErrCategory = "ISSUE_HANDOFF_FAILED"
+
+	AgentRunsStopTimedOutErrCategory = "AGENT_RUNS_STOP_TIMED_OUT"
 )

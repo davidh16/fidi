@@ -19,7 +19,7 @@ import (
 
 type UninstallServiceInterface interface {
 	// GetUninstallState says whether this computer uses a relay, whether it is the last computer there, and which files the uninstall deletes.
-	GetUninstallState(ctx context.Context, computerId string) (*UninstallState, error)
+	GetUninstallState(ctx context.Context) (*UninstallState, error)
 	// LeaveWebhookRelay removes this computer from the relay. It also deletes the relay when input chooses it and no other computer uses the relay.
 	// It does nothing when no relay is set up. It returns the items that the relay delete did not delete.
 	LeaveWebhookRelay(ctx context.Context, input *LeaveWebhookRelayInput) ([]LeftOverFidiItem, error)
@@ -48,14 +48,20 @@ func NewUninstallService(
 	}
 }
 
-func (uninstallService *UninstallService) GetUninstallState(ctx context.Context, computerId string) (*UninstallState, error) {
+func (uninstallService *UninstallService) GetUninstallState(ctx context.Context) (*UninstallState, error) {
+	computerIdentity, err := bridge_data.LoadComputerIdentity()
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
+	}
+
 	installedFidiPaths, err := bridge_data.InstalledFidiPaths()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
 
 	uninstallState := &UninstallState{
-		DeletedFidiPaths: installedFidiPaths,
+		ComputerName:      computerIdentity.ComputerName,
+		FidiPathsToDelete: installedFidiPaths,
 	}
 
 	webhookRelayAddresses, err := uninstallService.webhookRelayService.GetWebhookRelayAddresses(ctx)
@@ -80,7 +86,7 @@ func (uninstallService *UninstallService) GetUninstallState(ctx context.Context,
 	uninstallState.IsLastRelayComputer = true
 
 	for _, relayComputer := range relayComputers {
-		if relayComputer.Id != computerId {
+		if relayComputer.Id != computerIdentity.ComputerId {
 			uninstallState.IsLastRelayComputer = false
 		}
 	}
@@ -106,8 +112,13 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 		return nil, nil
 	}
 
+	computerIdentity, err := bridge_data.LoadComputerIdentity()
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
+	}
+
 	err = uninstallService.webhookRelayService.RemoveRelayComputer(ctx, &webhookRelayServicePackage.RemoveRelayComputerInput{
-		RelayComputerId: input.ComputerId,
+		RelayComputerId: computerIdentity.ComputerId,
 	})
 
 	var removeBusinessError *services.BusinessError
@@ -122,7 +133,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 	}
 
 	deleteResult, err := uninstallService.webhookRelayService.DeleteWebhookRelay(ctx, &webhookRelayServicePackage.DeleteWebhookRelayInput{
-		DeletesGithubWebhooksAndLinearLabels: input.RelayDeleteChoice == DeleteRelayWithWebhooksAndLabelsChoiceEnum,
+		DeletesGithubWebhooksAndLinearLabels: input.RelayDeleteChoice == DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 	})
 	if err != nil {
 		return nil, err
@@ -133,7 +144,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 	for _, leftOverRelayItem := range deleteResult.LeftOverItems {
 		leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: leftOverRelayItem.ItemDescription,
-			DeleteErr:       leftOverRelayItem.DeleteErr,
+			DeleteFailure:   leftOverRelayItem.DeleteFailure,
 		})
 	}
 
@@ -148,7 +159,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 		if err := uninstallService.loginItemClient.SetOpenAtLogin(false); err != nil {
 			leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 				ItemDescription: "Open at Login",
-				DeleteErr:       err,
+				DeleteFailure:   err,
 			})
 		}
 	}
@@ -157,7 +168,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 	if err != nil {
 		return append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: "The files of Fidi",
-			DeleteErr:       err,
+			DeleteFailure:   err,
 		})
 	}
 
@@ -165,7 +176,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 	if err != nil {
 		return append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: "The files of Fidi",
-			DeleteErr:       fmt.Errorf("find the home folder: %w", err),
+			DeleteFailure:   fmt.Errorf("find the home folder: %w", err),
 		})
 	}
 
@@ -174,7 +185,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 		if !strings.HasPrefix(filepath.Clean(fidiPath), filepath.Clean(homeFolderPath)+string(filepath.Separator)) {
 			leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 				ItemDescription: fidiPath,
-				DeleteErr:       errors.New("the path is not inside the home folder"),
+				DeleteFailure:   errors.New("the path is not inside the home folder"),
 			})
 
 			continue
@@ -183,12 +194,15 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 		if err := os.RemoveAll(fidiPath); err != nil {
 			leftOverFidiItems = append(leftOverFidiItems, LeftOverFidiItem{
 				ItemDescription: fidiPath,
-				DeleteErr:       err,
+				DeleteFailure:   err,
 			})
 		}
 	}
 
-	uninstallService.appLogger.Info().Strs("deleted_fidi_paths", installedFidiPaths).Int("left_over_items", len(leftOverFidiItems)).Msg("Fidi deleted from this computer")
+	uninstallService.appLogger.Info().
+		Strs("deleted_fidi_paths", installedFidiPaths).
+		Int("left_over_items", len(leftOverFidiItems)).
+		Msg("Fidi deleted from this computer")
 
 	return leftOverFidiItems
 }

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/davidh16/fidi/infra"
-	"github.com/davidh16/fidi/services"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -63,14 +62,6 @@ func newTestGitRepository(t *testing.T, originRemoteURL string) string {
 	return localRepositoryPath
 }
 
-func requireBusinessStatus(t *testing.T, err error, expectedStatus int) {
-	t.Helper()
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, expectedStatus, businessError.Status)
-}
-
 func TestCreateProject_Success_WhenInputIsValid(t *testing.T) {
 	projectService, localRepositoryPath := newProjectTestService(t)
 	ctx := context.Background()
@@ -98,9 +89,18 @@ func TestCreateProject_Success_WhenRepositoryComesFromOriginRemote(t *testing.T)
 		name            string
 		originRemoteURL string
 	}{
-		{name: "SSH remote", originRemoteURL: "git@github.com:davidh16/political-spotlight.git"},
-		{name: "SSH URL remote", originRemoteURL: "ssh://git@github.com/davidh16/political-spotlight.git"},
-		{name: "HTTPS remote", originRemoteURL: "https://github.com/davidh16/political-spotlight"},
+		{
+			name:            "SSH remote",
+			originRemoteURL: "git@github.com:davidh16/political-spotlight.git",
+		},
+		{
+			name:            "SSH URL remote",
+			originRemoteURL: "ssh://git@github.com/davidh16/political-spotlight.git",
+		},
+		{
+			name:            "HTTPS remote",
+			originRemoteURL: "https://github.com/davidh16/political-spotlight",
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -137,8 +137,7 @@ func TestCreateProject_Failure_WhenRepositoryIsAddedTwiceInOtherCase(t *testing.
 		GithubRepository:       "DavidH16/Coding-Agent-Bridge",
 		LocalRepositoryPath:    localRepositoryPath,
 	})
-
-	requireBusinessStatus(t, err, http.StatusConflict)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusConflict)
 }
 
 func TestCreateProject_Failure_WhenInputIsInvalid(t *testing.T) {
@@ -191,8 +190,7 @@ func TestCreateProject_Failure_WhenInputIsInvalid(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, err := projectService.CreateProject(context.Background(), testCase.createInput)
-
-			requireBusinessStatus(t, err, http.StatusBadRequest)
+			infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
 		})
 	}
 }
@@ -203,6 +201,5 @@ func TestDeleteProject_Failure_WhenRepositoryIsUnknown(t *testing.T) {
 	err := projectService.DeleteProject(context.Background(), &projectServicePackage.DeleteProjectInput{
 		GithubRepository: "davidh16/unknown",
 	})
-
-	requireBusinessStatus(t, err, http.StatusNotFound)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusNotFound)
 }

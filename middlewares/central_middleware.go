@@ -7,7 +7,6 @@ import (
 	"github.com/labstack/echo/v4/middleware"
 )
 
-// GitHub sends webhook payloads of at most 25 MB.
 const maxWebhookBodySize = "25M"
 
 type CentralMiddleware struct {

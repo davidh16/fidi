@@ -69,7 +69,6 @@ func TestLoadLoginShellPath_Success_WhenShellFilesPrintText(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 
 	err := bridge_data.LoadLoginShellPath(context.Background())
-
 	require.NoError(t, err)
 	assert.Equal(t, "/opt/homebrew/bin:/usr/bin", os.Getenv("PATH"))
 }
@@ -82,7 +81,6 @@ func TestLoadLoginShellPath_Error_WhenShellPrintsNoPath(t *testing.T) {
 	t.Setenv("PATH", "/usr/bin:/bin")
 
 	err := bridge_data.LoadLoginShellPath(context.Background())
-
 	assert.Error(t, err)
 	assert.Equal(t, "/usr/bin:/bin", os.Getenv("PATH"))
 }

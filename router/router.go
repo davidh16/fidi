@@ -20,25 +20,26 @@ func NewRouter(
 	echoRouter.Use(centralMiddleware.RequestLogging)
 	echoRouter.Use(centralMiddleware.Recover)
 
-	v1 := echoRouter.Group("/api/v1")
+	apiV1Routes := echoRouter.Group("/api/v1")
 
-	webhookRoutes := v1.Group("/webhooks", centralMiddleware.WebhookBodyLimit)
+	webhookRoutes := apiV1Routes.Group("/webhooks", centralMiddleware.WebhookBodyLimit)
 	webhookRoutes.POST(
 		"/linear/:agent_kind",
 		centralController.LinearWebhookController.ReceiveLinearWebhook,
 		centralMiddleware.LinearWebhookSignature,
 	)
+
 	webhookRoutes.POST(
 		"/github",
 		centralController.GithubWebhookController.ReceiveGithubWebhook,
 		centralMiddleware.GithubWebhookSignature,
 	)
 
-	relayMessageRoutes := v1.Group("/relay", centralMiddleware.WebhookBodyLimit, centralMiddleware.RelayMessageOrigin)
+	relayMessageRoutes := apiV1Routes.Group("/relay", centralMiddleware.WebhookBodyLimit, centralMiddleware.RelayMessageOrigin)
 	relayMessageRoutes.POST("/issue-handover-request", centralController.RelayMessageController.ReceiveIssueHandoverRequest)
 	relayMessageRoutes.POST("/issue-handover", centralController.RelayMessageController.ReceiveIssueHandover)
 
-	// The setup pages open in the browser of the person on this Mac. The unguessable setup state protects them.
+	// The setup pages open in the browser of the person on this computer.
 	setupRoutes := echoRouter.Group("/setup")
 	setupRoutes.GET("/github-app/callback", centralController.GithubAppSetupController.FinishGithubAppSetup)
 	setupRoutes.GET("/github-app/:setup_state", centralController.GithubAppSetupController.ShowGithubAppSetupPage)

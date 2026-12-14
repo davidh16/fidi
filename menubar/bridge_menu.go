@@ -21,7 +21,7 @@ import (
 
 const bridgeMenuRefreshInterval = 5 * time.Second
 
-// The menu shows at most this many runs. The menu of macOS does not scroll well.
+// The menu shows at most this many runs.
 const maxShownAgentRuns = 10
 
 // The menu gives the database this long to read the issues of the runs.
@@ -105,6 +105,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 	noAgentRunItem.Disable()
 
 	agentRunItems := make([]*systray.MenuItem, 0, maxShownAgentRuns)
+
 	for range maxShownAgentRuns {
 		agentRunItem := systray.AddMenuItem("", "")
 		agentRunItem.Disable()
@@ -115,6 +116,7 @@ func (bridgeMenu *BridgeMenu) ShowBridgeMenu(menuCtx context.Context) {
 	systray.AddSeparator()
 
 	agentUsageItems := make([]*systray.MenuItem, 0, len(usageAgentKinds))
+
 	for range usageAgentKinds {
 		agentUsageItem := systray.AddMenuItem("", "")
 		agentUsageItem.Disable()

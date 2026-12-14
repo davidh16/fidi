@@ -10,7 +10,6 @@ import (
 
 	"github.com/davidh16/fidi/bridge_data"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
-	"github.com/davidh16/fidi/services"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -22,11 +21,11 @@ import (
 // fakeLinearAppCredentialsChecker accepts every client ID and secret, unless credentialsErr is set.
 type fakeLinearAppCredentialsChecker struct {
 	credentialsErr  error
-	checkedClientID string
+	checkedClientId string
 }
 
-func (fakeChecker *fakeLinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientID string, clientSecret string) error {
-	fakeChecker.checkedClientID = clientID
+func (fakeChecker *fakeLinearAppCredentialsChecker) CheckLinearAppCredentials(ctx context.Context, clientId string, clientSecret string) error {
+	fakeChecker.checkedClientId = clientId
 
 	return fakeChecker.credentialsErr
 }
@@ -63,18 +62,10 @@ func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCreden
 func newClaudeLinearAppInput() *linearAppSetupServicePackage.SaveLinearAppInput {
 	return &linearAppSetupServicePackage.SaveLinearAppInput{
 		AgentKind:     agentSessionModel.ClaudeAgentKindEnum,
-		ClientID:      " client-id \n",
+		ClientId:      " client-id \n",
 		ClientSecret:  "client-secret",
 		WebhookSecret: "webhook-secret",
 	}
-}
-
-func requireBusinessStatus(t *testing.T, err error, expectedStatus int) {
-	t.Helper()
-
-	var businessError *services.BusinessError
-	require.ErrorAs(t, err, &businessError)
-	assert.Equal(t, expectedStatus, businessError.Status)
 }
 
 func TestSaveLinearApp_Success_WhenLinearAcceptsCredentials(t *testing.T) {
@@ -82,9 +73,8 @@ func TestSaveLinearApp_Success_WhenLinearAcceptsCredentials(t *testing.T) {
 	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
 
 	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-
 	require.NoError(t, err)
-	assert.Equal(t, "client-id", fakeChecker.checkedClientID)
+	assert.Equal(t, "client-id", fakeChecker.checkedClientId)
 
 	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
 	require.NoError(t, err)
@@ -96,12 +86,14 @@ func TestSaveLinearApp_Success_WhenLinearAcceptsCredentials(t *testing.T) {
 }
 
 func TestSaveLinearApp_Failure_WhenLinearRefusesCredentials(t *testing.T) {
-	fakeChecker := &fakeLinearAppCredentialsChecker{credentialsErr: errors.New("Linear refused the token request with status 401")}
+	fakeChecker := &fakeLinearAppCredentialsChecker{
+		credentialsErr: errors.New("Linear refused the token request with status 401"),
+	}
+
 	linearAppSetupService, bridgeSettingsFilePath := newLinearAppSetupTestService(t, fakeChecker)
 
 	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-
-	requireBusinessStatus(t, err, http.StatusBadRequest)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
 	assert.NoFileExists(t, bridgeSettingsFilePath)
 }
 
@@ -111,9 +103,8 @@ func TestSaveLinearApp_Failure_WhenAppIsSetUpAlready(t *testing.T) {
 	t.Setenv("LINEAR_CLAUDE_CLIENT_ID", "existing-client-id")
 
 	err := linearAppSetupService.SaveLinearApp(context.Background(), newClaudeLinearAppInput())
-
-	requireBusinessStatus(t, err, http.StatusConflict)
-	assert.Empty(t, fakeChecker.checkedClientID)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusConflict)
+	assert.Empty(t, fakeChecker.checkedClientId)
 	assert.NoFileExists(t, bridgeSettingsFilePath)
 }
 
@@ -124,9 +115,8 @@ func TestSaveLinearApp_Failure_WhenWebhookSecretIsMissing(t *testing.T) {
 	linearAppInput.WebhookSecret = "  "
 
 	err := linearAppSetupService.SaveLinearApp(context.Background(), linearAppInput)
-
-	requireBusinessStatus(t, err, http.StatusBadRequest)
-	assert.Empty(t, fakeChecker.checkedClientID)
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
+	assert.Empty(t, fakeChecker.checkedClientId)
 }
 
 func TestIsLinearAppSetUp_Success_WhenAllThreeSettingsAreSet(t *testing.T) {

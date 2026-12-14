@@ -7,7 +7,7 @@ import (
 )
 
 type StartAgentRunInput struct {
-	AgentSessionUuid       string                          `validate:"required"`
+	AgentSessionUuid       string                          `validate:"required,uuid"`
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	LinearAgentSessionUuid string                          `validate:"required"`
 	IssueUuid              string                          `validate:"required"`
@@ -17,12 +17,12 @@ type StartAgentRunInput struct {
 }
 
 type SaveContextHandoffTokensInput struct {
-	AgentKind                agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
-	ContextHandoffTokensText string
+	AgentKind            agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+	ContextHandoffTokens int                             `validate:"min=50000,max=1000000"`
 }
 
 type StopAgentRunsInput struct {
-	AgentSessionUuid       string                          `validate:"required"`
+	AgentSessionUuid       string                          `validate:"required,uuid"`
 	AgentKind              agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	LinearAgentSessionUuid string                          `validate:"required"`
 	IssueUuid              string                          `validate:"required"`

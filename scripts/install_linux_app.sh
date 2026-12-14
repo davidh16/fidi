@@ -10,14 +10,6 @@ trap 'rm -rf "$package_path"' EXIT
 echo "Building Fidi."
 "$repo_path/scripts/build_linux_package.sh" "$package_path"
 
-mkdir -p "$data_path"
-
-if [[ -f "$data_path/.env" ]]; then
-	echo "Keeping the settings in $data_path/.env."
-elif [[ -f "$repo_path/.env" ]]; then
-	cp "$repo_path/.env" "$data_path/.env"
-	chmod 600 "$data_path/.env"
-	echo "Copied .env to $data_path/.env. Change the settings of the app there."
-fi
+"$repo_path/scripts/copy_repo_settings.sh" "$repo_path" "$data_path"
 
 "$package_path/install_linux_files.sh" "$package_path"

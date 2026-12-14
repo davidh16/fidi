@@ -3,6 +3,8 @@ package received_issue_handoff
 import (
 	"context"
 
+	"github.com/davidh16/fidi/repos/optional_row"
+
 	receivedIssueHandoffModel "github.com/davidh16/fidi/models/received_issue_handoff"
 
 	"gorm.io/gorm"
@@ -24,15 +26,8 @@ func NewReceivedIssueHandoffReadRepo(database *gorm.DB) *ReceivedIssueHandoffRea
 
 // GetReceivedIssueHandoff returns nil and no error when the issue has no received handoff.
 func (receivedIssueHandoffReadRepo *ReceivedIssueHandoffReadRepo) GetReceivedIssueHandoff(ctx context.Context, linearIssueUuid string) (*receivedIssueHandoffModel.ReceivedIssueHandoff, error) {
-	var receivedIssueHandoffs []receivedIssueHandoffModel.ReceivedIssueHandoff
-
-	err := receivedIssueHandoffReadRepo.database.WithContext(ctx).
-		Where("linear_issue_uuid = ?", linearIssueUuid).
-		Limit(1).
-		Find(&receivedIssueHandoffs).Error
-	if err != nil || len(receivedIssueHandoffs) == 0 {
-		return nil, err
-	}
-
-	return &receivedIssueHandoffs[0], nil
+	return optional_row.FindOptionalRow[receivedIssueHandoffModel.ReceivedIssueHandoff](
+		receivedIssueHandoffReadRepo.database.WithContext(ctx).
+			Where("linear_issue_uuid = ?", linearIssueUuid),
+	)
 }

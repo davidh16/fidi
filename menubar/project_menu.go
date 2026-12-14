@@ -16,6 +16,7 @@ import (
 	projectModel "github.com/davidh16/fidi/models/project"
 	"github.com/davidh16/fidi/services"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
@@ -24,8 +25,8 @@ const maxShownProjects = 20
 
 // The action IDs of the project dialog. An install action ID is the prefix and the agent kind.
 const (
-	removeProjectActionID          = "remove-project"
-	installGithubAppActionIDPrefix = "install-github-app:"
+	removeProjectActionId          = "remove-project"
+	installGithubAppActionIdPrefix = "install-github-app:"
 )
 
 // projectMenu is the Projects submenu. Its items show the projects of shownProjects, in the same order.
@@ -66,6 +67,16 @@ func addProjectMenu() *projectMenu {
 	return newProjectMenu
 }
 
+// projectDialogState is what the project dialog shows besides the project itself.
+type projectDialogState struct {
+	webhookRelaySetUp                 bool
+	githubAppInstallStatesByAgentKind map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState
+	// githubAppInstallStatesRead is false when GitHub did not answer. The dialog then shows no app rows.
+	githubAppInstallStatesRead bool
+	githubAppInstallPageOpened bool
+	projectJustAdded           bool
+}
+
 // listenToProjectMenu answers the clicks in the Projects submenu until menuCtx ends.
 func (bridgeMenu *BridgeMenu) listenToProjectMenu(menuCtx context.Context) {
 	go func() {
@@ -98,6 +109,7 @@ func (bridgeMenu *BridgeMenu) listenToProjectMenu(menuCtx context.Context) {
 				shownProjectCount := len(bridgeMenu.projectMenu.shownProjects)
 
 				var clickedProject projectModel.Project
+
 				if projectItemIndex < shownProjectCount {
 					clickedProject = bridgeMenu.projectMenu.shownProjects[projectItemIndex]
 				}
@@ -153,6 +165,7 @@ func (bridgeMenu *BridgeMenu) refreshProjectMenu(menuCtx context.Context) {
 		}
 
 		projectItemTitle := fmt.Sprintf("%s · %s", projects[projectItemIndex].Name, projects[projectItemIndex].GithubRepository)
+
 		if webhookRelayAddresses != nil && !projects[projectItemIndex].GithubWebhookSet {
 			projectItemTitle = "⚠ " + projectItemTitle
 		}
@@ -185,7 +198,9 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 			},
 			ConfirmButtonTitle: "Add Project",
 		},
-		infra.DialogTextField{Placeholder: "https://linear.app/your-team/project/…"},
+		infra.DialogTextField{
+			Placeholder: "https://linear.app/your-team/project/…",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The project was not added", err)
@@ -201,11 +216,17 @@ func (bridgeMenu *BridgeMenu) addProjectFromDialogs(menuCtx context.Context) {
 		return
 	}
 
-	connectedToRelay, err := bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, createdProject.GithubRepository)
+	connectedToRelay, err := bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+		GithubRepository: createdProject.GithubRepository,
+	})
+
 	bridgeMenu.refreshProjectMenu(menuCtx)
 
+	var connectBusinessError *services.BusinessError
+	githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
+
 	// The project stays when the webhook fails. The project dialog then offers the install pages and Finish Setup.
-	if err == nil || errors.Is(err, infra.ErrGithubAppNotInstalled) {
+	if err == nil || githubAppNotInstalled {
 		createdProject.GithubWebhookSet = connectedToRelay
 		bridgeMenu.showProjectDialog(menuCtx, *createdProject, true)
 
@@ -243,7 +264,9 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 			return
 		}
 
-		githubAppInstallStatesByAgentKind, err := bridgeMenu.webhookRelayService.GetGithubAppInstallStates(menuCtx, project.GithubRepository)
+		githubAppInstallStatesByAgentKind, err := bridgeMenu.webhookRelayService.GetGithubAppInstallStates(menuCtx, &webhookRelayServicePackage.GetGithubAppInstallStatesInput{
+			GithubRepository: project.GithubRepository,
+		})
 		if err != nil {
 			bridgeMenu.appLogger.Warn().Err(err).Msg("failed to read the install states of the GitHub apps")
 		}
@@ -255,9 +278,10 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 			githubAppInstallPageOpened:        githubAppInstallPageOpened,
 			projectJustAdded:                  projectJustAdded,
 		}
+
 		setupUnfinished := currentProjectDialogState.webhookRelaySetUp && !project.GithubWebhookSet
 
-		chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(
+		chosenActionId, err := bridgeMenu.dialogClient.ChooseAction(
 			menuCtx,
 			projectDialog(&project, &currentProjectDialogState),
 			setupUnfinished || githubAppInstallPageOpened,
@@ -267,12 +291,13 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 			return
 		}
 
-		if chosenActionID == removeProjectActionID {
+		if chosenActionId == removeProjectActionId {
 			bridgeMenu.removeProjectAfterConfirmation(menuCtx, &project)
 			return
 		}
 
-		if chosenAgentKind, isInstallAction := strings.CutPrefix(chosenActionID, installGithubAppActionIDPrefix); isInstallAction {
+		chosenAgentKind, isInstallAction := strings.CutPrefix(chosenActionId, installGithubAppActionIdPrefix)
+		if isInstallAction {
 			githubAppInstallState := githubAppInstallStatesByAgentKind[agentSessionModel.AgentKindEnum(chosenAgentKind)]
 			if githubAppInstallState == nil {
 				continue
@@ -299,10 +324,16 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 			continue
 		}
 
-		_, err = bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, project.GithubRepository)
+		_, err = bridgeMenu.webhookRelayService.ConnectGithubRepositoryToRelay(menuCtx, &webhookRelayServicePackage.ConnectGithubRepositoryToRelayInput{
+			GithubRepository: project.GithubRepository,
+		})
+
 		bridgeMenu.refreshProjectMenu(menuCtx)
 
-		if errors.Is(err, infra.ErrGithubAppNotInstalled) {
+		var connectBusinessError *services.BusinessError
+		githubAppNotInstalled := errors.As(err, &connectBusinessError) && connectBusinessError.ErrorCategory == sentinel_errors.GithubAppNotInstalledErrCategory
+
+		if githubAppNotInstalled {
 			continue
 		}
 
@@ -313,110 +344,6 @@ func (bridgeMenu *BridgeMenu) showProjectDialog(menuCtx context.Context, project
 
 		project.GithubWebhookSet = true
 	}
-}
-
-// projectDialogState is what the project dialog shows besides the project itself.
-type projectDialogState struct {
-	webhookRelaySetUp                 bool
-	githubAppInstallStatesByAgentKind map[agentSessionModel.AgentKindEnum]*webhookRelayServicePackage.GithubAppInstallState
-	// githubAppInstallStatesRead is false when GitHub did not answer. The dialog then shows no app rows.
-	githubAppInstallStatesRead bool
-	githubAppInstallPageOpened bool
-	projectJustAdded           bool
-}
-
-// projectDialog shows the repository, the clone and the webhook state of the project, the install state of each GitHub app,
-// and the Remove button.
-func projectDialog(project *projectModel.Project, dialogState *projectDialogState) infra.Dialog {
-	setupUnfinished := dialogState.webhookRelaySetUp && !project.GithubWebhookSet
-
-	projectRows := []infra.DialogBlock{}
-	if dialogState.projectJustAdded {
-		projectRows = append(projectRows, infra.DialogItemRow(infra.ProjectDialogSymbolEnum, "Linear project", project.Name))
-	}
-
-	projectRows = append(
-		projectRows,
-		infra.DialogItemRow(infra.CodeDialogSymbolEnum, "GitHub repository", project.GithubRepository),
-		infra.DialogItemRow(infra.FolderDialogSymbolEnum, "Clone", project.LocalRepositoryPath),
-	)
-
-	if dialogState.webhookRelaySetUp && project.GithubWebhookSet {
-		projectRows = append(projectRows, infra.DialogStatusRow("GitHub webhook", true, "Sends to the relay"))
-	}
-
-	if setupUnfinished {
-		projectRows = append(projectRows, infra.DialogStatusRow("GitHub webhook", false, "Not set"))
-	}
-
-	projectBlocks := []infra.DialogBlock{infra.DialogSection("", projectRows...)}
-
-	if setupUnfinished {
-		projectBlocks = append(projectBlocks, infra.DialogText("Pull request comments do not reach the agents yet. Install the GitHub apps on this repository, then click Finish Setup."))
-	} else if dialogState.projectJustAdded {
-		projectBlocks = append(projectBlocks, infra.DialogText("The agents now work on the issues of this project."))
-	}
-
-	githubAppRows := []infra.DialogBlock{}
-	githubAppMissing := false
-
-	for _, agentKind := range slices.Sorted(maps.Keys(dialogState.githubAppInstallStatesByAgentKind)) {
-		githubAppLabel := agentDisplayName(agentKind) + " GitHub app"
-
-		if dialogState.githubAppInstallStatesByAgentKind[agentKind].Installed {
-			githubAppRows = append(githubAppRows, infra.DialogStatusRow(githubAppLabel, true, "Installed"))
-			continue
-		}
-
-		githubAppMissing = true
-		githubAppRows = append(githubAppRows, infra.DialogActionRow(githubAppLabel, false, "Install…", installGithubAppActionIDPrefix+string(agentKind)))
-	}
-
-	if len(githubAppRows) > 0 {
-		projectBlocks = append(projectBlocks, infra.DialogSection("GitHub apps", githubAppRows...))
-	}
-
-	if !dialogState.githubAppInstallStatesRead {
-		projectBlocks = append(projectBlocks, infra.DialogNote("GitHub did not tell which apps are installed on this repository."))
-	}
-
-	if githubAppMissing && !dialogState.githubAppInstallPageOpened {
-		projectBlocks = append(projectBlocks, infra.DialogNote("An agent pushes code and answers on pull requests only when its app is installed on the repository."))
-	}
-
-	if dialogState.githubAppInstallPageOpened && setupUnfinished {
-		projectBlocks = append(projectBlocks, infra.DialogNote("On GitHub, add the repository to the app. Then click Finish Setup."))
-	}
-
-	if dialogState.githubAppInstallPageOpened && !setupUnfinished {
-		projectBlocks = append(projectBlocks, infra.DialogNote("On GitHub, add the repository to the app. Then click Check Again."))
-	}
-
-	removeProjectRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Remove this project", "Remove…", removeProjectActionID)
-	removeProjectRow.ActionIsDestructive = true
-	projectBlocks = append(projectBlocks, infra.DialogSection("", removeProjectRow))
-
-	projectDialog := infra.Dialog{
-		Title:              project.Name,
-		Blocks:             projectBlocks,
-		ConfirmButtonTitle: "Done",
-	}
-
-	if dialogState.projectJustAdded {
-		projectDialog.Title = "Project added"
-		projectDialog.Tone = infra.SuccessDialogToneEnum
-	}
-
-	if dialogState.githubAppInstallPageOpened {
-		projectDialog.ConfirmButtonTitle = "Check Again"
-	}
-
-	if setupUnfinished {
-		projectDialog.Tone = infra.WarningDialogToneEnum
-		projectDialog.ConfirmButtonTitle = "Finish Setup"
-	}
-
-	return projectDialog
 }
 
 // removeProjectAfterConfirmation removes the project like "project remove", when the user confirms.
@@ -450,50 +377,97 @@ func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Con
 	bridgeMenu.refreshProjectMenu(menuCtx)
 }
 
-// showDialogError shows failureTitle and the error in a dialog. A canceled dialog shows nothing.
-func (bridgeMenu *BridgeMenu) showDialogError(menuCtx context.Context, failureTitle string, err error) {
-	if errors.Is(err, infra.ErrDialogCanceled) {
-		return
+// projectDialog shows the repository, the clone and the webhook state of the project, the install state of each GitHub app,
+// and the Remove button.
+func projectDialog(project *projectModel.Project, dialogState *projectDialogState) infra.Dialog {
+	setupUnfinished := dialogState.webhookRelaySetUp && !project.GithubWebhookSet
+
+	projectRows := []infra.DialogBlock{}
+
+	if dialogState.projectJustAdded {
+		projectRows = append(projectRows, infra.DialogItemRow(infra.ProjectDialogSymbolEnum, "Linear project", project.Name))
 	}
 
-	bridgeMenu.appLogger.Warn().Err(err).Msg(failureTitle)
+	projectRows = append(
+		projectRows,
+		infra.DialogItemRow(infra.CodeDialogSymbolEnum, "GitHub repository", project.GithubRepository),
+		infra.DialogItemRow(infra.FolderDialogSymbolEnum, "Clone", project.LocalRepositoryPath),
+	)
 
-	bridgeMenu.showMessage(menuCtx, infra.Dialog{
-		Title:  failureTitle,
-		Tone:   infra.ErrorDialogToneEnum,
-		Blocks: errorDialogBlocks(err),
-	})
-}
-
-// showMessage shows dialog with only its confirm button, and logs a dialog that fails.
-func (bridgeMenu *BridgeMenu) showMessage(menuCtx context.Context, dialog infra.Dialog) {
-	if err := bridgeMenu.dialogClient.ShowMessage(menuCtx, dialog); err != nil {
-		bridgeMenu.appLogger.Warn().Err(err).Msg("failed to show the dialog")
-	}
-}
-
-// errorDialogBlocks shows the message of the error and its cause. It leaves out the general message of an internal error.
-func errorDialogBlocks(err error) []infra.DialogBlock {
-	var businessError *services.BusinessError
-	if !errors.As(err, &businessError) || businessError.OriginalError == nil {
-		return []infra.DialogBlock{infra.DialogText(sentenceCase(err.Error()))}
+	if dialogState.webhookRelaySetUp && project.GithubWebhookSet {
+		projectRows = append(projectRows, infra.DialogStatusRow("GitHub webhook", true, "Sends to the relay"))
 	}
 
-	if businessError.Message == services.InternalErrMessage {
-		return []infra.DialogBlock{infra.DialogNote("Cause: " + businessError.OriginalError.Error())}
+	if setupUnfinished {
+		projectRows = append(projectRows, infra.DialogStatusRow("GitHub webhook", false, "Not set"))
 	}
 
-	return []infra.DialogBlock{
-		infra.DialogText(sentenceCase(err.Error())),
-		infra.DialogNote("Cause: " + businessError.OriginalError.Error()),
-	}
-}
+	projectBlocks := []infra.DialogBlock{infra.DialogSection("", projectRows...)}
 
-// sentenceCase starts the text with a capital letter. Go error texts start in lowercase, and a dialog shows them as sentences.
-func sentenceCase(sentenceText string) string {
-	if sentenceText == "" {
-		return sentenceText
+	if setupUnfinished {
+		projectBlocks = append(projectBlocks, infra.DialogText("Pull request comments do not reach the agents yet. Install the GitHub apps on this repository, then click Finish Setup."))
+	} else if dialogState.projectJustAdded {
+		projectBlocks = append(projectBlocks, infra.DialogText("The agents now work on the issues of this project."))
 	}
 
-	return strings.ToUpper(sentenceText[:1]) + sentenceText[1:]
+	githubAppRows := []infra.DialogBlock{}
+	githubAppMissing := false
+
+	for _, agentKind := range slices.Sorted(maps.Keys(dialogState.githubAppInstallStatesByAgentKind)) {
+		githubAppLabel := agentKind.String() + " GitHub app"
+
+		if dialogState.githubAppInstallStatesByAgentKind[agentKind].Installed {
+			githubAppRows = append(githubAppRows, infra.DialogStatusRow(githubAppLabel, true, "Installed"))
+			continue
+		}
+
+		githubAppMissing = true
+		githubAppRows = append(githubAppRows, infra.DialogActionRow(githubAppLabel, false, "Install…", installGithubAppActionIdPrefix+string(agentKind)))
+	}
+
+	if len(githubAppRows) > 0 {
+		projectBlocks = append(projectBlocks, infra.DialogSection("GitHub apps", githubAppRows...))
+	}
+
+	if !dialogState.githubAppInstallStatesRead {
+		projectBlocks = append(projectBlocks, infra.DialogNote("GitHub did not tell which apps are installed on this repository."))
+	}
+
+	if githubAppMissing && !dialogState.githubAppInstallPageOpened {
+		projectBlocks = append(projectBlocks, infra.DialogNote("An agent pushes code and answers on pull requests only when its app is installed on the repository."))
+	}
+
+	if dialogState.githubAppInstallPageOpened && setupUnfinished {
+		projectBlocks = append(projectBlocks, infra.DialogNote("On GitHub, add the repository to the app. Then click Finish Setup."))
+	}
+
+	if dialogState.githubAppInstallPageOpened && !setupUnfinished {
+		projectBlocks = append(projectBlocks, infra.DialogNote("On GitHub, add the repository to the app. Then click Check Again."))
+	}
+
+	removeProjectRow := infra.DialogItemActionRow(infra.NoDialogSymbolEnum, "Remove this project", "Remove…", removeProjectActionId)
+	removeProjectRow.ActionIsDestructive = true
+	projectBlocks = append(projectBlocks, infra.DialogSection("", removeProjectRow))
+
+	shownProjectDialog := infra.Dialog{
+		Title:              project.Name,
+		Blocks:             projectBlocks,
+		ConfirmButtonTitle: "Done",
+	}
+
+	if dialogState.projectJustAdded {
+		shownProjectDialog.Title = "Project added"
+		shownProjectDialog.Tone = infra.SuccessDialogToneEnum
+	}
+
+	if dialogState.githubAppInstallPageOpened {
+		shownProjectDialog.ConfirmButtonTitle = "Check Again"
+	}
+
+	if setupUnfinished {
+		shownProjectDialog.Tone = infra.WarningDialogToneEnum
+		shownProjectDialog.ConfirmButtonTitle = "Finish Setup"
+	}
+
+	return shownProjectDialog
 }

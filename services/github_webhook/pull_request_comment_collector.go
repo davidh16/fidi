@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// pullRequestCommentCollector hands over the comments of a pull request together, when no new comment came for commentCollectionWait.
+// pullRequestCommentCollector hands over the comments of a pull request together, when no new comment came for pullRequestCommentCollectionWait.
 type pullRequestCommentCollector struct {
-	commentCollectionWait            time.Duration
+	pullRequestCommentCollectionWait time.Duration
 	pendingCommentsMutex             sync.Mutex
 	pendingCommentsByPullRequestUuid map[string]*pendingPullRequestComments
 }
@@ -20,9 +20,9 @@ type pendingPullRequestComments struct {
 	collectionNumber int
 }
 
-func newPullRequestCommentCollector(commentCollectionWait time.Duration) *pullRequestCommentCollector {
+func newPullRequestCommentCollector(pullRequestCommentCollectionWait time.Duration) *pullRequestCommentCollector {
 	return &pullRequestCommentCollector{
-		commentCollectionWait:            commentCollectionWait,
+		pullRequestCommentCollectionWait: pullRequestCommentCollectionWait,
 		pendingCommentsByPullRequestUuid: map[string]*pendingPullRequestComments{},
 	}
 }
@@ -47,7 +47,7 @@ func (commentCollector *pullRequestCommentCollector) addComment(pullRequestUuid 
 	pendingComments.collectionNumber++
 	timerCollectionNumber := pendingComments.collectionNumber
 
-	pendingComments.collectionTimer = time.AfterFunc(commentCollector.commentCollectionWait, func() {
+	pendingComments.collectionTimer = time.AfterFunc(commentCollector.pullRequestCommentCollectionWait, func() {
 		commentCollector.pendingCommentsMutex.Lock()
 
 		if pendingComments.collectionNumber != timerCollectionNumber {
@@ -72,6 +72,7 @@ func (commentCollector *pullRequestCommentCollector) collectAllCommentsNow() {
 		pendingComments.collectionTimer.Stop()
 		pendingComments.collectionNumber++
 	}
+
 	commentCollector.pendingCommentsMutex.Unlock()
 
 	for _, pendingComments := range pendingCommentsByPullRequestUuid {

@@ -2,8 +2,6 @@ package central_service
 
 import (
 	"context"
-	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
-	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	"os"
 	"time"
 
@@ -11,8 +9,10 @@ import (
 	"github.com/davidh16/fidi/logger"
 	"github.com/davidh16/fidi/repos"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
+	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
+	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
 	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
@@ -21,7 +21,7 @@ import (
 	"github.com/davidh16/fidi/validator"
 )
 
-// The bridge waits this long after the last comment on a pull request, so all comments of a review reach the agent together.
+// The bridge waits this long after the last comment on a pull request.
 const pullRequestCommentCollectionWait = 10 * time.Second
 
 type CentralService struct {
@@ -37,7 +37,7 @@ type CentralService struct {
 	SettingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface
 }
 
-// NewCentralService builds all services. Agent runs stop when runContext ends.
+// Agent runs stop when runContext ends.
 func NewCentralService(
 	runContext context.Context,
 	inputValidator *validator.Validator,

@@ -8,7 +8,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/commands/bridge_process"
 	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 )
 
@@ -19,19 +19,16 @@ const uninstallCommandUsage = `usage:
 var relayDeleteChoicesByAnswer = map[string]uninstallServicePackage.RelayDeleteChoiceEnum{
 	"k": uninstallServicePackage.KeepRelayDeleteChoiceEnum,
 	"r": uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum,
-	"a": uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsChoiceEnum,
+	"a": uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 }
-
-// StopRunningBridge stops the bridge that runs on this computer, and returns when it stopped.
-type StopRunningBridge func(ctx context.Context) error
 
 type UninstallCommand struct {
 	UninstallService  uninstallServicePackage.UninstallServiceInterface
-	StopRunningBridge StopRunningBridge
+	StopRunningBridge bridge_process.StopRunningBridge
 	CommandInput      io.Reader
 }
 
-func NewUninstallCommand(uninstallService uninstallServicePackage.UninstallServiceInterface, stopRunningBridge StopRunningBridge, commandInput io.Reader) *UninstallCommand {
+func NewUninstallCommand(uninstallService uninstallServicePackage.UninstallServiceInterface, stopRunningBridge bridge_process.StopRunningBridge, commandInput io.Reader) *UninstallCommand {
 	return &UninstallCommand{
 		UninstallService:  uninstallService,
 		StopRunningBridge: stopRunningBridge,
@@ -45,28 +42,24 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 		return errors.New(uninstallCommandUsage)
 	}
 
-	computerIdentity, err := bridge_data.LoadComputerIdentity()
-	if err != nil {
-		return err
-	}
-
-	uninstallState, err := uninstallCommand.UninstallService.GetUninstallState(ctx, computerIdentity.ComputerId)
+	uninstallState, err := uninstallCommand.UninstallService.GetUninstallState(ctx)
 	if err != nil {
 		return err
 	}
 
 	answerReader := bufio.NewReader(uninstallCommand.CommandInput)
+	removesThisComputerFromRelay := uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer
 
 	fmt.Fprintln(output, "Fidi stops, and deletes these files and folders:")
 
-	for _, deletedFidiPath := range uninstallState.DeletedFidiPaths {
+	for _, deletedFidiPath := range uninstallState.FidiPathsToDelete {
 		fmt.Fprintln(output, "  "+deletedFidiPath)
 	}
 
 	fmt.Fprintln(output, "The work that the agents did not push is lost.")
 
-	if uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer {
-		fmt.Fprintf(output, "Fidi also removes the computer %q from the relay.\n", computerIdentity.ComputerName)
+	if removesThisComputerFromRelay {
+		fmt.Fprintf(output, "Fidi also removes the computer %q from the relay.\n", uninstallState.ComputerName)
 	}
 
 	if uninstallState.RelayDoesNotAnswer {
@@ -103,9 +96,8 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 
 	leftOverFidiItems := []uninstallServicePackage.LeftOverFidiItem{}
 
-	if uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer {
+	if removesThisComputerFromRelay {
 		relayLeftOverItems, err := uninstallCommand.UninstallService.LeaveWebhookRelay(ctx, &uninstallServicePackage.LeaveWebhookRelayInput{
-			ComputerId:        computerIdentity.ComputerId,
 			RelayDeleteChoice: relayDeleteChoice,
 		})
 		if err != nil {
@@ -121,7 +113,7 @@ func (uninstallCommand *UninstallCommand) RunUninstallCommand(ctx context.Contex
 		fmt.Fprintln(output, "\nFidi did not delete these items. Delete them by hand:")
 
 		for _, leftOverFidiItem := range leftOverFidiItems {
-			fmt.Fprintf(output, "  %s: %v\n", leftOverFidiItem.ItemDescription, leftOverFidiItem.DeleteErr)
+			fmt.Fprintf(output, "  %s: %v\n", leftOverFidiItem.ItemDescription, leftOverFidiItem.DeleteFailure)
 		}
 	}
 

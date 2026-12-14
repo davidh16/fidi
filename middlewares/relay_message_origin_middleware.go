@@ -13,7 +13,8 @@ import (
 func NewRelayMessageOriginMiddleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(echoContext echo.Context) error {
-			if _, cameThroughRelay := infra.WebhookRelayReceivedAt(echoContext.Request().Context()); !cameThroughRelay {
+			_, cameThroughRelay := infra.WebhookRelayReceivedAt(echoContext.Request().Context())
+			if !cameThroughRelay {
 				return services.NotFound(
 					sentinel_errors.NotRelayedMessageErrCategory,
 					sentinel_errors.NotRelayedMessageErrMessage,

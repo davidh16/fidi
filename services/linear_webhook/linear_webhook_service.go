@@ -34,13 +34,13 @@ const (
 	agentSessionWithoutIssueMessage = "This agent session has no issue, so Fidi cannot work on it. Delegate an issue to the agent."
 )
 
-// The verb takes the message that the person wrote in the Linear agent session.
 // The verbs take the agent kind that wrote the handoff, and the handoff document.
 const delegatedHandoffPromptFormat = "\n\nThe %s agent worked on this issue before you, and it stopped near its usage limit. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
 
 // The verb takes the handoff document that the agent on the old computer wrote.
 const movedIssueHandoffPromptFormat = "\n\nThis issue moved to this computer from another computer. The agent there stopped and pushed its work to the branch of the issue. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
 
+// The verb takes the message that the person wrote in the Linear agent session.
 const linearFollowUpPromptFormat = "The person wrote this new message in the Linear agent session:\n\n%s"
 
 // Linear sets this signal on a prompt when the person asks the agent to stop.
@@ -125,7 +125,10 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 	}
 
 	if deliveryExists {
-		linearWebhookService.appLogger.Info().Str("delivery_uuid", input.DeliveryUuid).Msg("linear webhook already processed")
+		linearWebhookService.appLogger.Info().
+			Str("delivery_uuid", input.DeliveryUuid).
+			Msg("linear webhook already processed")
+
 		return nil
 	}
 
@@ -378,7 +381,10 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		ReceivedAt:   time.Now(),
 	})
 	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		linearWebhookService.appLogger.Info().Str("delivery_uuid", input.DeliveryUuid).Msg("linear webhook already processed")
+		linearWebhookService.appLogger.Info().
+			Str("delivery_uuid", input.DeliveryUuid).
+			Msg("linear webhook already processed")
+
 		return nil
 	}
 
@@ -445,7 +451,12 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 }
 
 // postAgentActivityOrLogFailure posts as the app of agentKind. A failed post does not fail the webhook.
-func (linearWebhookService *LinearWebhookService) postAgentActivityOrLogFailure(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *infra.LinearAgentActivityContent) {
+func (linearWebhookService *LinearWebhookService) postAgentActivityOrLogFailure(
+	ctx context.Context,
+	agentKind agentSessionModel.AgentKindEnum,
+	linearAgentSessionUuid string,
+	activityContent *infra.LinearAgentActivityContent,
+) {
 	err := linearWebhookService.linearClientRegistry.CreateAgentActivity(ctx, agentKind, linearAgentSessionUuid, activityContent)
 	if err != nil {
 		linearWebhookService.appLogger.Error().

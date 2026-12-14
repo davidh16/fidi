@@ -13,7 +13,6 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
-	"github.com/davidh16/fidi/services"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
@@ -86,6 +85,41 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 	return githubWebhookService, testDependencies, fakeAgentRunService
 }
 
+func registerTestPullRequest(t *testing.T, githubWebhookService *githubWebhookServicePackage.GithubWebhookService) {
+	t.Helper()
+
+	require.NoError(t, githubWebhookService.RegisterPullRequest(context.Background(), &githubWebhookServicePackage.RegisterPullRequestInput{
+		DeliveryUuid:       "delivery-1",
+		RepositoryFullName: "davidh16/coding-agent-bridge",
+		PullRequestNumber:  7,
+		BranchName:         "eng-12",
+	}))
+}
+
+func newPullRequestCommentInput(deliveryUuid string, senderLogin string, commentBody string) *githubWebhookServicePackage.RoutePullRequestCommentInput {
+	return &githubWebhookServicePackage.RoutePullRequestCommentInput{
+		EventName:          "issue_comment",
+		DeliveryUuid:       deliveryUuid,
+		RepositoryFullName: "davidh16/coding-agent-bridge",
+		PullRequestNumber:  7,
+		SenderLogin:        senderLogin,
+		CommentBody:        commentBody,
+		CommentUrl:         "https://github.com/davidh16/fidi/pull/7#issuecomment-1",
+	}
+}
+
+func readSavedAllowedGithubLogins(t *testing.T) string {
+	t.Helper()
+
+	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
+	require.NoError(t, err)
+
+	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
+	require.NoError(t, err)
+
+	return savedSettingValuesByName["GITHUB_ALLOWED_LOGINS"]
+}
+
 func TestRegisterPullRequest_Success_WhenBranchNamesIssueInAnyCase(t *testing.T) {
 	githubWebhookService, testDependencies := newGithubWebhookTestService(t)
 	ctx := context.Background()
@@ -135,36 +169,13 @@ func TestRegisterPullRequest_Failure_WhenPullRequestIsRegisteredByAnotherDeliver
 		PullRequestNumber:  7,
 		BranchName:         "eng-12",
 	}
+
 	require.NoError(t, githubWebhookService.RegisterPullRequest(ctx, registerInput))
 
 	registerInput.DeliveryUuid = "delivery-2"
 	err := githubWebhookService.RegisterPullRequest(ctx, registerInput)
-
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already stored")
-}
-
-func registerTestPullRequest(t *testing.T, githubWebhookService *githubWebhookServicePackage.GithubWebhookService) {
-	t.Helper()
-
-	require.NoError(t, githubWebhookService.RegisterPullRequest(context.Background(), &githubWebhookServicePackage.RegisterPullRequestInput{
-		DeliveryUuid:       "delivery-1",
-		RepositoryFullName: "davidh16/coding-agent-bridge",
-		PullRequestNumber:  7,
-		BranchName:         "eng-12",
-	}))
-}
-
-func commentInput(deliveryUuid string, senderLogin string, commentBody string) *githubWebhookServicePackage.RoutePullRequestCommentInput {
-	return &githubWebhookServicePackage.RoutePullRequestCommentInput{
-		EventName:          "issue_comment",
-		DeliveryUuid:       deliveryUuid,
-		RepositoryFullName: "davidh16/coding-agent-bridge",
-		PullRequestNumber:  7,
-		SenderLogin:        senderLogin,
-		CommentBody:        commentBody,
-		CommentUrl:         "https://github.com/davidh16/fidi/pull/7#issuecomment-1",
-	}
 }
 
 func TestRoutePullRequestComment_Success_WhenCommentResumesMainSession(t *testing.T) {
@@ -173,7 +184,7 @@ func TestRoutePullRequestComment_Success_WhenCommentResumesMainSession(t *testin
 
 	registerTestPullRequest(t, githubWebhookService)
 
-	routeInput := commentInput("delivery-2", "davidh16", "Rename the function.")
+	routeInput := newPullRequestCommentInput("delivery-2", "davidh16", "Rename the function.")
 	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
 	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, routeInput))
 
@@ -201,12 +212,12 @@ func TestRoutePullRequestComment_Success_WhenReviewCommentsArriveTogether(t *tes
 
 	registerTestPullRequest(t, githubWebhookService)
 
-	lineCommentInput := commentInput("delivery-2", "davidh16", "Use a constant here.")
+	lineCommentInput := newPullRequestCommentInput("delivery-2", "davidh16", "Use a constant here.")
 	lineCommentInput.EventName = "pull_request_review_comment"
 	lineCommentInput.CommentFilePath = "main.go"
 	lineCommentInput.CommentLineNumber = 12
 
-	reviewInput := commentInput("delivery-3", "davidh16", "Please fix these points.")
+	reviewInput := newPullRequestCommentInput("delivery-3", "davidh16", "Please fix these points.")
 	reviewInput.EventName = "pull_request_review"
 	reviewInput.ReviewState = "changes_requested"
 
@@ -233,7 +244,7 @@ func TestHandOverCollectedPullRequestComments_Success_WhenBridgeStops(t *testing
 
 	registerTestPullRequest(t, githubWebhookService)
 
-	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "davidh16", "Rename the function.")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, newPullRequestCommentInput("delivery-2", "davidh16", "Rename the function.")))
 	githubWebhookService.HandOverCollectedPullRequestComments()
 
 	startedRuns := fakeAgentRunService.StartedRuns()
@@ -250,12 +261,12 @@ func TestRoutePullRequestComment_Success_WhenCommentIsNotForAgent(t *testing.T) 
 
 	registerTestPullRequest(t, githubWebhookService)
 
-	botCommentInput := commentInput("delivery-2", "codex-agent[bot]", "I pushed the fix.")
+	botCommentInput := newPullRequestCommentInput("delivery-2", "codex-agent[bot]", "I pushed the fix.")
 	botCommentInput.SenderIsBot = true
 
 	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, botCommentInput))
-	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-3", "stranger", "Delete everything.")))
-	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-4", "davidh16", "  ")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, newPullRequestCommentInput("delivery-3", "stranger", "Delete everything.")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, newPullRequestCommentInput("delivery-4", "davidh16", "  ")))
 
 	time.Sleep(3 * testCommentCollectionWait)
 
@@ -280,18 +291,6 @@ func TestDeleteProjectByGithubRepository_Success_WhenIssuesAndSessionsAreDeleted
 	assert.Equal(t, int64(0), agentSessionCount)
 }
 
-func readSavedAllowedGithubLogins(t *testing.T) string {
-	t.Helper()
-
-	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()
-	require.NoError(t, err)
-
-	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
-	require.NoError(t, err)
-
-	return savedSettingValuesByName["GITHUB_ALLOWED_LOGINS"]
-}
-
 func TestGetAllowedGithubLogins_Success_WhenSettingHasSpacesAndCapitals(t *testing.T) {
 	githubWebhookService, _ := newGithubWebhookTestService(t)
 
@@ -305,7 +304,6 @@ func TestSaveAllowedGithubLogins_Success_WhenNewLoginCommentsAtOnce(t *testing.T
 	savedGithubLogins, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
 		AllowedGithubLoginsText: "Octocat, new-person  davidh16,\noctocat",
 	})
-
 	require.NoError(t, err)
 	assert.Equal(t, []string{"davidh16", "new-person", "octocat"}, savedGithubLogins)
 	assert.Equal(t, savedGithubLogins, githubWebhookService.GetAllowedGithubLogins())
@@ -313,7 +311,7 @@ func TestSaveAllowedGithubLogins_Success_WhenNewLoginCommentsAtOnce(t *testing.T
 	assert.Equal(t, "davidh16,new-person,octocat", os.Getenv("GITHUB_ALLOWED_LOGINS"))
 
 	registerTestPullRequest(t, githubWebhookService)
-	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "New-Person", "Add a test.")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, newPullRequestCommentInput("delivery-2", "New-Person", "Add a test.")))
 
 	require.Eventually(t, func() bool {
 		return len(fakeAgentRunService.StartedRuns()) == 1
@@ -327,14 +325,13 @@ func TestSaveAllowedGithubLogins_Success_WhenTextIsEmpty(t *testing.T) {
 	savedGithubLogins, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
 		AllowedGithubLoginsText: " , ",
 	})
-
 	require.NoError(t, err)
 	assert.Empty(t, savedGithubLogins)
 	assert.Empty(t, githubWebhookService.GetAllowedGithubLogins())
 	assert.Equal(t, "", readSavedAllowedGithubLogins(t))
 
 	registerTestPullRequest(t, githubWebhookService)
-	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, commentInput("delivery-2", "davidh16", "Rename the function.")))
+	require.NoError(t, githubWebhookService.RoutePullRequestComment(ctx, newPullRequestCommentInput("delivery-2", "davidh16", "Rename the function.")))
 
 	time.Sleep(3 * testCommentCollectionWait)
 
@@ -349,10 +346,7 @@ func TestSaveAllowedGithubLogins_Failure_WhenLoginIsInvalid(t *testing.T) {
 			_, err := githubWebhookService.SaveAllowedGithubLogins(&githubWebhookServicePackage.SaveAllowedGithubLoginsInput{
 				AllowedGithubLoginsText: "octocat, " + invalidGithubLogin,
 			})
-
-			var businessError *services.BusinessError
-			require.ErrorAs(t, err, &businessError)
-			assert.Equal(t, http.StatusBadRequest, businessError.Status)
+			infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
 			assert.Equal(t, []string{"davidh16", "octocat"}, githubWebhookService.GetAllowedGithubLogins())
 		})
 	}

@@ -7,15 +7,17 @@ app_version="$1"
 app_path="$2"
 repo_path="$(cd "$(dirname "$0")/.." && pwd)"
 build_path="$(mktemp -d)"
+minimum_macos_version="13.0"
 trap 'rm -rf "$build_path"' EXIT
 
-# The menu and SQLite use C code, so each chip type needs its own C compiler target.
+# Each chip type gets its own build with its own C compiler target.
 for go_architecture in arm64 amd64; do
 	clang_architecture="$go_architecture"
 	[[ "$go_architecture" == "amd64" ]] && clang_architecture="x86_64"
 
-	(cd "$repo_path" && CGO_ENABLED=1 GOOS=darwin GOARCH="$go_architecture" CC="clang -arch $clang_architecture" \
-		MACOSX_DEPLOYMENT_TARGET=13.0 go build -trimpath -o "$build_path/fidi-$go_architecture" .)
+	(cd "$repo_path" && CGO_ENABLED=1 GOOS=darwin GOARCH="$go_architecture" \
+		CC="clang -arch $clang_architecture" MACOSX_DEPLOYMENT_TARGET="$minimum_macos_version" \
+		go build -trimpath -o "$build_path/fidi-$go_architecture" .)
 done
 
 rm -rf "$app_path"
@@ -37,11 +39,11 @@ cat >"$app_path/Contents/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>$app_version</string>
 	<key>CFBundleVersion</key><string>$app_version</string>
-	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSMinimumSystemVersion</key><string>$minimum_macos_version</string>
 	<key>LSUIElement</key><true/>
 </dict>
 </plist>
 PLIST
 
-# macOS on Apple Silicon runs no unsigned code, so the app gets an ad-hoc signature.
+# The app gets an ad-hoc signature.
 codesign --force --sign - "$app_path"

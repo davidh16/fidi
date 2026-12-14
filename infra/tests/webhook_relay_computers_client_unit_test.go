@@ -49,11 +49,14 @@ func TestWebhookRelayComputersClient_Success_WhenComputersAreListed(t *testing.T
 	require.NoError(t, err)
 
 	assert.Equal(t, []infra.RelayComputer{{
-		Id:           "computer-mac",
-		Name:         "mac",
-		Projects:     []infra.ComputerProject{{LinearProjectUuid: "linear-project-1", GithubRepository: "davidh16/fidi"}},
-		Connected:    true,
-		LastSeenAtMs: 1765000000000,
+		Id:   "computer-mac",
+		Name: "mac",
+		Projects: []infra.ComputerProject{{
+			LinearProjectUuid: "linear-project-1",
+			GithubRepository:  "davidh16/fidi",
+		}},
+		Connected:              true,
+		LastSeenAtMilliseconds: 1765000000000,
 	}}, relayComputers)
 }
 
@@ -69,7 +72,6 @@ func TestWebhookRelayComputersClient_Failure_WhenComputerIsUnknown(t *testing.T)
 	fakeRelayServer, _ := newFakeRelayComputersServer(t)
 
 	err := infra.NewWebhookRelayComputersClient().RemoveRelayComputer(context.Background(), fakeRelayServer.URL, testWebhookRelaySecret, "computer-unknown")
-
 	assert.ErrorIs(t, err, infra.ErrRelayComputerNotFound)
 }
 
@@ -77,7 +79,6 @@ func TestWebhookRelayComputersClient_Failure_WhenSecretIsWrong(t *testing.T) {
 	fakeRelayServer, _ := newFakeRelayComputersServer(t)
 
 	_, err := infra.NewWebhookRelayComputersClient().ListRelayComputers(context.Background(), fakeRelayServer.URL, "wrong-secret")
-
 	assert.ErrorContains(t, err, "status 401")
 }
 
@@ -85,7 +86,6 @@ func TestWebhookRelayComputersClient_Failure_WhenLabelsAreDeletedWhileComputersR
 	fakeRelayServer, _ := newFakeRelayComputersServer(t)
 
 	err := infra.NewWebhookRelayComputersClient().DeleteRelayComputerLabels(context.Background(), fakeRelayServer.URL, testWebhookRelaySecret)
-
 	assert.ErrorContains(t, err, "status 409")
 	assert.ErrorContains(t, err, "Remove them first.")
 }

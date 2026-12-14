@@ -92,6 +92,7 @@ func (linearWebhookController *LinearWebhookController) ReceiveLinearWebhook(ech
 			if routeInput.PromptBody == "" {
 				routeInput.PromptBody = linearRequest.AgentActivity.Body
 			}
+
 			routeInput.Signal = linearRequest.AgentActivity.Signal
 		}
 

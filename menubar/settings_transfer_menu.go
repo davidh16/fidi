@@ -15,6 +15,7 @@ func (bridgeMenu *BridgeMenu) exportSettings(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	settingsFilePath, err := bridgeMenu.dialogClient.ChooseFileToSave(
@@ -57,6 +58,7 @@ func (bridgeMenu *BridgeMenu) importSettings(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
 	settingsFilePath, err := bridgeMenu.dialogClient.ChooseFileToOpen(menuCtx, infra.Dialog{
@@ -79,7 +81,9 @@ func (bridgeMenu *BridgeMenu) importSettings(menuCtx context.Context) {
 			},
 			ConfirmButtonTitle: "Import",
 		},
-		infra.DialogTextField{Placeholder: "Password"},
+		infra.DialogTextField{
+			Placeholder: "Password",
+		},
 	)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The settings were not imported", err)

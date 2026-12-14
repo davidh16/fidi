@@ -31,7 +31,7 @@ func (webhookRelayCommand *WebhookRelayCommand) RunWebhookRelayCommand(ctx conte
 		return errors.New(webhookRelayCommandUsage)
 	}
 
-	// The token comes from the environment, so it does not stay in the shell history.
+	// The token comes from CLOUDFLARE_API_TOKEN.
 	cloudflareAPIToken := os.Getenv("CLOUDFLARE_API_TOKEN")
 	if cloudflareAPIToken == "" {
 		return fmt.Errorf("set CLOUDFLARE_API_TOKEN to a Cloudflare API token. Create one at:\n%s", webhookRelayServicePackage.CloudflareAPITokenPageURL)

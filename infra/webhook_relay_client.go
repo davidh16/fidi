@@ -53,27 +53,6 @@ const computerProjectListCheckInterval = 30 * time.Second
 // The relay refuses a computer with these statuses. The bridge stops reconnecting after them.
 var webhookRelayRefusalStatuses = []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict}
 
-type webhookRelayContextKey struct{}
-
-type relayedWebhookMessage struct {
-	Type         string            `json:"type"`
-	Id           int64             `json:"id"`
-	Path         string            `json:"path"`
-	Headers      map[string]string `json:"headers"`
-	BodyBase64   string            `json:"bodyBase64"`
-	ReceivedAtMs int64             `json:"receivedAtMs"`
-}
-
-type relayedWebhookAck struct {
-	Type string `json:"type"`
-	Id   int64  `json:"id"`
-}
-
-type computerProjectListMessage struct {
-	Type     string            `json:"type"`
-	Projects []ComputerProject `json:"projects"`
-}
-
 // ComputerProject is a project of this computer, as the relay knows it. The relay sends a GitHub webhook to each computer that has its repository.
 type ComputerProject struct {
 	LinearProjectUuid string `json:"linearProjectUuid"`
@@ -90,8 +69,8 @@ func (refusalError *WebhookRelayRefusalError) Error() string {
 	return fmt.Sprintf("the webhook relay refused this computer (status %d): %s", refusalError.StatusCode, refusalError.RefusalReason)
 }
 
-// ListComputerProjects returns the projects that this computer has.
-type ListComputerProjects func(ctx context.Context) ([]ComputerProject, error)
+// ComputerProjectsLister returns the projects that this computer has.
+type ComputerProjectsLister func(ctx context.Context) ([]ComputerProject, error)
 
 // WebhookRelayClient collects the webhooks that the Cloudflare Worker relay keeps, and hands them to the router.
 type WebhookRelayClient struct {
@@ -99,7 +78,7 @@ type WebhookRelayClient struct {
 	relaySecret          string
 	computerId           string
 	computerName         string
-	listComputerProjects ListComputerProjects
+	listComputerProjects ComputerProjectsLister
 	webhookRelayOutbox   *WebhookRelayOutbox
 	appLogger            *logger.Logger
 	relayConnected       atomic.Bool
@@ -107,7 +86,15 @@ type WebhookRelayClient struct {
 }
 
 // NewWebhookRelayClient takes the https address of the relay Worker, and the ID and the name of this computer.
-func NewWebhookRelayClient(relayURL string, relaySecret string, computerId string, computerName string, listComputerProjects ListComputerProjects, webhookRelayOutbox *WebhookRelayOutbox, appLogger *logger.Logger) *WebhookRelayClient {
+func NewWebhookRelayClient(
+	relayURL string,
+	relaySecret string,
+	computerId string,
+	computerName string,
+	listComputerProjects ComputerProjectsLister,
+	webhookRelayOutbox *WebhookRelayOutbox,
+	appLogger *logger.Logger,
+) *WebhookRelayClient {
 	relayConnectURL := strings.TrimSuffix(relayURL, "/") + webhookRelayConnectPath
 	relayConnectURL = strings.Replace(relayConnectURL, "https://", "wss://", 1)
 	relayConnectURL = strings.Replace(relayConnectURL, "http://", "ws://", 1)
@@ -121,19 +108,6 @@ func NewWebhookRelayClient(relayURL string, relaySecret string, computerId strin
 		webhookRelayOutbox:   webhookRelayOutbox,
 		appLogger:            appLogger,
 	}
-}
-
-// ContextWithWebhookRelayReceivedAt marks a request as relayed, with the time at which the relay received the webhook.
-func ContextWithWebhookRelayReceivedAt(requestCtx context.Context, relayReceivedAt time.Time) context.Context {
-	return context.WithValue(requestCtx, webhookRelayContextKey{}, relayReceivedAt)
-}
-
-// WebhookRelayReceivedAt returns the time at which the relay received the webhook of this request.
-// It returns false for a request that did not come through the relay.
-func WebhookRelayReceivedAt(requestCtx context.Context) (time.Time, bool) {
-	relayReceivedAt, cameThroughRelay := requestCtx.Value(webhookRelayContextKey{}).(time.Time)
-
-	return relayReceivedAt, cameThroughRelay
 }
 
 // ComputerId returns the ID with which this computer connects to the relay.
@@ -216,6 +190,7 @@ func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context
 
 		return err
 	}
+
 	defer relayConnection.CloseNow()
 
 	relayConnection.SetReadLimit(maxWebhookRelayMessageBytes)
@@ -256,12 +231,15 @@ func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context
 			continue
 		}
 
-		webhookIsHandled := webhookRelayClient.handleRelayedWebhook(ctx, webhookHandler, &relayedWebhook)
-		if !webhookIsHandled {
+		webhookCanBeConfirmed := webhookRelayClient.handleRelayedWebhook(ctx, webhookHandler, &relayedWebhook)
+		if !webhookCanBeConfirmed {
 			continue
 		}
 
-		ackMessage, err := json.Marshal(relayedWebhookAck{Type: "ack", Id: relayedWebhook.Id})
+		ackMessage, err := json.Marshal(relayedWebhookAck{
+			Type: "ack",
+			Id:   relayedWebhook.Id,
+		})
 		if err != nil {
 			return err
 		}
@@ -346,10 +324,14 @@ func (webhookRelayClient *WebhookRelayClient) sendComputerProjectList(connection
 		slices.SortFunc(computerProjects, func(firstProject ComputerProject, secondProject ComputerProject) int {
 			return strings.Compare(firstProject.LinearProjectUuid, secondProject.LinearProjectUuid)
 		})
+
 		listIsChanged := !listIsSent || !slices.Equal(computerProjects, sentComputerProjects)
 
 		if err == nil && listIsChanged {
-			listMessage, err := json.Marshal(computerProjectListMessage{Type: "projects", Projects: computerProjects})
+			listMessage, err := json.Marshal(computerProjectListMessage{
+				Type:     "projects",
+				Projects: computerProjects,
+			})
 			if err != nil {
 				return
 			}
@@ -383,7 +365,7 @@ func (webhookRelayClient *WebhookRelayClient) handleRelayedWebhook(ctx context.C
 		return true
 	}
 
-	relayReceivedAt := time.UnixMilli(relayedWebhook.ReceivedAtMs)
+	relayReceivedAt := time.UnixMilli(relayedWebhook.ReceivedAtMilliseconds)
 	requestCtx := ContextWithWebhookRelayReceivedAt(context.WithoutCancel(ctx), relayReceivedAt)
 
 	webhookRequest, err := http.NewRequestWithContext(requestCtx, http.MethodPost, relayedWebhook.Path, bytes.NewReader(webhookBody))
@@ -400,7 +382,10 @@ func (webhookRelayClient *WebhookRelayClient) handleRelayedWebhook(ctx context.C
 		webhookRequest.Header.Set(headerName, headerValue)
 	}
 
-	webhookResponse := &relayedWebhookResponse{headers: http.Header{}}
+	webhookResponse := &relayedWebhookResponse{
+		headers: http.Header{},
+	}
+
 	webhookHandler.ServeHTTP(webhookResponse, webhookRequest)
 
 	if webhookResponse.statusCode >= http.StatusInternalServerError {
@@ -415,7 +400,28 @@ func (webhookRelayClient *WebhookRelayClient) handleRelayedWebhook(ctx context.C
 	return true
 }
 
-// relayedWebhookResponse keeps only the status code. The relay answered Linear or GitHub already.
+type webhookRelayContextKey struct{}
+
+type relayedWebhookMessage struct {
+	Type                   string            `json:"type"`
+	Id                     int64             `json:"id"`
+	Path                   string            `json:"path"`
+	Headers                map[string]string `json:"headers"`
+	BodyBase64             string            `json:"bodyBase64"`
+	ReceivedAtMilliseconds int64             `json:"receivedAtMs"`
+}
+
+type relayedWebhookAck struct {
+	Type string `json:"type"`
+	Id   int64  `json:"id"`
+}
+
+type computerProjectListMessage struct {
+	Type     string            `json:"type"`
+	Projects []ComputerProject `json:"projects"`
+}
+
+// relayedWebhookResponse keeps only the status code.
 type relayedWebhookResponse struct {
 	headers    http.Header
 	statusCode int
@@ -437,4 +443,17 @@ func (webhookResponse *relayedWebhookResponse) WriteHeader(statusCode int) {
 	if webhookResponse.statusCode == 0 {
 		webhookResponse.statusCode = statusCode
 	}
+}
+
+// ContextWithWebhookRelayReceivedAt marks a request as relayed, with the time at which the relay received the webhook.
+func ContextWithWebhookRelayReceivedAt(requestCtx context.Context, relayReceivedAt time.Time) context.Context {
+	return context.WithValue(requestCtx, webhookRelayContextKey{}, relayReceivedAt)
+}
+
+// WebhookRelayReceivedAt returns the time at which the relay received the webhook of this request.
+// It returns false for a request that did not come through the relay.
+func WebhookRelayReceivedAt(requestCtx context.Context) (time.Time, bool) {
+	relayReceivedAt, cameThroughRelay := requestCtx.Value(webhookRelayContextKey{}).(time.Time)
+
+	return relayReceivedAt, cameThroughRelay
 }

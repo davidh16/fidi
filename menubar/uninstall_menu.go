@@ -3,16 +3,15 @@ package menubar
 import (
 	"context"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 )
 
 // The action IDs of the relay choice of the uninstall. The confirm button gives the empty action ID, and keeps the relay.
-var uninstallRelayDeleteChoicesByActionID = map[string]uninstallServicePackage.RelayDeleteChoiceEnum{
-	"": uninstallServicePackage.KeepRelayDeleteChoiceEnum,
-	string(uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum):            uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum,
-	string(uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsChoiceEnum): uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsChoiceEnum,
+var uninstallRelayDeleteChoicesByActionId = map[string]uninstallServicePackage.RelayDeleteChoiceEnum{
+	"":                              uninstallServicePackage.KeepRelayDeleteChoiceEnum,
+	deleteRelayWorkerOnlyActionId:   uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum,
+	deleteRelayWithWebhooksActionId: uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsDeleteChoiceEnum,
 }
 
 // ShowUninstallDialog asks for a confirmation, removes this computer from the relay, and then stops the bridge, which deletes the files of Fidi.
@@ -21,22 +20,20 @@ func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 	if !bridgeMenu.setupDialogMutex.TryLock() {
 		return
 	}
+
 	defer bridgeMenu.setupDialogMutex.Unlock()
 
-	computerIdentity, err := bridge_data.LoadComputerIdentity()
+	uninstallState, err := bridgeMenu.uninstallService.GetUninstallState(menuCtx)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "Fidi was not uninstalled", err)
 		return
 	}
 
-	uninstallState, err := bridgeMenu.uninstallService.GetUninstallState(menuCtx, computerIdentity.ComputerId)
-	if err != nil {
-		bridgeMenu.showDialogError(menuCtx, "Fidi was not uninstalled", err)
-		return
-	}
+	removesThisComputerFromRelay := uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer
 
 	deletedPathRows := []infra.DialogBlock{}
-	for _, deletedFidiPath := range uninstallState.DeletedFidiPaths {
+
+	for _, deletedFidiPath := range uninstallState.FidiPathsToDelete {
 		deletedPathRows = append(deletedPathRows, infra.DialogItemRow(infra.FolderDialogSymbolEnum, deletedFidiPath, ""))
 	}
 
@@ -45,7 +42,7 @@ func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 		infra.DialogText("The work that the agents did not push is lost."),
 	}
 
-	if uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer {
+	if removesThisComputerFromRelay {
 		confirmationBlocks = append(confirmationBlocks, infra.DialogText("Fidi also removes this computer from the relay. Its issues go to another computer at their next message."))
 	}
 
@@ -76,39 +73,26 @@ func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 	relayDeleteChoice := uninstallServicePackage.KeepRelayDeleteChoiceEnum
 
 	if uninstallState.IsLastRelayComputer {
-		deleteRelayRow := infra.DialogItemActionRow(
-			infra.NoDialogSymbolEnum,
-			"Delete only the relay",
-			"Delete relay",
-			string(uninstallServicePackage.DeleteRelayOnlyDeleteChoiceEnum),
-		)
-		deleteRelayRow.ActionIsDestructive = true
+		deleteChoiceBlocks := []infra.DialogBlock{
+			infra.DialogText("No other computer uses the relay. Keep it if you install Fidi again on a computer."),
+		}
 
-		deleteEverythingRow := infra.DialogItemActionRow(
-			infra.NoDialogSymbolEnum,
-			"Delete the relay, the GitHub webhooks and the Linear labels",
-			"Delete all",
-			string(uninstallServicePackage.DeleteRelayWithWebhooksAndLabelsChoiceEnum),
-		)
-		deleteEverythingRow.ActionIsDestructive = true
-
-		chosenActionID, err := bridgeMenu.dialogClient.ChooseAction(menuCtx, infra.Dialog{
-			Title: "Delete the relay too?",
-			Tone:  infra.WarningDialogToneEnum,
-			Blocks: []infra.DialogBlock{
-				infra.DialogText("No other computer uses the relay. Keep it if you install Fidi again on a computer."),
-				infra.DialogNote("Fidi does not know the projects of computers that were removed earlier. Their GitHub webhooks stay."),
-				deleteRelayRow,
-				deleteEverythingRow,
+		chosenActionId, err := bridgeMenu.dialogClient.ChooseAction(
+			menuCtx,
+			infra.Dialog{
+				Title:              "Delete the relay too?",
+				Tone:               infra.WarningDialogToneEnum,
+				Blocks:             append(deleteChoiceBlocks, relayDeleteChoiceBlocks()...),
+				ConfirmButtonTitle: "Keep the relay",
 			},
-			ConfirmButtonTitle: "Keep the relay",
-		}, true)
+			true,
+		)
 		if err != nil {
 			bridgeMenu.showDialogError(menuCtx, "Fidi was not uninstalled", err)
 			return
 		}
 
-		chosenRelayDeleteChoice, actionIsRelayChoice := uninstallRelayDeleteChoicesByActionID[chosenActionID]
+		chosenRelayDeleteChoice, actionIsRelayChoice := uninstallRelayDeleteChoicesByActionId[chosenActionId]
 		if !actionIsRelayChoice {
 			return
 		}
@@ -116,9 +100,8 @@ func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 		relayDeleteChoice = chosenRelayDeleteChoice
 	}
 
-	if uninstallState.RelayIsSetUp && !uninstallState.RelayDoesNotAnswer {
+	if removesThisComputerFromRelay {
 		leftOverFidiItems, err := bridgeMenu.uninstallService.LeaveWebhookRelay(menuCtx, &uninstallServicePackage.LeaveWebhookRelayInput{
-			ComputerId:        computerIdentity.ComputerId,
 			RelayDeleteChoice: relayDeleteChoice,
 		})
 		if err != nil {
@@ -128,8 +111,9 @@ func (bridgeMenu *BridgeMenu) ShowUninstallDialog(menuCtx context.Context) {
 
 		if len(leftOverFidiItems) > 0 {
 			leftOverRows := []infra.DialogBlock{}
+
 			for _, leftOverFidiItem := range leftOverFidiItems {
-				leftOverRows = append(leftOverRows, infra.DialogStatusRow(leftOverFidiItem.ItemDescription, false, leftOverFidiItem.DeleteErr.Error()))
+				leftOverRows = append(leftOverRows, infra.DialogStatusRow(leftOverFidiItem.ItemDescription, false, leftOverFidiItem.DeleteFailure.Error()))
 			}
 
 			bridgeMenu.showMessage(menuCtx, infra.Dialog{

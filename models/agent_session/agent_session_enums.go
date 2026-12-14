@@ -38,10 +38,11 @@ func (agentKind *AgentKindEnum) UnmarshalJSON(jsonBytes []byte) error {
 	return agentKind.UnmarshalParam(agentKindText)
 }
 
-func (agentKind *AgentKindEnum) UnmarshalParam(param string) error {
-	parsedAgentKind := AgentKindEnum(param)
-	if _, known := agentKindEnumMap[parsedAgentKind]; !known {
-		return fmt.Errorf("unknown agent kind %q", param)
+func (agentKind *AgentKindEnum) UnmarshalParam(agentKindText string) error {
+	parsedAgentKind := AgentKindEnum(agentKindText)
+	_, known := agentKindEnumMap[parsedAgentKind]
+	if !known {
+		return fmt.Errorf("unknown agent kind %q", agentKindText)
 	}
 
 	*agentKind = parsedAgentKind

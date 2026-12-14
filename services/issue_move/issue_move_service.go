@@ -2,6 +2,7 @@ package issue_move
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -89,8 +90,9 @@ func (issueMoveService *IssueMoveService) StartIssueHandover(ctx context.Context
 		if err != nil {
 			issueMoveService.appLogger.Error().
 				Err(err).
+				AnErr("original_error", errors.Unwrap(err)).
 				Str("issue_identifier", issue.Identifier).
-				Msg("hand-over of the moving issue failed, the relay gets no handoff")
+				Msg("handover of the moving issue failed, the relay gets no handoff")
 		}
 
 		issueMoveService.sendIssueHandoverOrLogFailure(input.LinearIssueUuid, handoffDocument)

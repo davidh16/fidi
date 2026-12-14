@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/davidh16/fidi/controllers/controller_errors"
-	"github.com/davidh16/fidi/logger"
 	githubAppSetupServicePackage "github.com/davidh16/fidi/services/github_app_setup"
 	"github.com/davidh16/fidi/validator"
 
@@ -30,18 +29,15 @@ var githubAppSetupPageTemplate = template.Must(template.New("github_app_setup_pa
 
 type GithubAppSetupController struct {
 	inputValidator        *validator.Validator
-	appLogger             *logger.Logger
 	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 }
 
 func NewGithubAppSetupController(
 	inputValidator *validator.Validator,
-	appLogger *logger.Logger,
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
 ) *GithubAppSetupController {
 	return &GithubAppSetupController{
 		inputValidator:        inputValidator,
-		appLogger:             appLogger,
 		GithubAppSetupService: githubAppSetupService,
 	}
 }
@@ -59,9 +55,11 @@ func (githubAppSetupController *GithubAppSetupController) ShowGithubAppSetupPage
 		return controller_errors.RequestValidationError(err)
 	}
 
-	githubAppManifestForm, err := githubAppSetupController.GithubAppSetupService.GetGithubAppManifestForm(ctx, &githubAppSetupServicePackage.GetGithubAppManifestFormInput{
+	getManifestFormInput := &githubAppSetupServicePackage.GetGithubAppManifestFormInput{
 		SetupState: setupPageRequest.SetupState,
-	})
+	}
+
+	githubAppManifestForm, err := githubAppSetupController.GithubAppSetupService.GetGithubAppManifestForm(ctx, getManifestFormInput)
 	if err != nil {
 		return err
 	}
@@ -87,10 +85,12 @@ func (githubAppSetupController *GithubAppSetupController) FinishGithubAppSetup(e
 		return controller_errors.RequestValidationError(err)
 	}
 
-	finishSetupOutput, err := githubAppSetupController.GithubAppSetupService.FinishGithubAppSetup(ctx, &githubAppSetupServicePackage.FinishGithubAppSetupInput{
+	finishSetupInput := &githubAppSetupServicePackage.FinishGithubAppSetupInput{
 		SetupState:   finishSetupRequest.SetupState,
 		ManifestCode: finishSetupRequest.ManifestCode,
-	})
+	}
+
+	finishSetupOutput, err := githubAppSetupController.GithubAppSetupService.FinishGithubAppSetup(ctx, finishSetupInput)
 	if err != nil {
 		return err
 	}

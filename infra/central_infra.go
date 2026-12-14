@@ -9,11 +9,10 @@ import (
 
 type CentralInfra struct {
 	// LinearReadClient is one of the agent clients. Reads do not depend on the agent.
-	LinearReadClient        LinearClientInterface
-	LinearClientRegistry    *LinearClientRegistry
-	GithubAppClientRegistry *GithubAppClientRegistry
-	GithubAppManifestClient GithubAppManifestClientInterface
-	// LinearAppCredentialsChecker checks a new Linear app before the bridge saves it.
+	LinearReadClient            LinearClientInterface
+	LinearClientRegistry        *LinearClientRegistry
+	GithubAppClientRegistry     *GithubAppClientRegistry
+	GithubAppManifestClient     GithubAppManifestClientInterface
 	LinearAppCredentialsChecker LinearAppCredentialsCheckerInterface
 	GitClient                   GitClientInterface
 	AgentCLIClient              AgentCLIClientInterface
@@ -26,18 +25,18 @@ type CentralInfra struct {
 func NewCentralInfra() (*CentralInfra, error) {
 	linearClientsByAgentKind := map[agentSessionModel.AgentKindEnum]LinearClientInterface{}
 
-	claudeClientID := os.Getenv("LINEAR_CLAUDE_CLIENT_ID")
+	claudeClientId := os.Getenv("LINEAR_CLAUDE_CLIENT_ID")
 	claudeClientSecret := os.Getenv("LINEAR_CLAUDE_CLIENT_SECRET")
 
-	if claudeClientID != "" && claudeClientSecret != "" {
-		linearClientsByAgentKind[agentSessionModel.ClaudeAgentKindEnum] = NewLinearClient(LinearAPIBaseURL, claudeClientID, claudeClientSecret)
+	if claudeClientId != "" && claudeClientSecret != "" {
+		linearClientsByAgentKind[agentSessionModel.ClaudeAgentKindEnum] = NewLinearClient(LinearAPIBaseURL, claudeClientId, claudeClientSecret)
 	}
 
-	codexClientID := os.Getenv("LINEAR_CODEX_CLIENT_ID")
+	codexClientId := os.Getenv("LINEAR_CODEX_CLIENT_ID")
 	codexClientSecret := os.Getenv("LINEAR_CODEX_CLIENT_SECRET")
 
-	if codexClientID != "" && codexClientSecret != "" {
-		linearClientsByAgentKind[agentSessionModel.CodexAgentKindEnum] = NewLinearClient(LinearAPIBaseURL, codexClientID, codexClientSecret)
+	if codexClientId != "" && codexClientSecret != "" {
+		linearClientsByAgentKind[agentSessionModel.CodexAgentKindEnum] = NewLinearClient(LinearAPIBaseURL, codexClientId, codexClientSecret)
 	}
 
 	linearReadClient, found := linearClientsByAgentKind[agentSessionModel.ClaudeAgentKindEnum]
@@ -51,34 +50,21 @@ func NewCentralInfra() (*CentralInfra, error) {
 
 	githubAppClientsByAgentKind := map[agentSessionModel.AgentKindEnum]GithubAppClientInterface{}
 
-	claudeGithubAppId := os.Getenv("GITHUB_CLAUDE_APP_ID")
-	claudeGithubAppPrivateKeyPath, err := bridge_data.PathSetting("GITHUB_CLAUDE_APP_PRIVATE_KEY_PATH", "github-apps/claude.pem")
-	if err != nil {
-		return nil, err
-	}
-
-	if claudeGithubAppId != "" {
-		claudeGithubAppClient, err := NewGithubAppClient(GithubAPIBaseURL, claudeGithubAppId, claudeGithubAppPrivateKeyPath)
+	for agentKind, githubAppSettings := range bridge_data.GithubAppSettingsByAgentKind {
+		githubAppId := os.Getenv(githubAppSettings.AppIdSettingName)
+		githubAppPrivateKeyPath, err := bridge_data.PathSetting(githubAppSettings.PrivateKeyPathSettingName, githubAppSettings.DefaultPrivateKeyPathInDataFolder)
 		if err != nil {
 			return nil, err
 		}
 
-		githubAppClientsByAgentKind[agentSessionModel.ClaudeAgentKindEnum] = claudeGithubAppClient
-	}
+		if githubAppId != "" {
+			githubAppClient, err := NewGithubAppClient(GithubAPIBaseURL, githubAppId, githubAppPrivateKeyPath)
+			if err != nil {
+				return nil, err
+			}
 
-	codexGithubAppId := os.Getenv("GITHUB_CODEX_APP_ID")
-	codexGithubAppPrivateKeyPath, err := bridge_data.PathSetting("GITHUB_CODEX_APP_PRIVATE_KEY_PATH", "github-apps/codex.pem")
-	if err != nil {
-		return nil, err
-	}
-
-	if codexGithubAppId != "" {
-		codexGithubAppClient, err := NewGithubAppClient(GithubAPIBaseURL, codexGithubAppId, codexGithubAppPrivateKeyPath)
-		if err != nil {
-			return nil, err
+			githubAppClientsByAgentKind[agentKind] = githubAppClient
 		}
-
-		githubAppClientsByAgentKind[agentSessionModel.CodexAgentKindEnum] = codexGithubAppClient
 	}
 
 	return &CentralInfra{
