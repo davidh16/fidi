@@ -29,7 +29,7 @@ The name comes from Pheidippides, the runner who carried the message from Marath
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/fidi-flow-dark.svg">
-    <img src="docs/images/fidi-flow-light.svg" width="480" alt="Linear and GitHub send webhooks to the relay in Cloudflare. Fidi on your Mac collects them over an outgoing WebSocket, starts the agent CLI in the git worktree of the issue, and sends the steps and answers to Linear. The agent pushes and opens the pull request on GitHub.">
+    <img src="docs/images/fidi-flow-light.svg" width="480" alt="Linear and GitHub send webhooks to the relay in Cloudflare. Fidi on your computer collects them over an outgoing WebSocket, starts the agent CLI in the git worktree of the issue, and sends the steps and answers to Linear. The agent pushes and opens the pull request on GitHub.">
   </picture>
 </p>
 

@@ -57,7 +57,7 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 
 	webhookRelaySetupItem := setupItem.AddSubMenuItem(
 		webhookRelaySetupTitle,
-		"Create the Cloudflare Worker that passes the Linear and GitHub webhooks to this Mac.",
+		"Create the Cloudflare Worker that passes the Linear and GitHub webhooks to this computer.",
 	)
 	bridgeMenu.answerMenuClicks(menuCtx, webhookRelaySetupItem, bridgeMenu.setUpWebhookRelay)
 

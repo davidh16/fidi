@@ -43,7 +43,7 @@ type projectMenu struct {
 // addProjectMenu adds the Projects submenu at the current end of the menu.
 func addProjectMenu() *projectMenu {
 	projectsItem := systray.AddMenuItem("Projects", "")
-	addProjectItem := projectsItem.AddSubMenuItem("Add project…", "Link a Linear project to a repository clone on this Mac.")
+	addProjectItem := projectsItem.AddSubMenuItem("Add project…", "Link a Linear project to a repository clone on this computer.")
 	projectsItem.AddSeparator()
 
 	noProjectItem := projectsItem.AddSubMenuItem("No projects", "")
@@ -431,7 +431,7 @@ func (bridgeMenu *BridgeMenu) removeProjectAfterConfirmation(menuCtx context.Con
 				infra.DialogItemRow(infra.FolderDialogSymbolEnum, "Clone", project.LocalRepositoryPath),
 			),
 			infra.DialogText("Fidi stops taking the issues of this project, and forgets their agent sessions."),
-			infra.DialogNote("The repository clone stays on this Mac."),
+			infra.DialogNote("The repository clone stays on this computer."),
 		},
 		ConfirmButtonTitle:   "Remove",
 		ConfirmIsDestructive: true,
