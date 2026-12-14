@@ -29,6 +29,7 @@ cp "$package_path/fidi.svg" "$icon_folder_path/scalable/apps/fidi.svg"
 # FIDI_DESKTOP_APP makes the program show its menu and write its logs to a file.
 # Icon has the full path, because the app grid does not always find a new icon by its name.
 # StartupWMClass connects the dialog windows to this entry, so they show the Fidi icon.
+# The action "Uninstall Fidi" stops the running Fidi, and opens its uninstall dialog.
 cat >"$desktop_entry_path" <<DESKTOP_ENTRY
 [Desktop Entry]
 Type=Application
@@ -39,6 +40,11 @@ Icon=$icon_path
 StartupWMClass=fidi
 Terminal=false
 Categories=Development;
+Actions=uninstall;
+
+[Desktop Action uninstall]
+Name=Uninstall Fidi
+Exec=env FIDI_DESKTOP_APP=true FIDI_UNINSTALL=true "$executable_path"
 DESKTOP_ENTRY
 
 missing_tools=()

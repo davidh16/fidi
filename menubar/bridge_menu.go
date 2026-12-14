@@ -14,6 +14,7 @@ import (
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
+	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
 
@@ -33,12 +34,14 @@ type BridgeMenu struct {
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
 	githubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
+	uninstallService      uninstallServicePackage.UninstallServiceInterface
 	webhookRelayClient    *infra.WebhookRelayClient
 	dialogClient          infra.DialogClientInterface
 	loginItemClient       infra.LoginItemClientInterface
 	appLogger             *logger.Logger
 	quitBridge            func()
 	restartBridge         func()
+	uninstallBridge       func()
 	projectMenu           *projectMenu
 	// setupDialogMutex is held while the dialogs of a setup are open. A click while it is held does nothing.
 	setupDialogMutex sync.Mutex
@@ -46,6 +49,7 @@ type BridgeMenu struct {
 
 // NewBridgeMenu takes a nil webhookRelayClient when no relay is set up.
 // quitBridge starts the shutdown of the bridge, and restartBridge starts it again after the shutdown.
+// uninstallBridge starts the shutdown, and deletes the files of Fidi after it.
 func NewBridgeMenu(
 	agentRunService agentRunServicePackage.AgentRunServiceInterface,
 	projectService projectServicePackage.ProjectServiceInterface,
@@ -54,11 +58,13 @@ func NewBridgeMenu(
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
 	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
+	uninstallService uninstallServicePackage.UninstallServiceInterface,
 	dialogClient infra.DialogClientInterface,
 	loginItemClient infra.LoginItemClientInterface,
 	appLogger *logger.Logger,
 	quitBridge func(),
 	restartBridge func(),
+	uninstallBridge func(),
 ) *BridgeMenu {
 	return &BridgeMenu{
 		agentRunService:       agentRunService,
@@ -67,12 +73,14 @@ func NewBridgeMenu(
 		githubAppSetupService: githubAppSetupService,
 		linearAppSetupService: linearAppSetupService,
 		githubWebhookService:  githubWebhookService,
+		uninstallService:      uninstallService,
 		webhookRelayClient:    webhookRelayClient,
 		dialogClient:          dialogClient,
 		loginItemClient:       loginItemClient,
 		appLogger:             appLogger,
 		quitBridge:            quitBridge,
 		restartBridge:         restartBridge,
+		uninstallBridge:       uninstallBridge,
 	}
 }
 

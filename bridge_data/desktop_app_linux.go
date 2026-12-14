@@ -27,6 +27,38 @@ func BridgeLogFilePath() (string, error) {
 	return filepath.Join(stateFolderPath, bridgeDataFolderName, bridgeDataFolderName+".log"), nil
 }
 
+// systemFidiPaths returns the files that scripts/install_linux_files.sh installs, the autostart entry, and the log folder.
+func systemFidiPaths() ([]string, error) {
+	homeFolderPath, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("find the home folder: %w", err)
+	}
+
+	userConfigPath, err := os.UserConfigDir()
+	if err != nil {
+		return nil, fmt.Errorf("find the config folder: %w", err)
+	}
+
+	dataHomePath := os.Getenv("XDG_DATA_HOME")
+	if dataHomePath == "" {
+		dataHomePath = filepath.Join(homeFolderPath, ".local", "share")
+	}
+
+	bridgeLogFilePath, err := BridgeLogFilePath()
+	if err != nil {
+		return nil, err
+	}
+
+	return []string{
+		filepath.Join(homeFolderPath, ".local", "bin", bridgeDataFolderName),
+		filepath.Join(dataHomePath, "applications", bridgeDataFolderName+".desktop"),
+		filepath.Join(userConfigPath, "autostart", bridgeDataFolderName+".desktop"),
+		filepath.Join(dataHomePath, "icons", "hicolor", "256x256", "apps", bridgeDataFolderName+".png"),
+		filepath.Join(dataHomePath, "icons", "hicolor", "scalable", "apps", bridgeDataFolderName+".svg"),
+		filepath.Dir(bridgeLogFilePath),
+	}, nil
+}
+
 // RunsAsDesktopApp returns true when the desktop entry of the installed app started the bridge.
 func RunsAsDesktopApp() bool {
 	return os.Getenv(desktopAppSettingName) == "true"

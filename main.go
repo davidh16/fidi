@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -37,6 +40,9 @@ const serverShutdownTimeout = 10 * time.Second
 // A restarted bridge sets this setting, and waits until the old bridge releases the lock.
 const restartedBridgeSettingName = "BRIDGE_RESTARTED"
 
+// The desktop entry action "Uninstall Fidi" sets this setting. The bridge then stops the running bridge, and opens the uninstall dialog.
+const uninstallAtStartSettingName = "FIDI_UNINSTALL"
+
 // The old bridge stops its runs first, so the new bridge waits up to this long for the lock.
 const restartLockWaitTimeout = 2 * time.Minute
 
@@ -54,10 +60,17 @@ func main() {
 	defer quitBridge()
 
 	var restartRequested atomic.Bool
+	var uninstallRequested atomic.Bool
 
 	// restartBridge stops the bridge like quitBridge. The app then opens a new copy of itself.
 	restartBridge := func() {
 		restartRequested.Store(true)
+		quitBridge()
+	}
+
+	// uninstallBridge stops the bridge like quitBridge. The bridge then deletes its files.
+	uninstallBridge := func() {
+		uninstallRequested.Store(true)
 		quitBridge()
 	}
 
@@ -143,8 +156,26 @@ func main() {
 		appLogger.Fatal().Err(err).Msg("failed to create the services")
 	}
 
+	databasePath, err := databases.SQLiteDatabasePath()
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to find the database")
+	}
+
+	// The lock is released when the process ends, also after a crash.
+	bridgeLockFile, err := os.OpenFile(databasePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		appLogger.Fatal().Err(err).Msg("failed to open the bridge lock file")
+	}
+	defer bridgeLockFile.Close()
+
 	if len(os.Args) > 1 {
-		centralCommand := central_command.NewCentralCommand(centralService)
+		centralCommand := central_command.NewCentralCommand(
+			centralService,
+			func(ctx context.Context) error {
+				return stopRunningBridge(ctx, bridgeLockFile)
+			},
+			os.Stdin,
+		)
 
 		if err := centralCommand.RunCommand(appCtx, os.Args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -161,17 +192,14 @@ func main() {
 		return
 	}
 
-	databasePath, err := databases.SQLiteDatabasePath()
-	if err != nil {
-		appLogger.Fatal().Err(err).Msg("failed to find the database")
-	}
+	opensUninstallAtStart := os.Getenv(uninstallAtStartSettingName) == "true"
+	os.Unsetenv(uninstallAtStartSettingName)
 
-	// The lock is released when the process ends, also after a crash.
-	bridgeLockFile, err := os.OpenFile(databasePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		appLogger.Fatal().Err(err).Msg("failed to open the bridge lock file")
+	if opensUninstallAtStart {
+		if err := stopRunningBridge(appCtx, bridgeLockFile); err != nil {
+			appLogger.Fatal().Err(err).Msg("failed to stop the running bridge for the uninstall")
+		}
 	}
-	defer bridgeLockFile.Close()
 
 	if err := lockBridge(appCtx, bridgeLockFile, os.Getenv(restartedBridgeSettingName) == "true"); err != nil {
 		// A second open of the app only finds the bridge that runs already.
@@ -182,6 +210,10 @@ func main() {
 		}
 
 		appLogger.Fatal().Err(err).Msg("another bridge runs already")
+	}
+
+	if err := writeBridgeProcessId(bridgeLockFile); err != nil {
+		appLogger.Warn().Err(err).Msg("failed to write the process ID into the bridge lock file")
 	}
 
 	serverAddress := bridge_data.LocalServerAddress()
@@ -313,17 +345,23 @@ func main() {
 			centralService.LinearAppSetupService,
 			centralService.GithubWebhookService,
 			webhookRelayClient,
+			centralService.UninstallService,
 			infra.NewDialogClient(),
-			infra.NewLoginItemClient(),
+			centralInfra.LoginItemClient,
 			appLogger,
 			quitBridge,
 			restartBridge,
+			uninstallBridge,
 		)
 		serverFailedResult := make(chan bool, 1)
 
 		// macOS runs the menu bar only on the main thread, so systray.Run takes it, and the bridge runs beside it.
 		systray.Run(func() {
 			bridgeMenu.ShowBridgeMenu(appCtx)
+
+			if opensUninstallAtStart {
+				go bridgeMenu.ShowUninstallDialog(appCtx)
+			}
 
 			go func() {
 				serverFailedResult <- serveBridge()
@@ -337,6 +375,16 @@ func main() {
 	}
 
 	appLogger.Info().Msg("bridge stopped")
+
+	if uninstallRequested.Load() {
+		sqlDatabase.Close()
+
+		for _, leftOverFidiItem := range centralService.UninstallService.DeleteFidiFiles() {
+			appLogger.Error().Err(leftOverFidiItem.DeleteErr).Str("item", leftOverFidiItem.ItemDescription).Msg("the uninstall did not delete this item")
+		}
+
+		return
+	}
 
 	if restartRequested.Load() && !serverFailed {
 		sqlDatabase.Close()
@@ -376,6 +424,40 @@ func lockBridge(ctx context.Context, bridgeLockFile *os.File, waitForOldBridge b
 		case <-time.After(restartLockRetryInterval):
 		}
 	}
+}
+
+// writeBridgeProcessId writes the process ID of this bridge into the lock file, so stopRunningBridge can find it.
+func writeBridgeProcessId(bridgeLockFile *os.File) error {
+	if err := bridgeLockFile.Truncate(0); err != nil {
+		return err
+	}
+
+	_, err := bridgeLockFile.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+
+	return err
+}
+
+// stopRunningBridge stops the bridge that holds the lock, and takes the lock. It does nothing when no bridge runs.
+func stopRunningBridge(ctx context.Context, bridgeLockFile *os.File) error {
+	if err := lockBridge(ctx, bridgeLockFile, false); err == nil {
+		return nil
+	}
+
+	runningBridgeProcessIdText, err := io.ReadAll(io.NewSectionReader(bridgeLockFile, 0, 32))
+	if err != nil {
+		return fmt.Errorf("read the process ID of the running bridge: %w", err)
+	}
+
+	runningBridgeProcessId, err := strconv.Atoi(strings.TrimSpace(string(runningBridgeProcessIdText)))
+	if err != nil {
+		return fmt.Errorf("the bridge lock file holds no process ID. Quit Fidi from its menu, and try again")
+	}
+
+	if err := syscall.Kill(runningBridgeProcessId, syscall.SIGTERM); err != nil {
+		return fmt.Errorf("stop the running bridge: %w", err)
+	}
+
+	return lockBridge(ctx, bridgeLockFile, true)
 }
 
 // redirectOutputToLogFile sends the standard output and the standard error to the log file of the bridge.

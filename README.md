@@ -156,25 +156,18 @@ Fidi saves the settings from the menu in `settings.env` in the data folder. A `.
 
 ## Uninstall
 
-If this computer uses a relay, remove it from the relay first:
+Choose **Setup > Uninstall Fidi…** in the menu. On Linux, you can also right-click Fidi in the app menu, and choose **Uninstall Fidi**.
 
-1. Open **Setup > Computers…**, and remove this computer.
-2. If no computer is left, choose **Delete…** to delete the relay. You can also delete the GitHub webhooks and the Linear labels.
+From a terminal, run `fidi uninstall`. On macOS, the command is `~/Applications/Fidi.app/Contents/MacOS/fidi uninstall`. From a clone of the repository, `make uninstall-app` runs it.
 
-Then delete Fidi:
+The uninstall does these steps:
 
-1. Choose **Quit Fidi** in the menu.
-2. Delete `~/Applications/Fidi.app`.
-3. To delete all the data too, delete `~/Library/Application Support/fidi`.
+1. It removes this computer from the relay.
+2. If no other computer uses the relay, it asks what to do with the relay. You can keep it, delete it, or delete it with the GitHub webhooks and the Linear labels.
+3. It stops Fidi and its agent runs.
+4. It deletes the app, the logs and the data folder. The data folder holds the settings, the secrets, the database and the worktrees.
 
-From a clone of the repository, `make uninstall-app` does steps 1 and 2.
-
-On Linux:
-
-1. Choose **Quit Fidi** in the menu.
-2. Delete `~/.local/bin/fidi`, `~/.local/share/applications/fidi.desktop` and `~/.config/autostart/fidi.desktop`.
-3. Delete the icons `fidi.png` and `fidi.svg` in `~/.local/share/icons/hicolor`.
-4. To delete all the data too, delete `~/.config/fidi` and `~/.local/state/fidi`.
+The work that the agents did not push is lost. Your project repositories, the Claude and Codex logins, and the GitHub and Linear apps stay.
 
 ## Develop
 

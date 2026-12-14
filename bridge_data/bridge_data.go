@@ -59,6 +59,30 @@ func PathSetting(pathSettingName string, defaultPathInDataFolder string) (string
 	return filepath.Join(bridgeDataFolderPath, defaultPathInDataFolder), nil
 }
 
+// InstalledFidiPaths returns the files and folders of Fidi on this computer that exist: the app, its menu entries, its logs and the data folder.
+// A path that a setting moves out of the data folder is not in the list.
+func InstalledFidiPaths() ([]string, error) {
+	bridgeDataFolderPath, err := BridgeDataFolderPath()
+	if err != nil {
+		return nil, err
+	}
+
+	systemFidiPaths, err := systemFidiPaths()
+	if err != nil {
+		return nil, err
+	}
+
+	installedFidiPaths := []string{}
+
+	for _, fidiPath := range append(systemFidiPaths, bridgeDataFolderPath) {
+		if _, err := os.Lstat(fidiPath); err == nil {
+			installedFidiPaths = append(installedFidiPaths, fidiPath)
+		}
+	}
+
+	return installedFidiPaths, nil
+}
+
 // BridgeSettingsFilePath returns the settings file that only the bridge writes. It is loaded after .env.
 func BridgeSettingsFilePath() (string, error) {
 	bridgeDataFolderPath, err := BridgeDataFolderPath()

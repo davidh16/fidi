@@ -1,22 +1,21 @@
 #!/bin/bash
-# Stops the menu bar app and removes it. The data and the settings stay.
+# Runs "fidi uninstall" of the installed app. It removes this computer from the relay, and deletes Fidi and its data.
 set -euo pipefail
 
-app_path="$HOME/Applications/Fidi.app"
-app_executable_path="$app_path/Contents/MacOS/fidi"
-# The app had the name "Coding Agent Bridge" before.
-old_bundle_identifier="com.github.davidh16.coding-agent-bridge"
+if [ "$(uname)" = Linux ]; then
+	installed_executable_path="$HOME/.local/bin/fidi"
+else
+	installed_executable_path="$HOME/Applications/Fidi.app/Contents/MacOS/fidi"
 
-# Earlier versions started the app with a LaunchAgent.
-launchctl bootout "gui/$(id -u)/$old_bundle_identifier" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/$old_bundle_identifier.plist"
+	# Earlier versions started the app with a LaunchAgent. The app had the name "Coding Agent Bridge" then.
+	old_bundle_identifier="com.github.davidh16.coding-agent-bridge"
+	launchctl bootout "gui/$(id -u)/$old_bundle_identifier" 2>/dev/null || true
+	rm -f "$HOME/Library/LaunchAgents/$old_bundle_identifier.plist"
+fi
 
-pkill -TERM -xf "$app_executable_path" 2>/dev/null || true
+if [ ! -x "$installed_executable_path" ]; then
+	echo "Fidi is not installed at $installed_executable_path."
+	exit 1
+fi
 
-while pgrep -xf "$app_executable_path" >/dev/null; do
-	sleep 1
-done
-
-rm -rf "$app_path"
-
-echo "Removed the app. The data in ~/Library/Application Support/fidi stays."
+"$installed_executable_path" uninstall

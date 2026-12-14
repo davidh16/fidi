@@ -21,6 +21,29 @@ func BridgeLogFilePath() (string, error) {
 	return filepath.Join(homeFolderPath, "Library", "Logs", bridgeDataFolderName+".log"), nil
 }
 
+// The install script puts the app here.
+const installedAppBundleRelativePath = "Applications/Fidi.app"
+
+// systemFidiPaths returns the app and the log file. The app is the running app, or the installed app when the bridge does not run from an app.
+func systemFidiPaths() ([]string, error) {
+	homeFolderPath, err := os.UserHomeDir()
+	if err != nil {
+		return nil, fmt.Errorf("find the home folder: %w", err)
+	}
+
+	bridgeLogFilePath, err := BridgeLogFilePath()
+	if err != nil {
+		return nil, err
+	}
+
+	runningAppBundlePath, runsFromAppBundle := appBundlePath()
+	if !runsFromAppBundle {
+		runningAppBundlePath = filepath.Join(homeFolderPath, installedAppBundleRelativePath)
+	}
+
+	return []string{runningAppBundlePath, bridgeLogFilePath}, nil
+}
+
 // RunsAsDesktopApp returns true when the bridge runs from the installed Fidi.app, and false with "go run".
 func RunsAsDesktopApp() bool {
 	_, runsFromAppBundle := appBundlePath()

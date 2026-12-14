@@ -112,6 +112,11 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 			bridgeMenu.editContextHandoffTokens(menuCtx, agentKind, contextHandoffTokensItem)
 		})
 	}
+
+	setupItem.AddSeparator()
+
+	uninstallItem := setupItem.AddSubMenuItem("Uninstall Fidi…", "Remove this computer from the relay, and delete Fidi and its data from this computer.")
+	bridgeMenu.answerMenuClicks(menuCtx, uninstallItem, bridgeMenu.ShowUninstallDialog)
 }
 
 // answerMenuClicks runs answerClick in its own goroutine for each click on menuItem, until menuCtx ends.

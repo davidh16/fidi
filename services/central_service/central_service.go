@@ -15,6 +15,7 @@ import (
 	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
+	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 	"github.com/davidh16/fidi/validator"
 )
@@ -31,6 +32,7 @@ type CentralService struct {
 	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
 	LinearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
 	IssueMoveService      issueMoveServicePackage.IssueMoveServiceInterface
+	UninstallService      uninstallServicePackage.UninstallServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -138,6 +140,13 @@ func NewCentralService(
 		agentRunService,
 	)
 
+	uninstallService := uninstallServicePackage.NewUninstallService(
+		inputValidator,
+		appLogger,
+		webhookRelayService,
+		centralInfra.LoginItemClient,
+	)
+
 	return &CentralService{
 		GithubAppSetupService: githubAppSetupService,
 		LinearAppSetupService: linearAppSetupService,
@@ -147,5 +156,6 @@ func NewCentralService(
 		ProjectService:        projectService,
 		WebhookRelayService:   webhookRelayService,
 		IssueMoveService:      issueMoveService,
+		UninstallService:      uninstallService,
 	}, nil
 }

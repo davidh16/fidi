@@ -976,3 +976,23 @@
 - Why: Only the relay has the Linear tokens. After the Worker is deleted, Fidi cannot delete the labels.
 - Why: Fidi does not know the projects of computers that were removed earlier.
 - Effect: The webhooks of the projects of removed computers stay in GitHub. The person deletes them by hand.
+
+## ADR-070: Fidi uninstalls itself from the menu or with one command
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `services/uninstall/`, `commands/uninstall/`, `menubar/uninstall_menu.go`, `main.go`, `bridge_data/`, `scripts/`.
+- Decision: Setup > Uninstall Fidi… and the command `fidi uninstall` do the same steps. Both use the uninstall service.
+- Decision: The uninstall removes this computer from the relay first. When no other computer uses the relay, the person keeps it, deletes it, or deletes it with the GitHub webhooks and the Linear labels.
+- Decision: Then Fidi stops, and deletes the app, its menu entries, the logs and the data folder. It also stops the start at login.
+- Decision: The uninstall deletes only paths inside the home folder. It does not delete a path that a setting moves out of the data folder.
+- Decision: The uninstall keeps the project repositories, the logins of the agent tools, and the GitHub and Linear apps.
+- Decision: When the relay does not answer, the uninstall continues. This computer then stays in the relay.
+- Decision: When the remove from the relay fails, the uninstall stops and deletes nothing.
+- Decision: The menu deletes the files after the bridge stopped, in the same way as a restart.
+- Decision: The command stops the running bridge first. The bridge writes its process ID into its lock file, and the command sends it SIGTERM.
+- Decision: On Linux, the desktop entry has the action "Uninstall Fidi". It starts Fidi with `FIDI_UNINSTALL=true`. That Fidi stops the running Fidi and opens the uninstall dialog.
+- Why: A person must remove Fidi from a computer in one step, without a clone of the repository.
+- Why: On macOS, a dialog needs the main thread of the menu app. So the command asks its questions in the terminal.
+- Why: The repositories, the agent logins and the apps belong to the person, or other computers use them.
+- Effect: `make uninstall-app` runs `fidi uninstall` of the installed app. It now also deletes the data.

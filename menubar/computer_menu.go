@@ -178,7 +178,8 @@ func (bridgeMenu *BridgeMenu) deleteWebhookRelayAfterChoice(menuCtx context.Cont
 			deleteWorkerOnlyRow,
 			deleteEverythingRow,
 		},
-	}, true)
+		ConfirmButtonTitle: "Keep the relay",
+	}, false)
 	if err != nil {
 		bridgeMenu.showDialogError(menuCtx, "The relay was not deleted", err)
 		return

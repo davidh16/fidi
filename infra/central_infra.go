@@ -20,6 +20,7 @@ type CentralInfra struct {
 	CloudflareClient            CloudflareClientInterface
 	WebhookRelayOutbox          *WebhookRelayOutbox
 	WebhookRelayComputersClient WebhookRelayComputersClientInterface
+	LoginItemClient             LoginItemClientInterface
 }
 
 func NewCentralInfra() (*CentralInfra, error) {
@@ -91,5 +92,6 @@ func NewCentralInfra() (*CentralInfra, error) {
 		CloudflareClient:            NewCloudflareClient(CloudflareAPIBaseURL),
 		WebhookRelayOutbox:          NewWebhookRelayOutbox(),
 		WebhookRelayComputersClient: NewWebhookRelayComputersClient(),
+		LoginItemClient:             NewLoginItemClient(),
 	}, nil
 }
