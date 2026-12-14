@@ -43,6 +43,11 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 	setupDetailsItem := setupItem.AddSubMenuItem("Setup details…", "Show what is set up, with the addresses to copy.")
 	bridgeMenu.answerMenuClicks(menuCtx, setupDetailsItem, bridgeMenu.showSetupDetails)
 
+	if bridgeMenu.webhookRelayClient != nil {
+		relayComputersItem := setupItem.AddSubMenuItem("Computers…", "Show the computers that share the relay, and remove one.")
+		bridgeMenu.answerMenuClicks(menuCtx, relayComputersItem, bridgeMenu.showRelayComputers)
+	}
+
 	setupItem.AddSeparator()
 
 	webhookRelaySetupTitle := "Set up webhook relay…"

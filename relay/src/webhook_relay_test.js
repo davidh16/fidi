@@ -181,6 +181,11 @@ class FakeLinear {
       return Response.json({ data: { issueLabelCreate: { issueLabel: { id: labelUuid } } } });
     }
 
+    if (graphqlQuery.includes("issueLabelDelete")) {
+      this.labelGroup.children.nodes = this.labelGroup.children.nodes.filter((childLabel) => childLabel.id !== graphqlVariables.labelUuid);
+      return Response.json({ data: { issueLabelDelete: { success: true } } });
+    }
+
     if (graphqlQuery.includes("issueLabelUpdate")) {
       this.labelUpdates.push(graphqlVariables);
       const updatedLabel = this.labelGroup.children.nodes.find((childLabel) => childLabel.id === graphqlVariables.labelUuid);
@@ -1030,3 +1035,107 @@ test("a stop during the move waits, and goes to the new computer", async () => {
   assert.equal(storedIssueOwner(), "computer-linux");
 });
 
+function requestComputers(requestMethod, requestPath, authorizationHeader = `Bearer ${relaySecret}`) {
+  return webhookRelayWorker.fetch(
+    new Request(`https://relay.example.workers.dev${requestPath}`, {
+      method: requestMethod,
+      headers: { Authorization: authorizationHeader },
+    }),
+    workerEnv,
+  );
+}
+
+test("the relay lists the computers with their projects and connection", async () => {
+  await registerComputer(linuxComputer, [fidiProject]);
+  await connectBridge(undefined, macComputer);
+
+  const listResponse = await requestComputers("GET", "/relay/computers");
+  const { computers } = await listResponse.json();
+
+  assert.equal(listResponse.status, 200);
+  assert.deepEqual(
+    computers.map((computer) => [computer.id, computer.name, computer.connected, computer.projects]),
+    [
+      ["computer-linux", "linux-test", false, [fidiProject]],
+      ["computer-mac", "mac", true, []],
+    ],
+  );
+  assert.equal(typeof computers[0].lastSeenAtMs, "number");
+});
+
+test("the relay refuses the computer paths without the relay secret", async () => {
+  const listResponse = await requestComputers("GET", "/relay/computers", "Bearer wrong-secret");
+  const removeResponse = await requestComputers("DELETE", "/relay/computers/computer-mac", "");
+
+  assert.equal(listResponse.status, 401);
+  assert.equal(removeResponse.status, 401);
+});
+
+test("a removed computer is closed, refused, and loses its label", async () => {
+  const { bridgeSocket: macBridgeSocket } = await connectBridge(undefined, macComputer);
+  await connectBridge(undefined, linuxComputer);
+  await webhookRelay.alarm();
+
+  const removeResponse = await requestComputers("DELETE", "/relay/computers/computer-mac");
+  await webhookRelay.alarm();
+
+  assert.equal(removeResponse.status, 204);
+  assert.equal(macBridgeSocket.closeEvent.closeCode, 4001);
+  assert.deepEqual(storedComputers().map((storedComputer) => storedComputer.name), ["linux-test"]);
+  assert.deepEqual(fakeLinear.labelNames(), ["linux-test"]);
+
+  const { connectResponse } = await connectBridge(undefined, macComputer);
+  assert.equal(connectResponse.status, 403);
+});
+
+test("the relay answers 404 when it removes an unknown computer", async () => {
+  const removeResponse = await requestComputers("DELETE", "/relay/computers/computer-unknown");
+
+  assert.equal(removeResponse.status, 404);
+});
+
+test("the unconfirmed webhooks of a removed computer are dropped", async () => {
+  const { bridgeSocket: macBridgeSocket } = await connectBridge(undefined, macComputer);
+  await sendProjects(macBridgeSocket, [fidiProject]);
+  await postWebhook("/api/v1/webhooks/github", githubWebhookBody("davidh16/fidi", "first"));
+
+  await requestComputers("DELETE", "/relay/computers/computer-mac");
+
+  assert.equal(storedRecipientCount(), 0);
+  assert.equal(durableObjectContext.storage.sql.exec("SELECT COUNT(*) AS webhook_count FROM relayed_webhooks").one().webhook_count, 0);
+});
+
+test("an issue of a removed computer gets a new owner at its next webhook", async () => {
+  const { linuxBridgeSocket } = await connectComputersWithMacOwner();
+
+  await requestComputers("DELETE", "/relay/computers/computer-mac");
+  await postSignedLinearWebhook(sessionPromptedWebhook("Continue on the other computer."));
+  await webhookRelay.alarm();
+
+  assert.equal(storedIssueOwner(), "computer-linux");
+  assert.equal(JSON.parse(relayedBodies(linuxBridgeSocket).at(-1)).agentActivity.content.body, "Continue on the other computer.");
+});
+
+test("a move from a removed computer ends at once on the new computer", async () => {
+  const { linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  await requestComputers("DELETE", "/relay/computers/computer-mac");
+
+  assert.equal(storedIssueOwner(), "computer-linux");
+  assert.deepEqual(relayedMessageBody(linuxBridgeSocket, issueHandoverPath), { issueUuid: linearIssueUuid, handoffDocument: "" });
+});
+
+test("a move to a removed computer goes back to the old computer", async () => {
+  const { macBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+  await postSignedLinearWebhook(issueChangedWebhook());
+  await webhookRelay.alarm();
+
+  await requestComputers("DELETE", "/relay/computers/computer-linux");
+  await sendHandover(macBridgeSocket, "");
+
+  assert.equal(storedIssueOwner(), "computer-mac");
+});

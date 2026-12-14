@@ -925,3 +925,35 @@
 - Why: The sessions of a moved issue were made on the old computer. The person writes in them, and the new computer must answer.
 - Effect: The relay finishes a move as soon as the old computer sends the handoff.
 - Effect: The person sees the stop reply in Linear on the old computer, and the thoughts of the relay about the move.
+
+## ADR-067: The relay lists the computers, and removes a computer on request
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `relay/src/webhook_relay.js`.
+- Decision: `GET /relay/computers` returns each computer with its name, its projects, whether it is connected, and when the relay last heard from it.
+- Decision: `DELETE /relay/computers/<id>` removes a computer. Both paths need the relay secret.
+- Decision: The relay closes the connection of a removed computer, and refuses its ID from then on.
+- Decision: The alarm deletes the Linear label of a removed computer.
+- Decision: The relay drops the webhooks that the removed computer did not confirm.
+- Decision: The issues of a removed computer have no owner. At the next webhook of an issue, the relay decides a new owner with the usual rules.
+- Decision: A move from a removed computer ends at once, with no handoff. A move to a removed computer goes back to the old computer.
+- Why: A person removes a computer before they delete Fidi from it, or when the computer is lost. The other computers must not wait for it.
+- Why: The bridge needs an answer for each request, so the paths use HTTP and not the WebSocket.
+- Why: Only a person who has the relay secret runs Fidi with this relay. So the relay secret is enough to remove a computer.
+- Why: A removed computer cannot do the work of its webhooks. The next webhook of an issue reaches the new owner.
+- Effect: The Computers dialog of the bridge uses these paths.
+- Effect: A removed computer joins again only with a new computer ID.
+
+## ADR-068: Setup > Computers… shows the computers of the relay, and removes one
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `menubar/computer_menu.go`, `services/webhook_relay/`, `infra/webhook_relay_computers_client.go`.
+- Decision: The menu item Setup > Computers… shows when a relay is set up. Its dialog shows each computer with its connection state and its projects. It marks this computer.
+- Decision: Each computer has a Remove button. Fidi asks for a confirmation, and then calls the relay with the stored relay URL and secret.
+- Decision: The person can also remove this computer. Then the relay refuses it, and the menu shows the refusal of the relay.
+- Decision: A request to the relay has a timeout of 15 seconds.
+- Why: The person must see which computers share the relay, and must remove a computer that is deleted or lost.
+- Why: The dialog removes this computer too, so the person can leave the relay before they delete Fidi.
+- Effect: A removed computer cannot join again with its old computer ID.

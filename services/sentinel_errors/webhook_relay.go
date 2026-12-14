@@ -14,4 +14,12 @@ const (
 	GithubAppNotInstalledErrMessageFormat = "The GitHub apps of the agents are not installed on %s."
 
 	GithubAppInstallStateFailedErrCategory = "GITHUB_APP_INSTALL_STATE_FAILED"
+
+	WebhookRelayNotSetUpErrCategory = "WEBHOOK_RELAY_NOT_SET_UP"
+	WebhookRelayNotSetUpErrMessage  = "No webhook relay is set up. Set it up first."
+
+	RelayComputerNotFoundErrCategory = "RELAY_COMPUTER_NOT_FOUND"
+	RelayComputerNotFoundErrMessage  = "The relay has no computer with this ID. Another computer may have removed it."
+
+	RelayComputersRequestFailedErrCategory = "RELAY_COMPUTERS_REQUEST_FAILED"
 )

@@ -108,6 +108,7 @@ func NewCentralService(
 		centralRepo.WebhookRelayReadRepo,
 		centralRepo.WebhookRelayWriteRepo,
 		centralInfra.CloudflareClient,
+		centralInfra.WebhookRelayComputersClient,
 		centralInfra.GithubAppClientRegistry,
 		centralRepo.ProjectReadRepo,
 		centralRepo.ProjectWriteRepo,

@@ -79,18 +79,23 @@ type WebhookRelayServiceInterface interface {
 	ConnectGithubRepositoryToRelay(ctx context.Context, githubRepository string) (bool, error)
 	// GetGithubAppInstallStates asks GitHub whether the app of each agent that has one is installed on githubRepository.
 	GetGithubAppInstallStates(ctx context.Context, githubRepository string) (map[agentSessionModel.AgentKindEnum]*GithubAppInstallState, error)
+	// ListRelayComputers returns the computers in the registry of the relay.
+	ListRelayComputers(ctx context.Context) ([]infra.RelayComputer, error)
+	// RemoveRelayComputer removes a computer from the relay. The relay refuses its connections from then on.
+	RemoveRelayComputer(ctx context.Context, input *RemoveRelayComputerInput) error
 }
 
 type WebhookRelayService struct {
-	inputValidator          *validator.Validator
-	appLogger               *logger.Logger
-	webhookRelayReadRepo    webhookRelayRepo.WebhookRelayReadRepoInterface
-	webhookRelayWriteRepo   webhookRelayRepo.WebhookRelayWriteRepoInterface
-	cloudflareClient        infra.CloudflareClientInterface
-	githubAppClientRegistry *infra.GithubAppClientRegistry
-	projectReadRepo         projectRepo.ProjectReadRepoInterface
-	projectWriteRepo        projectRepo.ProjectWriteRepoInterface
-	githubWebhookSecret     string
+	inputValidator              *validator.Validator
+	appLogger                   *logger.Logger
+	webhookRelayReadRepo        webhookRelayRepo.WebhookRelayReadRepoInterface
+	webhookRelayWriteRepo       webhookRelayRepo.WebhookRelayWriteRepoInterface
+	cloudflareClient            infra.CloudflareClientInterface
+	webhookRelayComputersClient infra.WebhookRelayComputersClientInterface
+	githubAppClientRegistry     *infra.GithubAppClientRegistry
+	projectReadRepo             projectRepo.ProjectReadRepoInterface
+	projectWriteRepo            projectRepo.ProjectWriteRepoInterface
+	githubWebhookSecret         string
 }
 
 // NewWebhookRelayService takes the agents that have a Linear app, for the Linear webhook addresses.
@@ -100,21 +105,23 @@ func NewWebhookRelayService(
 	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
 	cloudflareClient infra.CloudflareClientInterface,
+	webhookRelayComputersClient infra.WebhookRelayComputersClientInterface,
 	githubAppClientRegistry *infra.GithubAppClientRegistry,
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
 	projectWriteRepo projectRepo.ProjectWriteRepoInterface,
 	githubWebhookSecret string,
 ) *WebhookRelayService {
 	return &WebhookRelayService{
-		inputValidator:          inputValidator,
-		appLogger:               appLogger,
-		webhookRelayReadRepo:    webhookRelayReadRepo,
-		webhookRelayWriteRepo:   webhookRelayWriteRepo,
-		cloudflareClient:        cloudflareClient,
-		githubAppClientRegistry: githubAppClientRegistry,
-		projectReadRepo:         projectReadRepo,
-		projectWriteRepo:        projectWriteRepo,
-		githubWebhookSecret:     githubWebhookSecret,
+		inputValidator:              inputValidator,
+		appLogger:                   appLogger,
+		webhookRelayReadRepo:        webhookRelayReadRepo,
+		webhookRelayWriteRepo:       webhookRelayWriteRepo,
+		cloudflareClient:            cloudflareClient,
+		webhookRelayComputersClient: webhookRelayComputersClient,
+		githubAppClientRegistry:     githubAppClientRegistry,
+		projectReadRepo:             projectReadRepo,
+		projectWriteRepo:            projectWriteRepo,
+		githubWebhookSecret:         githubWebhookSecret,
 	}
 }
 
@@ -411,6 +418,73 @@ func (webhookRelayService *WebhookRelayService) GetWebhookRelayAddresses(ctx con
 	webhookRelayAddresses := buildWebhookRelayAddresses(webhookRelay.WorkerURL)
 
 	return &webhookRelayAddresses, nil
+}
+
+func (webhookRelayService *WebhookRelayService) ListRelayComputers(ctx context.Context) ([]infra.RelayComputer, error) {
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil {
+		return nil, services.NotFound(
+			sentinel_errors.WebhookRelayNotSetUpErrCategory,
+			sentinel_errors.WebhookRelayNotSetUpErrMessage,
+			nil,
+		)
+	}
+
+	relayComputers, err := webhookRelayService.webhookRelayComputersClient.ListRelayComputers(ctx, webhookRelay.WorkerURL, webhookRelay.RelaySecret)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.RelayComputersRequestFailedErrCategory, err)
+	}
+
+	return relayComputers, nil
+}
+
+func (webhookRelayService *WebhookRelayService) RemoveRelayComputer(ctx context.Context, input *RemoveRelayComputerInput) error {
+	if err := webhookRelayService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidWebhookRelayInputErrCategory,
+			sentinel_errors.InvalidWebhookRelayInputErrMessage,
+			err,
+		)
+	}
+
+	webhookRelay, err := webhookRelayService.webhookRelayReadRepo.GetWebhookRelay(ctx)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
+	}
+
+	if webhookRelay == nil {
+		return services.NotFound(
+			sentinel_errors.WebhookRelayNotSetUpErrCategory,
+			sentinel_errors.WebhookRelayNotSetUpErrMessage,
+			nil,
+		)
+	}
+
+	err = webhookRelayService.webhookRelayComputersClient.RemoveRelayComputer(
+		ctx,
+		webhookRelay.WorkerURL,
+		webhookRelay.RelaySecret,
+		input.RelayComputerId,
+	)
+	if errors.Is(err, infra.ErrRelayComputerNotFound) {
+		return services.NotFound(
+			sentinel_errors.RelayComputerNotFoundErrCategory,
+			sentinel_errors.RelayComputerNotFoundErrMessage,
+			err,
+		)
+	}
+
+	if err != nil {
+		return services.Internal(sentinel_errors.RelayComputersRequestFailedErrCategory, err)
+	}
+
+	webhookRelayService.appLogger.Info().Str("relay_computer_id", input.RelayComputerId).Msg("computer removed from the webhook relay")
+
+	return nil
 }
 
 // buildWebhookRelayAddresses gives a Linear address to each agent, also to an agent with no Linear app yet, because the person enters it when they create the app.

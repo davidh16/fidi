@@ -6,6 +6,9 @@ const webhookPathPattern = /^\/api\/v1\/webhooks\/(linear\/(claude|codex)|github
 const githubWebhookPath = "/api/v1/webhooks/github";
 const linearWebhookPathPattern = /^\/api\/v1\/webhooks\/linear\/(claude|codex)$/;
 const bridgeConnectPath = "/relay/connect";
+// GET lists the computers. DELETE on the path of one computer removes it.
+const computersPath = "/relay/computers";
+const computerPathPattern = /^\/relay\/computers\/([A-Za-z0-9-]{1,64})$/;
 const webhookRelayObjectName = "webhook-relay";
 
 // A Durable Object SQLite row holds at most 2 MB, so the body must stay below it with its headers.
@@ -13,6 +16,7 @@ const maxStoredWebhookBodyBytes = 1_900_000;
 const webhookRetentionMs = 7 * 24 * 60 * 60 * 1000;
 
 const bridgeReplacedCloseCode = 4000;
+const computerRemovedCloseCode = 4001;
 
 const computerIdHeaderName = "X-Fidi-Computer-Id";
 const computerNameHeaderName = "X-Fidi-Computer-Name";
@@ -57,6 +61,14 @@ export default {
   async fetch(request, env) {
     const requestPath = new URL(request.url).pathname;
     const webhookRelay = env.WEBHOOK_RELAY.get(env.WEBHOOK_RELAY.idFromName(webhookRelayObjectName));
+
+    if (requestPath === computersPath || computerPathPattern.test(requestPath)) {
+      if (!bridgeIsAuthorized(request, env.RELAY_SECRET)) {
+        return new Response("Unauthorized.", { status: 401 });
+      }
+
+      return webhookRelay.fetch(request);
+    }
 
     if (requestPath === bridgeConnectPath) {
       if (request.headers.get("Upgrade") !== "websocket") {
@@ -105,6 +117,11 @@ export class WebhookRelay {
     this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS removed_computers (
       id TEXT PRIMARY KEY,
       removed_at_ms INTEGER NOT NULL
+    )`);
+
+    // removed_computer_labels holds the Linear labels of removed computers until the alarm deletes them.
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS removed_computer_labels (
+      linear_label_uuid TEXT PRIMARY KEY
     )`);
 
     // A webhook with a waiting_session_uuid waits until the relay knows the owner computer of its agent session.
@@ -170,6 +187,19 @@ export class WebhookRelay {
 
     if (requestPath === bridgeConnectPath) {
       return this.connectBridge(request.headers.get(computerIdHeaderName) ?? "", request.headers.get(computerNameHeaderName) ?? "");
+    }
+
+    if (requestPath === computersPath && request.method === "GET") {
+      return Response.json({ computers: this.listComputers() });
+    }
+
+    const removedComputerId = computerPathPattern.exec(requestPath)?.[1];
+    if (removedComputerId && request.method === "DELETE") {
+      return this.removeComputer(removedComputerId);
+    }
+
+    if (requestPath === computersPath || removedComputerId) {
+      return new Response("Method not allowed.", { status: 405 });
     }
 
     return this.storeWebhook(request, requestPath);
@@ -307,7 +337,15 @@ export class WebhookRelay {
     if (agentSession.state === "owned") {
       const issueOwner = this.ctx.storage.sql.exec("SELECT computer_id FROM issue_owners WHERE issue_uuid = ?", agentSession.issue_uuid).toArray()[0];
 
-      return issueOwner ? { recipientComputerIds: [issueOwner.computer_id], waitingSessionUuid: null } : everyComputer;
+      if (issueOwner) {
+        return { recipientComputerIds: [issueOwner.computer_id], waitingSessionUuid: null };
+      }
+
+      // The owner of the issue was removed. The alarm decides a new owner, and the webhook waits for it.
+      this.ctx.storage.sql.exec("UPDATE agent_sessions SET state = 'deciding' WHERE session_uuid = ?", sessionUuid);
+      this.ctx.storage.setAlarm(Date.now());
+
+      return { recipientComputerIds: [], waitingSessionUuid: sessionUuid };
     }
 
     const agentActivity = linearWebhook.agentActivity;
@@ -357,6 +395,65 @@ export class WebhookRelay {
     return computers
       .filter((computer) => JSON.parse(computer.projects_json).some((computerProject) => computerProject.githubRepository.toLowerCase() === githubRepository))
       .map((computer) => computer.id);
+  }
+
+  // listComputers returns each computer with its projects, whether it is connected now, and when the relay last heard from it.
+  listComputers() {
+    return this.ctx.storage.sql.exec("SELECT id, name, projects_json, last_seen_at_ms FROM computers ORDER BY name").toArray()
+      .map((computer) => ({
+        id: computer.id,
+        name: computer.name,
+        projects: JSON.parse(computer.projects_json),
+        connected: this.ctx.getWebSockets(computer.id).length > 0,
+        lastSeenAtMs: computer.last_seen_at_ms,
+      }));
+  }
+
+  // removeComputer deletes the computer from the registry, and refuses its connections from then on.
+  // Its moves end, its unconfirmed webhooks are dropped, and its issues get a new owner at their next webhook.
+  async removeComputer(computerId) {
+    const removedComputer = this.ctx.storage.sql.exec("SELECT id, name, linear_label_uuid FROM computers WHERE id = ?", computerId).toArray()[0];
+    if (!removedComputer) {
+      return new Response("No computer has this ID.", { status: 404 });
+    }
+
+    this.ctx.storage.sql.exec(
+      "INSERT INTO removed_computers (id, removed_at_ms) VALUES (?, ?) ON CONFLICT (id) DO NOTHING",
+      computerId,
+      Date.now(),
+    );
+    this.ctx.storage.sql.exec("DELETE FROM computers WHERE id = ?", computerId);
+
+    // A move to the removed computer goes back to the old computer.
+    this.ctx.storage.sql.exec("UPDATE issue_moves SET to_computer_id = from_computer_id WHERE to_computer_id = ?", computerId);
+
+    // A move from the removed computer ends with no handoff, and takes its unconfirmed webhooks of the issue along.
+    const issueMovesFromComputer = this.ctx.storage.sql.exec("SELECT issue_uuid FROM issue_moves WHERE from_computer_id = ?", computerId).toArray();
+
+    for (const issueMove of issueMovesFromComputer) {
+      await this.finishIssueMove(issueMove.issue_uuid, "");
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM issue_owners WHERE computer_id = ?", computerId);
+    this.ctx.storage.sql.exec("DELETE FROM webhook_recipients WHERE computer_id = ?", computerId);
+    this.ctx.storage.sql.exec(
+      `DELETE FROM relayed_webhooks
+       WHERE waiting_session_uuid IS NULL AND NOT EXISTS (SELECT 1 FROM webhook_recipients WHERE webhook_id = relayed_webhooks.id)`,
+    );
+
+    if (removedComputer.linear_label_uuid) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO removed_computer_labels (linear_label_uuid) VALUES (?) ON CONFLICT DO NOTHING",
+        removedComputer.linear_label_uuid,
+      );
+      this.ctx.storage.setAlarm(Date.now());
+    }
+
+    for (const bridgeSocket of this.ctx.getWebSockets(computerId)) {
+      bridgeSocket.close(computerRemovedCloseCode, "This computer was removed from the relay.");
+    }
+
+    return new Response(null, { status: 204 });
   }
 
   // connectBridge registers the computer, accepts its bridge, and sends it every stored webhook in the order of arrival.
@@ -811,7 +908,7 @@ export class WebhookRelay {
     );
   }
 
-  // syncComputerLabels gives each computer a label with its name in the label group "Computer" of Linear.
+  // syncComputerLabels gives each computer a label with its name in the label group "Computer" of Linear, and deletes the labels of removed computers.
   // It finds the group and the labels again each time. A label that a person deleted in Linear comes back.
   async syncComputerLabels() {
     const labelAgentKind = this.labelAgentKind();
@@ -821,6 +918,20 @@ export class WebhookRelay {
 
     const computerLabelGroup = await this.findOrCreateComputerLabelGroup(labelAgentKind);
     const computerLabels = computerLabelGroup.children.nodes;
+    const removedComputerLabels = this.ctx.storage.sql.exec("SELECT linear_label_uuid FROM removed_computer_labels").toArray();
+
+    // A label that is no longer in the group needs no delete.
+    for (const removedComputerLabel of removedComputerLabels) {
+      if (computerLabels.some((computerLabel) => computerLabel.id === removedComputerLabel.linear_label_uuid)) {
+        await this.requestLinear(
+          labelAgentKind,
+          `mutation($labelUuid: String!) { issueLabelDelete(id: $labelUuid) { success } }`,
+          { labelUuid: removedComputerLabel.linear_label_uuid },
+        );
+      }
+
+      this.ctx.storage.sql.exec("DELETE FROM removed_computer_labels WHERE linear_label_uuid = ?", removedComputerLabel.linear_label_uuid);
+    }
     const computers = this.ctx.storage.sql.exec("SELECT id, name, linear_label_uuid FROM computers ORDER BY name").toArray();
 
     for (const computer of computers) {

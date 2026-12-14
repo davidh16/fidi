@@ -4,6 +4,10 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
+type RemoveRelayComputerInput struct {
+	RelayComputerId string `validate:"required"`
+}
+
 type SetUpWebhookRelayInput struct {
 	// CloudflareAPIToken is a Cloudflare API token that may edit Workers. CloudflareAPITokenPageURL creates one.
 	CloudflareAPIToken string `validate:"required"`

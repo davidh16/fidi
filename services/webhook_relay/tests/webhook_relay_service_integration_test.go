@@ -122,12 +122,41 @@ func (fakeGithubApp *fakeGithubAppClient) SetRepositoryWebhook(ctx context.Conte
 	return nil
 }
 
+// fakeWebhookRelayComputersClient keeps the computers of the relay, and records the relay URL and secret of each request.
+type fakeWebhookRelayComputersClient struct {
+	relayComputers   []infra.RelayComputer
+	requestRelayURLs []string
+	requestSecrets   []string
+}
+
+func (fakeComputersClient *fakeWebhookRelayComputersClient) ListRelayComputers(ctx context.Context, relayURL string, relaySecret string) ([]infra.RelayComputer, error) {
+	fakeComputersClient.requestRelayURLs = append(fakeComputersClient.requestRelayURLs, relayURL)
+	fakeComputersClient.requestSecrets = append(fakeComputersClient.requestSecrets, relaySecret)
+
+	return fakeComputersClient.relayComputers, nil
+}
+
+func (fakeComputersClient *fakeWebhookRelayComputersClient) RemoveRelayComputer(ctx context.Context, relayURL string, relaySecret string, relayComputerId string) error {
+	fakeComputersClient.requestRelayURLs = append(fakeComputersClient.requestRelayURLs, relayURL)
+	fakeComputersClient.requestSecrets = append(fakeComputersClient.requestSecrets, relaySecret)
+
+	for relayComputerIndex, relayComputer := range fakeComputersClient.relayComputers {
+		if relayComputer.Id == relayComputerId {
+			fakeComputersClient.relayComputers = append(fakeComputersClient.relayComputers[:relayComputerIndex], fakeComputersClient.relayComputers[relayComputerIndex+1:]...)
+			return nil
+		}
+	}
+
+	return infra.ErrRelayComputerNotFound
+}
+
 type webhookRelayTestSetup struct {
 	testDependencies    *infrastructure.TestDependencies
 	webhookRelayService *webhookRelayServicePackage.WebhookRelayService
 	fakeCloudflare      *fakeCloudflareClient
 	claudeGithubApp     *fakeGithubAppClient
 	codexGithubApp      *fakeGithubAppClient
+	fakeComputersClient *fakeWebhookRelayComputersClient
 }
 
 func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient) *webhookRelayTestSetup {
@@ -144,6 +173,12 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 	testDependencies := infrastructure.NewTestDependencies(t)
 	claudeGithubApp := &fakeGithubAppClient{repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{}}
 	codexGithubApp := &fakeGithubAppClient{repositoryWebhooksByRepository: map[string]*infra.GithubRepositoryWebhook{}}
+	fakeComputersClient := &fakeWebhookRelayComputersClient{
+		relayComputers: []infra.RelayComputer{
+			{Id: "computer-linux", Name: "linux"},
+			{Id: "computer-mac", Name: "mac", Connected: true},
+		},
+	}
 
 	webhookRelayService := webhookRelayServicePackage.NewWebhookRelayService(
 		testDependencies.InputValidator,
@@ -151,6 +186,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 		testDependencies.CentralRepo.WebhookRelayReadRepo,
 		testDependencies.CentralRepo.WebhookRelayWriteRepo,
 		fakeCloudflare,
+		fakeComputersClient,
 		infra.NewGithubAppClientRegistry(map[agentSessionModel.AgentKindEnum]infra.GithubAppClientInterface{
 			agentSessionModel.ClaudeAgentKindEnum: claudeGithubApp,
 			agentSessionModel.CodexAgentKindEnum:  codexGithubApp,
@@ -166,6 +202,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 		fakeCloudflare:      fakeCloudflare,
 		claudeGithubApp:     claudeGithubApp,
 		codexGithubApp:      codexGithubApp,
+		fakeComputersClient: fakeComputersClient,
 	}
 }
 
@@ -555,4 +592,51 @@ func TestGetWebhookRelayAddresses_Success_WhenRelayIsNotSetUp(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Nil(t, webhookRelayAddresses)
+}
+
+func TestListRelayComputers_Success_WhenRelayIsSetUp(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+	setUpTestWebhookRelay(t, testSetup)
+
+	relayComputers, err := testSetup.webhookRelayService.ListRelayComputers(context.Background())
+	require.NoError(t, err)
+
+	webhookRelay := testSetup.storedWebhookRelay(t)
+	assert.Equal(t, testSetup.fakeComputersClient.relayComputers, relayComputers)
+	assert.Equal(t, []string{webhookRelay.WorkerURL}, testSetup.fakeComputersClient.requestRelayURLs)
+	assert.Equal(t, []string{webhookRelay.RelaySecret}, testSetup.fakeComputersClient.requestSecrets)
+}
+
+func TestListRelayComputers_NotFound_WhenRelayIsNotSetUp(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+
+	_, err := testSetup.webhookRelayService.ListRelayComputers(context.Background())
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.WebhookRelayNotSetUpErrCategory, businessError.ErrorCategory)
+}
+
+func TestRemoveRelayComputer_Success_WhenComputerExists(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+	setUpTestWebhookRelay(t, testSetup)
+
+	require.NoError(t, testSetup.webhookRelayService.RemoveRelayComputer(context.Background(), &webhookRelayServicePackage.RemoveRelayComputerInput{
+		RelayComputerId: "computer-linux",
+	}))
+
+	assert.Equal(t, []infra.RelayComputer{{Id: "computer-mac", Name: "mac", Connected: true}}, testSetup.fakeComputersClient.relayComputers)
+}
+
+func TestRemoveRelayComputer_NotFound_WhenComputerIsUnknown(t *testing.T) {
+	testSetup := newWebhookRelayTestSetup(t, &fakeCloudflareClient{})
+	setUpTestWebhookRelay(t, testSetup)
+
+	err := testSetup.webhookRelayService.RemoveRelayComputer(context.Background(), &webhookRelayServicePackage.RemoveRelayComputerInput{
+		RelayComputerId: "computer-unknown",
+	})
+
+	var businessError *services.BusinessError
+	require.ErrorAs(t, err, &businessError)
+	assert.Equal(t, sentinel_errors.RelayComputerNotFoundErrCategory, businessError.ErrorCategory)
 }

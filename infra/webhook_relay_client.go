@@ -136,6 +136,11 @@ func WebhookRelayReceivedAt(requestCtx context.Context) (time.Time, bool) {
 	return relayReceivedAt, cameThroughRelay
 }
 
+// ComputerId returns the ID with which this computer connects to the relay.
+func (webhookRelayClient *WebhookRelayClient) ComputerId() string {
+	return webhookRelayClient.computerId
+}
+
 // IsConnected returns true while the bridge has an open connection to the relay.
 func (webhookRelayClient *WebhookRelayClient) IsConnected() bool {
 	return webhookRelayClient.relayConnected.Load()
