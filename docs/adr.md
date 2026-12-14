@@ -996,3 +996,28 @@
 - Why: On macOS, a dialog needs the main thread of the menu app. So the command asks its questions in the terminal.
 - Why: The repositories, the agent logins and the apps belong to the person, or other computers use them.
 - Effect: `make uninstall-app` runs `fidi uninstall` of the installed app. It now also deletes the data.
+
+## ADR-071: Fidi copies the shared settings to another computer in a file that a password encrypts
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `services/settings_transfer/`, `commands/settings_transfer/`, `menubar/settings_transfer_menu.go`, `infra/password_seal.go`, `infra/dialog_client*.go`, `bridge_data/`.
+- Decision: Setup > Export settings… and `fidi settings export <file>` write one file. Setup > Import settings… and `fidi settings import <file>` read it.
+- Decision: The file holds the settings that all computers of one setup share: the Linear apps, the GitHub apps, the GitHub app keys, the relay, the Cloudflare token, the allowed GitHub logins and the context handoff limits.
+- Decision: The file does not hold the projects, the issues, the paths, or the ID and name of the computer.
+- Decision: The import accepts only the shared setting names. It ignores other names in the file.
+- Decision: Argon2id makes the key from the password. AES-256-GCM encrypts the file. The header, the salt and the nonce are also authenticated.
+- Decision: The export makes a random password, and shows it once. Fidi does not save it. The export file has mode 600.
+- Decision: The password has 20 characters of Crockford base32 in groups of 4, so it holds 100 random bits. The import ignores case, dashes and spaces.
+- Decision: A wrong password, a changed file, or another file gives one error. The import then writes nothing.
+- Decision: The import replaces the relay that this computer has. It removes the imported names from the `.env` file of the data folder.
+- Decision: The import clears the ID of this computer. Fidi then makes a new ID at the next start. The name of the computer stays.
+- Decision: The menu restarts Fidi after an import. The command stops the running Fidi before an import.
+- Why: A second computer needs the same apps and the same relay. A new setup on it would make new apps and a new relay.
+- Why: The file holds all the secrets of Fidi, and a person copies it by mail, chat or USB. So a password must protect it.
+- Why: A password that a person chooses is often weak. A random password of 100 bits cannot be guessed.
+- Why: Argon2id makes each password guess slow and expensive in memory. GCM detects a changed file.
+- Why: A value in the `.env` file of the data folder wins over `settings.env`. An old value there would hide the imported value.
+- Why: The relay refuses a computer ID that a person removed. A new ID lets a removed computer join again.
+- Effect: The dialog client has `ChooseFileToOpen` and `ChooseFileToSave`. On macOS they use NSOpenPanel and NSSavePanel. On Linux they use GtkFileDialog.
+- Effect: The import does not remove this computer from a relay that it used before.

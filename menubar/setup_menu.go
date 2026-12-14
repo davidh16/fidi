@@ -115,6 +115,20 @@ func (bridgeMenu *BridgeMenu) addSetupMenu(menuCtx context.Context) {
 
 	setupItem.AddSeparator()
 
+	exportSettingsItem := setupItem.AddSubMenuItem(
+		"Export settings…",
+		"Save the apps and the relay in a file that a password protects, for another computer.",
+	)
+	bridgeMenu.answerMenuClicks(menuCtx, exportSettingsItem, bridgeMenu.exportSettings)
+
+	importSettingsItem := setupItem.AddSubMenuItem(
+		"Import settings…",
+		"Use the apps and the relay of a file from Export settings on this computer.",
+	)
+	bridgeMenu.answerMenuClicks(menuCtx, importSettingsItem, bridgeMenu.importSettings)
+
+	setupItem.AddSeparator()
+
 	uninstallItem := setupItem.AddSubMenuItem("Uninstall Fidi…", "Remove this computer from the relay, and delete Fidi and its data from this computer.")
 	bridgeMenu.answerMenuClicks(menuCtx, uninstallItem, bridgeMenu.ShowUninstallDialog)
 }

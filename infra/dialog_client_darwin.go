@@ -635,30 +635,46 @@ static char *runDialog(const char *dialogSpecJSON) {
 	return dialogResultJSON;
 }
 
-// chooseFolder returns the POSIX path of the chosen folder, or NULL when the person cancels. The caller frees the path.
-static char *chooseFolder(const char *panelMessage, const char *chooseButtonTitle) {
-	__block char *chosenFolderPath = NULL;
+// The kinds of file panel. They match the filePanelKind constants of dialog_client.go.
+static const int folderFilePanelKind = 0;
+static const int openFileFilePanelKind = 1;
+static const int saveFileFilePanelKind = 2;
+
+// choosePath shows an NSOpenPanel, or an NSSavePanel for saveFileFilePanelKind.
+// It returns the POSIX path of the chosen item, or NULL when the person cancels. The caller frees the path.
+static char *choosePath(int panelKind, const char *panelMessage, const char *chooseButtonTitle, const char *suggestedFileName) {
+	__block char *chosenPath = NULL;
 
 	dispatch_sync(dispatch_get_main_queue(), ^{
 		@autoreleasepool {
 			addHiddenEditMenu();
 
-			NSOpenPanel *openPanel = [NSOpenPanel openPanel];
-			openPanel.canChooseDirectories = YES;
-			openPanel.canChooseFiles = NO;
-			openPanel.allowsMultipleSelection = NO;
-			openPanel.message = [NSString stringWithUTF8String:panelMessage];
-			openPanel.prompt = [NSString stringWithUTF8String:chooseButtonTitle];
+			NSSavePanel *filePanel;
+
+			if (panelKind == saveFileFilePanelKind) {
+				filePanel = [NSSavePanel savePanel];
+				filePanel.canCreateDirectories = YES;
+				filePanel.nameFieldStringValue = [NSString stringWithUTF8String:suggestedFileName];
+			} else {
+				NSOpenPanel *openPanel = [NSOpenPanel openPanel];
+				openPanel.canChooseDirectories = panelKind == folderFilePanelKind;
+				openPanel.canChooseFiles = panelKind == openFileFilePanelKind;
+				openPanel.allowsMultipleSelection = NO;
+				filePanel = openPanel;
+			}
+
+			filePanel.message = [NSString stringWithUTF8String:panelMessage];
+			filePanel.prompt = [NSString stringWithUTF8String:chooseButtonTitle];
 
 			[NSApp activateIgnoringOtherApps:YES];
 
-			if ([openPanel runModal] == NSModalResponseOK) {
-				chosenFolderPath = strdup(openPanel.URL.path.UTF8String);
+			if ([filePanel runModal] == NSModalResponseOK) {
+				chosenPath = strdup(filePanel.URL.path.UTF8String);
 			}
 		}
 	});
 
-	return chosenFolderPath;
+	return chosenPath;
 }
 */
 import "C"
@@ -682,21 +698,24 @@ func showDialogWindow(dialogSpecJSON string) (string, error) {
 	return C.GoString(dialogResultCString), nil
 }
 
-// chooseFolderInPanel shows an NSOpenPanel for folders. It returns false when the person cancels.
-func chooseFolderInPanel(panelMessage string, chooseButtonTitle string) (string, bool, error) {
+// choosePathInPanel shows an NSOpenPanel, or an NSSavePanel for saveFileFilePanelKind. It returns false when the person cancels.
+func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
 	panelMessageCString := C.CString(panelMessage)
 	defer C.free(unsafe.Pointer(panelMessageCString))
 
 	chooseButtonTitleCString := C.CString(chooseButtonTitle)
 	defer C.free(unsafe.Pointer(chooseButtonTitleCString))
 
-	chosenFolderPath := C.chooseFolder(panelMessageCString, chooseButtonTitleCString)
-	if chosenFolderPath == nil {
+	suggestedFileNameCString := C.CString(suggestedFileName)
+	defer C.free(unsafe.Pointer(suggestedFileNameCString))
+
+	chosenPath := C.choosePath(C.int(panelKind), panelMessageCString, chooseButtonTitleCString, suggestedFileNameCString)
+	if chosenPath == nil {
 		return "", false, nil
 	}
-	defer C.free(unsafe.Pointer(chosenFolderPath))
+	defer C.free(unsafe.Pointer(chosenPath))
 
-	return C.GoString(chosenFolderPath), true, nil
+	return C.GoString(chosenPath), true, nil
 }
 
 func clipboardCopyCommand(ctx context.Context) (*exec.Cmd, error) {

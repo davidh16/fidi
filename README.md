@@ -125,6 +125,21 @@ Do the setup from the menu bar, in this order. Each step opens a dialog that tel
 
 To start Fidi at each login, choose **Open at Login** in the menu.
 
+### Another computer
+
+You do the setup above only on the first computer. To add a second computer, copy the settings to it:
+
+1. On the first computer, choose **Setup > Export settings…**, and choose a file. Fidi makes a password for the file and shows it once. Copy the password.
+2. Copy the file to the second computer. The file holds all the secrets of Fidi, so copy it only to your own computers. Send the password by another way.
+3. Install Fidi on the second computer. Choose **Setup > Import settings…**, then the file, and paste the password. Fidi restarts.
+4. On the second computer, add its projects with **Projects > Add project…**.
+
+The file holds the Linear apps, the GitHub apps and their keys, the relay, the Cloudflare token, the allowed GitHub logins and the context handoff limits. It does not hold the projects, the issues or the name of the computer.
+
+The import gives the computer a new computer ID. So a computer that you removed from the relay can join it again with an import.
+
+From a terminal, run `fidi settings export <file>` and `fidi settings import <file>`. The export prints the password. Stop Fidi before an import.
+
 ## Use
 
 - **Start work:** assign a Linear issue to an agent, or mention the agent in a comment.

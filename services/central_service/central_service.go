@@ -15,6 +15,7 @@ import (
 	issueMoveServicePackage "github.com/davidh16/fidi/services/issue_move"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
+	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
 	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 	"github.com/davidh16/fidi/validator"
@@ -24,15 +25,16 @@ import (
 const pullRequestCommentCollectionWait = 10 * time.Second
 
 type CentralService struct {
-	AgentRunService       agentRunServicePackage.AgentRunServiceInterface
-	LinearWebhookService  linearWebhookServicePackage.LinearWebhookServiceInterface
-	GithubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
-	ProjectService        projectServicePackage.ProjectServiceInterface
-	WebhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
-	GithubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
-	LinearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
-	IssueMoveService      issueMoveServicePackage.IssueMoveServiceInterface
-	UninstallService      uninstallServicePackage.UninstallServiceInterface
+	AgentRunService         agentRunServicePackage.AgentRunServiceInterface
+	LinearWebhookService    linearWebhookServicePackage.LinearWebhookServiceInterface
+	GithubWebhookService    githubWebhookServicePackage.GithubWebhookServiceInterface
+	ProjectService          projectServicePackage.ProjectServiceInterface
+	WebhookRelayService     webhookRelayServicePackage.WebhookRelayServiceInterface
+	GithubAppSetupService   githubAppSetupServicePackage.GithubAppSetupServiceInterface
+	LinearAppSetupService   linearAppSetupServicePackage.LinearAppSetupServiceInterface
+	IssueMoveService        issueMoveServicePackage.IssueMoveServiceInterface
+	UninstallService        uninstallServicePackage.UninstallServiceInterface
+	SettingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface
 }
 
 // NewCentralService builds all services. Agent runs stop when runContext ends.
@@ -147,15 +149,23 @@ func NewCentralService(
 		centralInfra.LoginItemClient,
 	)
 
+	settingsTransferService := settingsTransferServicePackage.NewSettingsTransferService(
+		inputValidator,
+		appLogger,
+		centralRepo.WebhookRelayReadRepo,
+		centralRepo.WebhookRelayWriteRepo,
+	)
+
 	return &CentralService{
-		GithubAppSetupService: githubAppSetupService,
-		LinearAppSetupService: linearAppSetupService,
-		AgentRunService:       agentRunService,
-		LinearWebhookService:  linearWebhookService,
-		GithubWebhookService:  githubWebhookService,
-		ProjectService:        projectService,
-		WebhookRelayService:   webhookRelayService,
-		IssueMoveService:      issueMoveService,
-		UninstallService:      uninstallService,
+		GithubAppSetupService:   githubAppSetupService,
+		LinearAppSetupService:   linearAppSetupService,
+		AgentRunService:         agentRunService,
+		LinearWebhookService:    linearWebhookService,
+		GithubWebhookService:    githubWebhookService,
+		ProjectService:          projectService,
+		WebhookRelayService:     webhookRelayService,
+		IssueMoveService:        issueMoveService,
+		UninstallService:        uninstallService,
+		SettingsTransferService: settingsTransferService,
 	}, nil
 }

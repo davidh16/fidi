@@ -12,8 +12,10 @@ static const int dialogContentWidth = 440;
 // GtkDialogRequest carries one dialog from the calling thread to the GTK thread, and its result back.
 typedef struct {
 	const char *dialogSpecJSON;
+	int panelKind;
 	const char *panelTitle;
 	const char *chooseButtonTitle;
+	const char *suggestedFileName;
 	char *resultText;
 	gboolean done;
 	GMutex mutex;
@@ -709,26 +711,49 @@ static gboolean showDialogOnGtkThread(gpointer dialogRequestPointer) {
 	return G_SOURCE_REMOVE;
 }
 
-static void finishFolderChoice(GObject *folderDialog, GAsyncResult *folderResult, gpointer dialogRequestPointer) {
-	GFile *chosenFolder = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(folderDialog), folderResult, NULL);
-	char *chosenFolderPath = NULL;
+// The kinds of file panel. They match the filePanelKind constants of dialog_client.go.
+static const int folderFilePanelKind = 0;
+static const int openFileFilePanelKind = 1;
+static const int saveFileFilePanelKind = 2;
 
-	if (chosenFolder != NULL) {
-		chosenFolderPath = g_file_get_path(chosenFolder);
-		g_object_unref(chosenFolder);
+static void finishPathChoice(GObject *fileDialog, GAsyncResult *fileDialogResult, gpointer dialogRequestPointer) {
+	GtkDialogRequest *dialogRequest = dialogRequestPointer;
+	GFile *chosenFile;
+
+	if (dialogRequest->panelKind == saveFileFilePanelKind) {
+		chosenFile = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(fileDialog), fileDialogResult, NULL);
+	} else if (dialogRequest->panelKind == openFileFilePanelKind) {
+		chosenFile = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(fileDialog), fileDialogResult, NULL);
+	} else {
+		chosenFile = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(fileDialog), fileDialogResult, NULL);
 	}
 
-	g_object_unref(folderDialog);
-	finishDialogRequest(dialogRequestPointer, chosenFolderPath);
+	char *chosenPath = NULL;
+
+	if (chosenFile != NULL) {
+		chosenPath = g_file_get_path(chosenFile);
+		g_object_unref(chosenFile);
+	}
+
+	g_object_unref(fileDialog);
+	finishDialogRequest(dialogRequest, chosenPath);
 }
 
-static gboolean chooseFolderOnGtkThread(gpointer dialogRequestPointer) {
+static gboolean choosePathOnGtkThread(gpointer dialogRequestPointer) {
 	GtkDialogRequest *dialogRequest = dialogRequestPointer;
 
-	GtkFileDialog *folderDialog = gtk_file_dialog_new();
-	gtk_file_dialog_set_title(folderDialog, dialogRequest->panelTitle);
-	gtk_file_dialog_set_accept_label(folderDialog, dialogRequest->chooseButtonTitle);
-	gtk_file_dialog_select_folder(folderDialog, NULL, NULL, finishFolderChoice, dialogRequest);
+	GtkFileDialog *fileDialog = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(fileDialog, dialogRequest->panelTitle);
+	gtk_file_dialog_set_accept_label(fileDialog, dialogRequest->chooseButtonTitle);
+
+	if (dialogRequest->panelKind == saveFileFilePanelKind) {
+		gtk_file_dialog_set_initial_name(fileDialog, dialogRequest->suggestedFileName);
+		gtk_file_dialog_save(fileDialog, NULL, NULL, finishPathChoice, dialogRequest);
+	} else if (dialogRequest->panelKind == openFileFilePanelKind) {
+		gtk_file_dialog_open(fileDialog, NULL, NULL, finishPathChoice, dialogRequest);
+	} else {
+		gtk_file_dialog_select_folder(fileDialog, NULL, NULL, finishPathChoice, dialogRequest);
+	}
 
 	return G_SOURCE_REMOVE;
 }
@@ -740,13 +765,15 @@ static char *runGtkDialog(const char *dialogSpecJSON) {
 	return sendToGtkThread(&dialogRequest, showDialogOnGtkThread);
 }
 
-// chooseGtkFolder returns the path of the chosen folder, or NULL when the person cancels.
-static char *chooseGtkFolder(const char *panelTitle, const char *chooseButtonTitle) {
+// chooseGtkPath returns the path of the chosen item, or NULL when the person cancels.
+static char *chooseGtkPath(int panelKind, const char *panelTitle, const char *chooseButtonTitle, const char *suggestedFileName) {
 	GtkDialogRequest dialogRequest = {0};
+	dialogRequest.panelKind = panelKind;
 	dialogRequest.panelTitle = panelTitle;
 	dialogRequest.chooseButtonTitle = chooseButtonTitle;
+	dialogRequest.suggestedFileName = suggestedFileName;
 
-	return sendToGtkThread(&dialogRequest, chooseFolderOnGtkThread);
+	return sendToGtkThread(&dialogRequest, choosePathOnGtkThread);
 }
 */
 import "C"
@@ -808,8 +835,8 @@ func showDialogWindow(dialogSpecJSON string) (string, error) {
 	return C.GoString(dialogResultCString), nil
 }
 
-// chooseFolderInPanel shows the GTK folder dialog. It returns false when the person cancels.
-func chooseFolderInPanel(panelMessage string, chooseButtonTitle string) (string, bool, error) {
+// choosePathInPanel shows the GTK file dialog of panelKind. It returns false when the person cancels.
+func choosePathInPanel(panelKind filePanelKind, panelMessage string, chooseButtonTitle string, suggestedFileName string) (string, bool, error) {
 	if err := startGtk(); err != nil {
 		return "", false, err
 	}
@@ -822,13 +849,16 @@ func chooseFolderInPanel(panelMessage string, chooseButtonTitle string) (string,
 	chooseButtonTitleCString := C.CString(chooseButtonTitle)
 	defer C.free(unsafe.Pointer(chooseButtonTitleCString))
 
-	chosenFolderPath := C.chooseGtkFolder(panelTitleCString, chooseButtonTitleCString)
-	if chosenFolderPath == nil {
+	suggestedFileNameCString := C.CString(suggestedFileName)
+	defer C.free(unsafe.Pointer(suggestedFileNameCString))
+
+	chosenPath := C.chooseGtkPath(C.int(panelKind), panelTitleCString, chooseButtonTitleCString, suggestedFileNameCString)
+	if chosenPath == nil {
 		return "", false, nil
 	}
-	defer C.g_free(C.gpointer(chosenFolderPath))
+	defer C.g_free(C.gpointer(chosenPath))
 
-	return C.GoString(chosenFolderPath), true, nil
+	return C.GoString(chosenPath), true, nil
 }
 
 // clipboardCopyCommand returns wl-copy on Wayland, or xclip on X11.

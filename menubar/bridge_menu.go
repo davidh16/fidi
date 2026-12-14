@@ -14,6 +14,7 @@ import (
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	projectServicePackage "github.com/davidh16/fidi/services/project"
+	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
 	uninstallServicePackage "github.com/davidh16/fidi/services/uninstall"
 	webhookRelayServicePackage "github.com/davidh16/fidi/services/webhook_relay"
 )
@@ -28,21 +29,22 @@ const bridgeMenuReadTimeout = 2 * time.Second
 
 // BridgeMenu shows the state of the bridge in the macOS menu bar, or in the tray of a Linux desktop.
 type BridgeMenu struct {
-	agentRunService       agentRunServicePackage.AgentRunServiceInterface
-	projectService        projectServicePackage.ProjectServiceInterface
-	webhookRelayService   webhookRelayServicePackage.WebhookRelayServiceInterface
-	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface
-	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface
-	githubWebhookService  githubWebhookServicePackage.GithubWebhookServiceInterface
-	uninstallService      uninstallServicePackage.UninstallServiceInterface
-	webhookRelayClient    *infra.WebhookRelayClient
-	dialogClient          infra.DialogClientInterface
-	loginItemClient       infra.LoginItemClientInterface
-	appLogger             *logger.Logger
-	quitBridge            func()
-	restartBridge         func()
-	uninstallBridge       func()
-	projectMenu           *projectMenu
+	agentRunService         agentRunServicePackage.AgentRunServiceInterface
+	projectService          projectServicePackage.ProjectServiceInterface
+	webhookRelayService     webhookRelayServicePackage.WebhookRelayServiceInterface
+	githubAppSetupService   githubAppSetupServicePackage.GithubAppSetupServiceInterface
+	linearAppSetupService   linearAppSetupServicePackage.LinearAppSetupServiceInterface
+	githubWebhookService    githubWebhookServicePackage.GithubWebhookServiceInterface
+	uninstallService        uninstallServicePackage.UninstallServiceInterface
+	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface
+	webhookRelayClient      *infra.WebhookRelayClient
+	dialogClient            infra.DialogClientInterface
+	loginItemClient         infra.LoginItemClientInterface
+	appLogger               *logger.Logger
+	quitBridge              func()
+	restartBridge           func()
+	uninstallBridge         func()
+	projectMenu             *projectMenu
 	// setupDialogMutex is held while the dialogs of a setup are open. A click while it is held does nothing.
 	setupDialogMutex sync.Mutex
 }
@@ -59,6 +61,7 @@ func NewBridgeMenu(
 	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
 	webhookRelayClient *infra.WebhookRelayClient,
 	uninstallService uninstallServicePackage.UninstallServiceInterface,
+	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface,
 	dialogClient infra.DialogClientInterface,
 	loginItemClient infra.LoginItemClientInterface,
 	appLogger *logger.Logger,
@@ -67,20 +70,21 @@ func NewBridgeMenu(
 	uninstallBridge func(),
 ) *BridgeMenu {
 	return &BridgeMenu{
-		agentRunService:       agentRunService,
-		projectService:        projectService,
-		webhookRelayService:   webhookRelayService,
-		githubAppSetupService: githubAppSetupService,
-		linearAppSetupService: linearAppSetupService,
-		githubWebhookService:  githubWebhookService,
-		uninstallService:      uninstallService,
-		webhookRelayClient:    webhookRelayClient,
-		dialogClient:          dialogClient,
-		loginItemClient:       loginItemClient,
-		appLogger:             appLogger,
-		quitBridge:            quitBridge,
-		restartBridge:         restartBridge,
-		uninstallBridge:       uninstallBridge,
+		agentRunService:         agentRunService,
+		projectService:          projectService,
+		webhookRelayService:     webhookRelayService,
+		githubAppSetupService:   githubAppSetupService,
+		linearAppSetupService:   linearAppSetupService,
+		githubWebhookService:    githubWebhookService,
+		uninstallService:        uninstallService,
+		settingsTransferService: settingsTransferService,
+		webhookRelayClient:      webhookRelayClient,
+		dialogClient:            dialogClient,
+		loginItemClient:         loginItemClient,
+		appLogger:               appLogger,
+		quitBridge:              quitBridge,
+		restartBridge:           restartBridge,
+		uninstallBridge:         uninstallBridge,
 	}
 }
 

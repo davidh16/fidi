@@ -98,3 +98,14 @@ func ComputerNameFromHostname(hostname string) string {
 
 	return computerName
 }
+
+// ForgetComputerId removes the ID of this computer. LoadComputerIdentity then makes a new ID. The name stays.
+func ForgetComputerId() error {
+	if err := SaveBridgeSettings(map[string]string{computerIdSettingName: ""}); err != nil {
+		return fmt.Errorf("remove the ID of this computer: %w", err)
+	}
+
+	os.Setenv(computerIdSettingName, "")
+
+	return nil
+}

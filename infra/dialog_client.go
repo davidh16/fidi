@@ -51,6 +51,15 @@ const (
 	CodeDialogSymbolEnum    DialogSymbolEnum = "code"
 )
 
+// filePanelKind says what a system file panel chooses. The C code of each system uses the same numbers.
+type filePanelKind int
+
+const (
+	folderFilePanelKind   filePanelKind = 0
+	openFileFilePanelKind filePanelKind = 1
+	saveFileFilePanelKind filePanelKind = 2
+)
+
 // Dialog is one dialog: a title, then its blocks from top to bottom, then the input and the buttons.
 type Dialog struct {
 	Title  string
@@ -153,6 +162,8 @@ type DialogNumberRange struct {
 
 type DialogClientInterface interface {
 	ChooseFolder(ctx context.Context, dialog Dialog) (string, error)
+	ChooseFileToOpen(ctx context.Context, dialog Dialog) (string, error)
+	ChooseFileToSave(ctx context.Context, dialog Dialog, suggestedFileName string) (string, error)
 	AskForText(ctx context.Context, dialog Dialog, textField DialogTextField) (string, error)
 	AskForSecretText(ctx context.Context, dialog Dialog, textField DialogTextField) (string, error)
 	AskForNumber(ctx context.Context, dialog Dialog, numberRange DialogNumberRange) (int, error)
@@ -178,15 +189,7 @@ func (dialogClient *DialogClient) ChooseFolder(ctx context.Context, dialog Dialo
 		return "", err
 	}
 
-	panelMessageParts := []string{dialog.Title}
-
-	for _, dialogBlock := range dialog.Blocks {
-		if dialogBlock.Text != "" {
-			panelMessageParts = append(panelMessageParts, dialogBlock.Text)
-		}
-	}
-
-	chosenFolderPath, folderChosen, err := chooseFolderInPanel(strings.Join(panelMessageParts, "\n"), confirmButtonTitleOfDialog(dialog))
+	chosenFolderPath, folderChosen, err := choosePathInPanel(folderFilePanelKind, filePanelMessageOfDialog(dialog), confirmButtonTitleOfDialog(dialog), "")
 	if err != nil {
 		return "", err
 	}
@@ -196,6 +199,44 @@ func (dialogClient *DialogClient) ChooseFolder(ctx context.Context, dialog Dialo
 	}
 
 	return strings.TrimSuffix(chosenFolderPath, "/") + "/", nil
+}
+
+// ChooseFileToOpen returns the path of a file that exists.
+// The panel shows the title and the text blocks of the dialog as its message.
+func (dialogClient *DialogClient) ChooseFileToOpen(ctx context.Context, dialog Dialog) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	chosenFilePath, fileChosen, err := choosePathInPanel(openFileFilePanelKind, filePanelMessageOfDialog(dialog), confirmButtonTitleOfDialog(dialog), "")
+	if err != nil {
+		return "", err
+	}
+
+	if !fileChosen {
+		return "", ErrDialogCanceled
+	}
+
+	return chosenFilePath, nil
+}
+
+// ChooseFileToSave returns the path of a new file, or of a file that the person agreed to replace. The name field starts with suggestedFileName.
+// The panel shows the title and the text blocks of the dialog as its message.
+func (dialogClient *DialogClient) ChooseFileToSave(ctx context.Context, dialog Dialog, suggestedFileName string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	chosenFilePath, fileChosen, err := choosePathInPanel(saveFileFilePanelKind, filePanelMessageOfDialog(dialog), confirmButtonTitleOfDialog(dialog), suggestedFileName)
+	if err != nil {
+		return "", err
+	}
+
+	if !fileChosen {
+		return "", ErrDialogCanceled
+	}
+
+	return chosenFilePath, nil
 }
 
 // AskForText returns the trimmed text of the field.
@@ -345,6 +386,19 @@ func runDialog(ctx context.Context, dialog Dialog, dialogInput dialogInputSpec, 
 	}
 
 	return dialogResult, nil
+}
+
+// filePanelMessageOfDialog joins the title and the text blocks of dialog, one on each line.
+func filePanelMessageOfDialog(dialog Dialog) string {
+	panelMessageParts := []string{dialog.Title}
+
+	for _, dialogBlock := range dialog.Blocks {
+		if dialogBlock.Text != "" {
+			panelMessageParts = append(panelMessageParts, dialogBlock.Text)
+		}
+	}
+
+	return strings.Join(panelMessageParts, "\n")
 }
 
 func confirmButtonTitleOfDialog(dialog Dialog) string {

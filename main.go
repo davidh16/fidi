@@ -346,6 +346,7 @@ func main() {
 			centralService.GithubWebhookService,
 			webhookRelayClient,
 			centralService.UninstallService,
+			centralService.SettingsTransferService,
 			infra.NewDialogClient(),
 			centralInfra.LoginItemClient,
 			appLogger,

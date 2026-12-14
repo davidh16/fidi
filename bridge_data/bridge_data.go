@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -130,6 +131,38 @@ func SaveBridgeSettings(settingValuesByName map[string]string) error {
 	}
 
 	return nil
+}
+
+// RemoveSettingsFromDataFolderEnvFile deletes the lines of settingNames from the .env file in the data folder. It keeps the other lines and the comments.
+// A missing file is no error.
+func RemoveSettingsFromDataFolderEnvFile(settingNames []string) error {
+	bridgeDataFolderPath, err := BridgeDataFolderPath()
+	if err != nil {
+		return err
+	}
+
+	envFilePath := filepath.Join(bridgeDataFolderPath, ".env")
+
+	envFileText, err := os.ReadFile(envFilePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("read the .env file: %w", err)
+	}
+
+	keptEnvLines := []string{}
+
+	for _, envLine := range strings.Split(string(envFileText), "\n") {
+		envLineSettingName, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(envLine), "export "), "=")
+
+		if !slices.Contains(settingNames, strings.TrimSpace(envLineSettingName)) {
+			keptEnvLines = append(keptEnvLines, envLine)
+		}
+	}
+
+	return os.WriteFile(envFilePath, []byte(strings.Join(keptEnvLines, "\n")), 0o600)
 }
 
 // LoadLoginShellPath sets PATH to the PATH of the login shell of the person.
