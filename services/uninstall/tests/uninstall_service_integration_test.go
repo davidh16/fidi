@@ -94,7 +94,13 @@ func newUninstallTestService(t *testing.T, fakeRelayService *fakeWebhookRelaySer
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 
-	return uninstallServicePackage.NewUninstallService(testDependencies.InputValidator, testDependencies.AppLogger, fakeRelayService, fakeLoginItem)
+	return uninstallServicePackage.NewUninstallService(
+		testDependencies.InputValidator,
+		testDependencies.AppLogger,
+		fakeRelayService,
+		fakeLoginItem,
+		infra.NewBridgeSettingsClient(),
+	)
 }
 
 func TestGetUninstallState_Success_WhenThisComputerIsTheLastOne(t *testing.T) {

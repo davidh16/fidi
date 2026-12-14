@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
@@ -79,6 +80,7 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 		testDependencies.CentralRepo.PullRequestWriteRepo,
 		testDependencies.CentralRepo.AgentSessionReadRepo,
 		fakeAgentRunService,
+		infra.NewBridgeSettingsClient(),
 		testCommentCollectionWait,
 	)
 

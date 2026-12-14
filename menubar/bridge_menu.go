@@ -37,7 +37,6 @@ type BridgeMenu struct {
 	githubWebhookService    githubWebhookServicePackage.GithubWebhookServiceInterface
 	uninstallService        uninstallServicePackage.UninstallServiceInterface
 	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface
-	webhookRelayClient      *infra.WebhookRelayClient
 	dialogClient            infra.DialogClientInterface
 	loginItemClient         infra.LoginItemClientInterface
 	appLogger               *logger.Logger
@@ -49,7 +48,6 @@ type BridgeMenu struct {
 	setupDialogMutex sync.Mutex
 }
 
-// NewBridgeMenu takes a nil webhookRelayClient when no relay is set up.
 // quitBridge starts the shutdown of the bridge, and restartBridge starts it again after the shutdown.
 // uninstallBridge starts the shutdown, and deletes the files of Fidi after it.
 func NewBridgeMenu(
@@ -59,7 +57,6 @@ func NewBridgeMenu(
 	githubAppSetupService githubAppSetupServicePackage.GithubAppSetupServiceInterface,
 	linearAppSetupService linearAppSetupServicePackage.LinearAppSetupServiceInterface,
 	githubWebhookService githubWebhookServicePackage.GithubWebhookServiceInterface,
-	webhookRelayClient *infra.WebhookRelayClient,
 	uninstallService uninstallServicePackage.UninstallServiceInterface,
 	settingsTransferService settingsTransferServicePackage.SettingsTransferServiceInterface,
 	dialogClient infra.DialogClientInterface,
@@ -78,7 +75,6 @@ func NewBridgeMenu(
 		githubWebhookService:    githubWebhookService,
 		uninstallService:        uninstallService,
 		settingsTransferService: settingsTransferService,
-		webhookRelayClient:      webhookRelayClient,
 		dialogClient:            dialogClient,
 		loginItemClient:         loginItemClient,
 		appLogger:               appLogger,
@@ -189,17 +185,18 @@ func (bridgeMenu *BridgeMenu) readBridgeMenuState(menuCtx context.Context) *Brid
 		ReadAt:                       time.Now(),
 	}
 
-	if bridgeMenu.webhookRelayClient != nil {
+	webhookRelayConnectionState := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState()
+
+	if webhookRelayConnectionState.RelayIsSetUp {
 		bridgeMenuState.WebhookRelayState = ConnectingWebhookRelayStateEnum
 
-		if bridgeMenu.webhookRelayClient.IsConnected() {
+		if webhookRelayConnectionState.IsConnected {
 			bridgeMenuState.WebhookRelayState = ConnectedWebhookRelayStateEnum
 		}
 
-		relayRefusal := bridgeMenu.webhookRelayClient.RelayRefusal()
-		if relayRefusal != nil {
+		if webhookRelayConnectionState.IsRefused {
 			bridgeMenuState.WebhookRelayState = RefusedWebhookRelayStateEnum
-			bridgeMenuState.WebhookRelayRefusalReason = relayRefusal.RefusalReason
+			bridgeMenuState.WebhookRelayRefusalReason = webhookRelayConnectionState.RefusalReason
 		}
 	}
 

@@ -2,7 +2,6 @@ package central_service
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"github.com/davidh16/fidi/infra"
@@ -60,6 +59,8 @@ func NewCentralService(
 		centralInfra.AgentCLIClient,
 		centralInfra.LinearClientRegistry,
 		centralInfra.GithubAppClientRegistry,
+		centralInfra.AgentGithubLoginClient,
+		centralInfra.BridgeSettingsClient,
 	)
 	if err != nil {
 		return nil, err
@@ -95,6 +96,7 @@ func NewCentralService(
 		centralRepo.PullRequestWriteRepo,
 		centralRepo.AgentSessionReadRepo,
 		agentRunService,
+		centralInfra.BridgeSettingsClient,
 		pullRequestCommentCollectionWait,
 	)
 
@@ -112,23 +114,26 @@ func NewCentralService(
 		centralRepo.WebhookRelayReadRepo,
 		centralRepo.WebhookRelayWriteRepo,
 		centralInfra.CloudflareClient,
+		centralInfra.WebhookRelayClient,
 		centralInfra.WebhookRelayComputersClient,
 		centralInfra.GithubAppClientRegistry,
 		centralRepo.ProjectReadRepo,
 		centralRepo.ProjectWriteRepo,
-		os.Getenv("GITHUB_WEBHOOK_SECRET"),
+		centralInfra.BridgeSettingsClient,
 	)
 
 	githubAppSetupService := githubAppSetupServicePackage.NewGithubAppSetupService(
 		inputValidator,
 		appLogger,
 		centralInfra.GithubAppManifestClient,
+		centralInfra.BridgeSettingsClient,
 	)
 
 	linearAppSetupService := linearAppSetupServicePackage.NewLinearAppSetupService(
 		inputValidator,
 		appLogger,
 		centralInfra.LinearAppCredentialsChecker,
+		centralInfra.BridgeSettingsClient,
 	)
 
 	issueMoveService := issueMoveServicePackage.NewIssueMoveService(
@@ -147,6 +152,7 @@ func NewCentralService(
 		appLogger,
 		webhookRelayService,
 		centralInfra.LoginItemClient,
+		centralInfra.BridgeSettingsClient,
 	)
 
 	settingsTransferService := settingsTransferServicePackage.NewSettingsTransferService(
@@ -154,6 +160,7 @@ func NewCentralService(
 		appLogger,
 		centralRepo.WebhookRelayReadRepo,
 		centralRepo.WebhookRelayWriteRepo,
+		centralInfra.BridgeSettingsClient,
 	)
 
 	return &CentralService{

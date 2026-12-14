@@ -65,7 +65,7 @@ type LinearWebhookService struct {
 	receivedIssueHandoffReadRepo  receivedIssueHandoffRepo.ReceivedIssueHandoffReadRepoInterface
 	receivedIssueHandoffWriteRepo receivedIssueHandoffRepo.ReceivedIssueHandoffWriteRepoInterface
 	linearReadClient              infra.LinearClientInterface
-	linearClientRegistry          *infra.LinearClientRegistry
+	linearClientRegistry          infra.LinearClientRegistryInterface
 	agentRunService               agentRunServicePackage.AgentRunServiceInterface
 }
 
@@ -83,7 +83,7 @@ func NewLinearWebhookService(
 	receivedIssueHandoffReadRepo receivedIssueHandoffRepo.ReceivedIssueHandoffReadRepoInterface,
 	receivedIssueHandoffWriteRepo receivedIssueHandoffRepo.ReceivedIssueHandoffWriteRepoInterface,
 	linearReadClient infra.LinearClientInterface,
-	linearClientRegistry *infra.LinearClientRegistry,
+	linearClientRegistry infra.LinearClientRegistryInterface,
 	agentRunService agentRunServicePackage.AgentRunServiceInterface,
 ) *LinearWebhookService {
 	return &LinearWebhookService{

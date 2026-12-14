@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	"github.com/davidh16/fidi/services"
@@ -28,10 +27,11 @@ type UninstallServiceInterface interface {
 }
 
 type UninstallService struct {
-	inputValidator      *validator.Validator
-	appLogger           *logger.Logger
-	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface
-	loginItemClient     infra.LoginItemClientInterface
+	inputValidator       *validator.Validator
+	appLogger            *logger.Logger
+	webhookRelayService  webhookRelayServicePackage.WebhookRelayServiceInterface
+	loginItemClient      infra.LoginItemClientInterface
+	bridgeSettingsClient infra.BridgeSettingsClientInterface
 }
 
 func NewUninstallService(
@@ -39,22 +39,24 @@ func NewUninstallService(
 	appLogger *logger.Logger,
 	webhookRelayService webhookRelayServicePackage.WebhookRelayServiceInterface,
 	loginItemClient infra.LoginItemClientInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) *UninstallService {
 	return &UninstallService{
-		inputValidator:      inputValidator,
-		appLogger:           appLogger,
-		webhookRelayService: webhookRelayService,
-		loginItemClient:     loginItemClient,
+		inputValidator:       inputValidator,
+		appLogger:            appLogger,
+		webhookRelayService:  webhookRelayService,
+		loginItemClient:      loginItemClient,
+		bridgeSettingsClient: bridgeSettingsClient,
 	}
 }
 
 func (uninstallService *UninstallService) GetUninstallState(ctx context.Context) (*UninstallState, error) {
-	computerIdentity, err := bridge_data.LoadComputerIdentity()
+	computerIdentity, err := uninstallService.bridgeSettingsClient.LoadComputerIdentity()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
 
-	installedFidiPaths, err := bridge_data.InstalledFidiPaths()
+	installedFidiPaths, err := uninstallService.bridgeSettingsClient.InstalledFidiPaths()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
@@ -112,7 +114,7 @@ func (uninstallService *UninstallService) LeaveWebhookRelay(ctx context.Context,
 		return nil, nil
 	}
 
-	computerIdentity, err := bridge_data.LoadComputerIdentity()
+	computerIdentity, err := uninstallService.bridgeSettingsClient.LoadComputerIdentity()
 	if err != nil {
 		return nil, services.Internal(sentinel_errors.UninstallFailedErrCategory, err)
 	}
@@ -164,7 +166,7 @@ func (uninstallService *UninstallService) DeleteFidiFiles() []LeftOverFidiItem {
 		}
 	}
 
-	installedFidiPaths, err := bridge_data.InstalledFidiPaths()
+	installedFidiPaths, err := uninstallService.bridgeSettingsClient.InstalledFidiPaths()
 	if err != nil {
 		return append(leftOverFidiItems, LeftOverFidiItem{
 			ItemDescription: "The files of Fidi",

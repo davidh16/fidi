@@ -53,6 +53,7 @@ type SettingsTransferService struct {
 	appLogger             *logger.Logger
 	webhookRelayReadRepo  webhookRelayRepo.WebhookRelayReadRepoInterface
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface
+	bridgeSettingsClient  infra.BridgeSettingsClientInterface
 }
 
 func NewSettingsTransferService(
@@ -60,12 +61,14 @@ func NewSettingsTransferService(
 	appLogger *logger.Logger,
 	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) *SettingsTransferService {
 	return &SettingsTransferService{
 		inputValidator:        inputValidator,
 		appLogger:             appLogger,
 		webhookRelayReadRepo:  webhookRelayReadRepo,
 		webhookRelayWriteRepo: webhookRelayWriteRepo,
+		bridgeSettingsClient:  bridgeSettingsClient,
 	}
 }
 
@@ -85,7 +88,7 @@ func (settingsTransferService *SettingsTransferService) ExportSettings(ctx conte
 	}
 
 	for _, sharedSettingName := range sharedSettingNames {
-		settingValue := os.Getenv(sharedSettingName)
+		settingValue := settingsTransferService.bridgeSettingsClient.ReadSetting(sharedSettingName)
 		if settingValue != "" {
 			transferFile.SettingValuesByName[sharedSettingName] = settingValue
 		}
@@ -227,14 +230,14 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		}
 	}
 
-	if err := bridge_data.SaveBridgeSettings(importedSettingValuesByName); err != nil {
+	if err := settingsTransferService.bridgeSettingsClient.SaveBridgeSettings(importedSettingValuesByName); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
 	importResult.ImportedSettingNames = slices.Sorted(maps.Keys(importedSettingValuesByName))
 
 	// A value in the .env file of the data folder wins over the settings file, so the import removes the old value there.
-	if err := bridge_data.RemoveSettingsFromDataFolderEnvFile(importResult.ImportedSettingNames); err != nil {
+	if err := settingsTransferService.bridgeSettingsClient.RemoveSettingsFromDataFolderEnvFile(importResult.ImportedSettingNames); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 
@@ -243,7 +246,7 @@ func (settingsTransferService *SettingsTransferService) ImportSettings(ctx conte
 		os.Setenv(settingName, settingValue)
 	}
 
-	if err := bridge_data.ForgetComputerId(); err != nil {
+	if err := settingsTransferService.bridgeSettingsClient.ForgetComputerId(); err != nil {
 		return nil, services.Internal(sentinel_errors.SettingsTransferFailedErrCategory, err)
 	}
 

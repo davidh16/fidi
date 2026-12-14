@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	pullRequestModel "github.com/davidh16/fidi/models/pull_request"
@@ -72,6 +72,7 @@ type GithubWebhookService struct {
 	pullRequestWriteRepo     pullRequestRepo.PullRequestWriteRepoInterface
 	agentSessionReadRepo     agentSessionRepo.AgentSessionReadRepoInterface
 	agentRunService          agentRunServicePackage.AgentRunServiceInterface
+	bridgeSettingsClient     infra.BridgeSettingsClientInterface
 	// Empty lets no comment reach an agent.
 	allowedGithubLogins      map[string]struct{}
 	allowedGithubLoginsMutex sync.RWMutex
@@ -90,18 +91,20 @@ func NewGithubWebhookService(
 	pullRequestWriteRepo pullRequestRepo.PullRequestWriteRepoInterface,
 	agentSessionReadRepo agentSessionRepo.AgentSessionReadRepoInterface,
 	agentRunService agentRunServicePackage.AgentRunServiceInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 	pullRequestCommentCollectionWait time.Duration,
 ) *GithubWebhookService {
 	allowedGithubLogins := map[string]struct{}{}
 
 	// GITHUB_ALLOWED_LOGINS is a list of GitHub logins, such as "davidh16,octocat". Commas or spaces separate the logins.
-	for _, allowedGithubLogin := range splitGithubLogins(os.Getenv(allowedGithubLoginsSettingName)) {
+	for _, allowedGithubLogin := range splitGithubLogins(bridgeSettingsClient.ReadSetting(allowedGithubLoginsSettingName)) {
 		allowedGithubLogins[allowedGithubLogin] = struct{}{}
 	}
 
 	return &GithubWebhookService{
 		agentSessionReadRepo:     agentSessionReadRepo,
 		agentRunService:          agentRunService,
+		bridgeSettingsClient:     bridgeSettingsClient,
 		allowedGithubLogins:      allowedGithubLogins,
 		commentCollector:         newPullRequestCommentCollector(pullRequestCommentCollectionWait),
 		inputValidator:           inputValidator,
@@ -385,7 +388,7 @@ func (githubWebhookService *GithubWebhookService) SaveAllowedGithubLogins(input 
 	savedGithubLogins := slices.Sorted(maps.Keys(allowedGithubLogins))
 	allowedGithubLoginsSetting := strings.Join(savedGithubLogins, ",")
 
-	if err := bridge_data.SaveBridgeSettings(map[string]string{allowedGithubLoginsSettingName: allowedGithubLoginsSetting}); err != nil {
+	if err := githubWebhookService.bridgeSettingsClient.SaveBridgeSettings(map[string]string{allowedGithubLoginsSettingName: allowedGithubLoginsSetting}); err != nil {
 		return nil, services.Internal(sentinel_errors.AllowedGithubLoginsStorageFailedErrCategory, err)
 	}
 

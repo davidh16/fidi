@@ -7,6 +7,11 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
+type GithubAppClientRegistryInterface interface {
+	GetGithubAppClient(agentKind agentSessionModel.AgentKindEnum) (GithubAppClientInterface, error)
+	GithubAppClientsByAgentKind() map[agentSessionModel.AgentKindEnum]GithubAppClientInterface
+}
+
 type GithubAppClientRegistry struct {
 	githubAppClientsByAgentKind map[agentSessionModel.AgentKindEnum]GithubAppClientInterface
 }

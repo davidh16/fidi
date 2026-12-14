@@ -145,7 +145,7 @@ func main() {
 
 	defer sqlDatabase.Close()
 
-	centralInfra, err := infra.NewCentralInfra()
+	centralInfra, err := infra.NewCentralInfra(appLogger)
 	if err != nil {
 		appLogger.Fatal().Err(err).Msg("failed to create the infra clients")
 	}
@@ -231,44 +231,10 @@ func main() {
 
 	webhookRelay, err := centralService.WebhookRelayService.PrepareWebhookRelay(appCtx)
 	if err != nil {
-		appLogger.Fatal().Err(err).Msg("failed to read the webhook relay")
-	}
-
-	var webhookRelayClient *infra.WebhookRelayClient
-
-	if webhookRelay != nil {
-		computerIdentity, err := bridge_data.LoadComputerIdentity()
-		if err != nil {
-			appLogger.Fatal().Err(err).Msg("failed to read the identity of this computer")
-		}
-
-		listComputerProjects := func(ctx context.Context) ([]infra.ComputerProject, error) {
-			projects, err := centralService.ProjectService.ListProjects(ctx)
-			if err != nil {
-				return nil, err
-			}
-
-			computerProjects := make([]infra.ComputerProject, 0, len(projects))
-
-			for _, project := range projects {
-				computerProjects = append(computerProjects, infra.ComputerProject{
-					LinearProjectUuid: project.LinearProjectUuid,
-					GithubRepository:  project.GithubRepository,
-				})
-			}
-
-			return computerProjects, nil
-		}
-
-		webhookRelayClient = infra.NewWebhookRelayClient(
-			webhookRelay.WorkerURL,
-			webhookRelay.RelaySecret,
-			computerIdentity.ComputerId,
-			computerIdentity.ComputerName,
-			listComputerProjects,
-			centralInfra.WebhookRelayOutbox,
-			appLogger,
-		)
+		appLogger.Fatal().
+			Err(err).
+			AnErr("original_error", errors.Unwrap(err)).
+			Msg("failed to read the webhook relay")
 	}
 
 	if err := centralService.AgentRunService.ContinuePendingAgentRuns(appCtx); err != nil {
@@ -291,17 +257,17 @@ func main() {
 		relayCtx, stopWebhookRelay := context.WithCancel(appCtx)
 		defer stopWebhookRelay()
 
-		if webhookRelayClient != nil {
+		if webhookRelay != nil {
 			serverWaitGroup.Add(1)
 
 			go func() {
 				defer serverWaitGroup.Done()
 
-				webhookRelayClient.RunWebhookRelay(relayCtx, echoRouter)
+				centralInfra.WebhookRelayClient.RunWebhookRelay(relayCtx, echoRouter)
 			}()
 		}
 
-		appLogger.Info().Str("address", serverAddress).Bool("webhook_relay", webhookRelayClient != nil).Msg("bridge started")
+		appLogger.Info().Str("address", serverAddress).Bool("webhook_relay", webhookRelay != nil).Msg("bridge started")
 
 		serverFailed := false
 
@@ -354,10 +320,9 @@ func main() {
 			centralService.GithubAppSetupService,
 			centralService.LinearAppSetupService,
 			centralService.GithubWebhookService,
-			webhookRelayClient,
 			centralService.UninstallService,
 			centralService.SettingsTransferService,
-			infra.NewDialogClient(),
+			centralInfra.DialogClient,
 			centralInfra.LoginItemClient,
 			appLogger,
 			quitBridge,

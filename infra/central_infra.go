@@ -4,25 +4,30 @@ import (
 	"os"
 
 	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/logger"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
 type CentralInfra struct {
 	// LinearReadClient is one of the agent clients. Reads do not depend on the agent.
 	LinearReadClient            LinearClientInterface
-	LinearClientRegistry        *LinearClientRegistry
-	GithubAppClientRegistry     *GithubAppClientRegistry
+	LinearClientRegistry        LinearClientRegistryInterface
+	GithubAppClientRegistry     GithubAppClientRegistryInterface
 	GithubAppManifestClient     GithubAppManifestClientInterface
 	LinearAppCredentialsChecker LinearAppCredentialsCheckerInterface
 	GitClient                   GitClientInterface
 	AgentCLIClient              AgentCLIClientInterface
 	CloudflareClient            CloudflareClientInterface
 	WebhookRelayOutbox          *WebhookRelayOutbox
+	WebhookRelayClient          WebhookRelayClientInterface
 	WebhookRelayComputersClient WebhookRelayComputersClientInterface
+	DialogClient                DialogClientInterface
 	LoginItemClient             LoginItemClientInterface
+	AgentGithubLoginClient      AgentGithubLoginClientInterface
+	BridgeSettingsClient        BridgeSettingsClientInterface
 }
 
-func NewCentralInfra() (*CentralInfra, error) {
+func NewCentralInfra(appLogger *logger.Logger) (*CentralInfra, error) {
 	linearClientsByAgentKind := map[agentSessionModel.AgentKindEnum]LinearClientInterface{}
 
 	claudeClientId := os.Getenv("LINEAR_CLAUDE_CLIENT_ID")
@@ -67,6 +72,8 @@ func NewCentralInfra() (*CentralInfra, error) {
 		}
 	}
 
+	webhookRelayOutbox := NewWebhookRelayOutbox()
+
 	return &CentralInfra{
 		LinearReadClient:            linearReadClient,
 		LinearClientRegistry:        NewLinearClientRegistry(linearClientsByAgentKind),
@@ -76,8 +83,12 @@ func NewCentralInfra() (*CentralInfra, error) {
 		GitClient:                   NewGitClient(),
 		AgentCLIClient:              NewAgentCLIClient("claude", "codex"),
 		CloudflareClient:            NewCloudflareClient(CloudflareAPIBaseURL),
-		WebhookRelayOutbox:          NewWebhookRelayOutbox(),
+		WebhookRelayOutbox:          webhookRelayOutbox,
+		WebhookRelayClient:          NewWebhookRelayClient(webhookRelayOutbox, appLogger),
 		WebhookRelayComputersClient: NewWebhookRelayComputersClient(),
+		DialogClient:                NewDialogClient(),
 		LoginItemClient:             NewLoginItemClient(),
+		AgentGithubLoginClient:      NewAgentGithubLoginClient(),
+		BridgeSettingsClient:        NewBridgeSettingsClient(),
 	}, nil
 }

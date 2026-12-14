@@ -11,7 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
@@ -30,6 +29,8 @@ const webhookRelayWorkerName = "coding-agent-bridge-relay"
 
 // The setting that holds the Cloudflare API token.
 const cloudflareAPITokenSettingName = "CLOUDFLARE_API_TOKEN"
+
+const githubWebhookSecretSettingName = "GITHUB_WEBHOOK_SECRET"
 
 // CloudflareAPITokenPageURL opens the Cloudflare page that creates an API token, with the permissions of the relay filled in.
 const CloudflareAPITokenPageURL = "https://dash.cloudflare.com/profile/api-tokens" +
@@ -79,7 +80,10 @@ type WebhookRelayServiceInterface interface {
 	// SetUpWebhookRelay deploys the relay Worker, stores it, and points the GitHub Apps at it.
 	SetUpWebhookRelay(ctx context.Context, input *SetUpWebhookRelayInput) (*SetUpWebhookRelayResult, error)
 	// PrepareWebhookRelay returns the stored relay, or nil. It deploys the Worker again when its code or its secrets changed.
+	// It then gives the relay client the stored relay and the identity of this computer.
 	PrepareWebhookRelay(ctx context.Context) (*webhookRelayModel.WebhookRelay, error)
+	// GetWebhookRelayConnectionState returns the state of the connection of this computer to the relay.
+	GetWebhookRelayConnectionState() *WebhookRelayConnectionState
 	// GetWebhookRelayAddresses returns the addresses of the stored relay, or nil when no relay is set up.
 	GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error)
 	// ConnectGithubRepositoryToRelay points the webhook of the project of the repository at the relay, and stores whether it worked.
@@ -103,25 +107,28 @@ type WebhookRelayService struct {
 	webhookRelayReadRepo        webhookRelayRepo.WebhookRelayReadRepoInterface
 	webhookRelayWriteRepo       webhookRelayRepo.WebhookRelayWriteRepoInterface
 	cloudflareClient            infra.CloudflareClientInterface
+	webhookRelayClient          infra.WebhookRelayClientInterface
 	webhookRelayComputersClient infra.WebhookRelayComputersClientInterface
-	githubAppClientRegistry     *infra.GithubAppClientRegistry
+	githubAppClientRegistry     infra.GithubAppClientRegistryInterface
 	projectReadRepo             projectRepo.ProjectReadRepoInterface
 	projectWriteRepo            projectRepo.ProjectWriteRepoInterface
+	bridgeSettingsClient        infra.BridgeSettingsClientInterface
 	githubWebhookSecret         string
 }
 
-// NewWebhookRelayService takes the agents that have a Linear app, for the Linear webhook addresses.
+// NewWebhookRelayService reads GITHUB_WEBHOOK_SECRET once, for the repository webhooks.
 func NewWebhookRelayService(
 	inputValidator *validator.Validator,
 	appLogger *logger.Logger,
 	webhookRelayReadRepo webhookRelayRepo.WebhookRelayReadRepoInterface,
 	webhookRelayWriteRepo webhookRelayRepo.WebhookRelayWriteRepoInterface,
 	cloudflareClient infra.CloudflareClientInterface,
+	webhookRelayClient infra.WebhookRelayClientInterface,
 	webhookRelayComputersClient infra.WebhookRelayComputersClientInterface,
-	githubAppClientRegistry *infra.GithubAppClientRegistry,
+	githubAppClientRegistry infra.GithubAppClientRegistryInterface,
 	projectReadRepo projectRepo.ProjectReadRepoInterface,
 	projectWriteRepo projectRepo.ProjectWriteRepoInterface,
-	githubWebhookSecret string,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) *WebhookRelayService {
 	return &WebhookRelayService{
 		inputValidator:              inputValidator,
@@ -129,11 +136,13 @@ func NewWebhookRelayService(
 		webhookRelayReadRepo:        webhookRelayReadRepo,
 		webhookRelayWriteRepo:       webhookRelayWriteRepo,
 		cloudflareClient:            cloudflareClient,
+		webhookRelayClient:          webhookRelayClient,
 		webhookRelayComputersClient: webhookRelayComputersClient,
 		githubAppClientRegistry:     githubAppClientRegistry,
 		projectReadRepo:             projectReadRepo,
 		projectWriteRepo:            projectWriteRepo,
-		githubWebhookSecret:         githubWebhookSecret,
+		bridgeSettingsClient:        bridgeSettingsClient,
+		githubWebhookSecret:         bridgeSettingsClient.ReadSetting(githubWebhookSecretSettingName),
 	}
 }
 
@@ -168,7 +177,7 @@ func (webhookRelayService *WebhookRelayService) SetUpWebhookRelay(ctx context.Co
 		return nil, err
 	}
 
-	if err := bridge_data.SaveBridgeSettings(map[string]string{cloudflareAPITokenSettingName: input.CloudflareAPIToken}); err != nil {
+	if err := webhookRelayService.bridgeSettingsClient.SaveBridgeSettings(map[string]string{cloudflareAPITokenSettingName: input.CloudflareAPIToken}); err != nil {
 		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
 	}
 
@@ -214,28 +223,55 @@ func (webhookRelayService *WebhookRelayService) PrepareWebhookRelay(ctx context.
 		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, err)
 	}
 
-	if webhookRelay == nil || webhookRelay.WorkerDeployHash == webhookRelayWorkerDeployHash(webhookRelayWorkerSecretBindings(webhookRelay)) {
-		return webhookRelay, nil
+	if webhookRelay == nil {
+		return nil, nil
 	}
 
 	// A failed update keeps the old Worker.
-	cloudflareAPIToken := os.Getenv(cloudflareAPITokenSettingName)
-	if cloudflareAPIToken == "" {
-		webhookRelayService.appLogger.Warn().Msg("the webhook relay has new code or secrets, but the bridge has no Cloudflare API token; set up the relay again")
-		return webhookRelay, nil
+	if webhookRelay.WorkerDeployHash != webhookRelayWorkerDeployHash(webhookRelayService.webhookRelayWorkerSecretBindings(webhookRelay)) {
+		cloudflareAPIToken := webhookRelayService.bridgeSettingsClient.ReadSetting(cloudflareAPITokenSettingName)
+
+		if cloudflareAPIToken == "" {
+			webhookRelayService.appLogger.Warn().Msg("the webhook relay has new code or secrets, but the bridge has no Cloudflare API token; set up the relay again")
+		} else if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareAPIToken, webhookRelay); err != nil {
+			webhookRelayService.appLogger.Warn().
+				Err(err).
+				Msg("failed to deploy the new code and secrets of the webhook relay, the old ones stay")
+		} else {
+			webhookRelayService.appLogger.Info().Msg("new code and secrets of the webhook relay deployed")
+		}
 	}
 
-	if err := webhookRelayService.deployWebhookRelayWorker(ctx, cloudflareAPIToken, webhookRelay); err != nil {
-		webhookRelayService.appLogger.Warn().
-			Err(err).
-			Msg("failed to deploy the new code and secrets of the webhook relay, the old ones stay")
-
-		return webhookRelay, nil
+	computerIdentity, err := webhookRelayService.bridgeSettingsClient.LoadComputerIdentity()
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.WebhookRelayStorageFailedErrCategory, fmt.Errorf("read the identity of this computer: %w", err))
 	}
 
-	webhookRelayService.appLogger.Info().Msg("new code and secrets of the webhook relay deployed")
+	webhookRelayService.webhookRelayClient.PrepareWebhookRelayConnection(&infra.WebhookRelayConnectionSettings{
+		RelayURL:             webhookRelay.WorkerURL,
+		RelaySecret:          webhookRelay.RelaySecret,
+		ComputerId:           computerIdentity.ComputerId,
+		ComputerName:         computerIdentity.ComputerName,
+		ListComputerProjects: webhookRelayService.listComputerProjects,
+	})
 
 	return webhookRelay, nil
+}
+
+func (webhookRelayService *WebhookRelayService) GetWebhookRelayConnectionState() *WebhookRelayConnectionState {
+	webhookRelayConnectionState := &WebhookRelayConnectionState{
+		RelayIsSetUp: webhookRelayService.webhookRelayClient.IsPrepared(),
+		IsConnected:  webhookRelayService.webhookRelayClient.IsConnected(),
+		ComputerId:   webhookRelayService.webhookRelayClient.ComputerId(),
+	}
+
+	relayRefusal := webhookRelayService.webhookRelayClient.RelayRefusal()
+	if relayRefusal != nil {
+		webhookRelayConnectionState.IsRefused = true
+		webhookRelayConnectionState.RefusalReason = relayRefusal.RefusalReason
+	}
+
+	return webhookRelayConnectionState
 }
 
 func (webhookRelayService *WebhookRelayService) GetWebhookRelayAddresses(ctx context.Context) (*WebhookRelayAddresses, error) {
@@ -502,7 +538,7 @@ func (webhookRelayService *WebhookRelayService) DeleteWebhookRelay(ctx context.C
 		}
 	}
 
-	cloudflareAPIToken := os.Getenv(cloudflareAPITokenSettingName)
+	cloudflareAPIToken := webhookRelayService.bridgeSettingsClient.ReadSetting(cloudflareAPITokenSettingName)
 
 	if cloudflareAPIToken == "" {
 		deleteResult.LeftOverItems = append(deleteResult.LeftOverItems, LeftOverRelayItem{
@@ -531,6 +567,25 @@ func (webhookRelayService *WebhookRelayService) DeleteWebhookRelay(ctx context.C
 }
 
 // setGithubRepositoryWebhook tries the GitHub App of each agent in a fixed order.
+// listComputerProjects returns the projects of this computer for the relay client.
+func (webhookRelayService *WebhookRelayService) listComputerProjects(ctx context.Context) ([]infra.ComputerProject, error) {
+	projects, err := webhookRelayService.projectReadRepo.ListProjects(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.ProjectStorageFailedErrCategory, err)
+	}
+
+	computerProjects := make([]infra.ComputerProject, 0, len(projects))
+
+	for _, project := range projects {
+		computerProjects = append(computerProjects, infra.ComputerProject{
+			LinearProjectUuid: project.LinearProjectUuid,
+			GithubRepository:  project.GithubRepository,
+		})
+	}
+
+	return computerProjects, nil
+}
+
 func (webhookRelayService *WebhookRelayService) setGithubRepositoryWebhook(ctx context.Context, githubRepository string, githubWebhookURL string) error {
 	githubAppClientsByAgentKind := webhookRelayService.githubAppClientRegistry.GithubAppClientsByAgentKind()
 	githubAppErrors := []error{}
@@ -612,7 +667,7 @@ func (webhookRelayService *WebhookRelayService) deployWebhookRelayWorker(ctx con
 		return services.Internal(sentinel_errors.WebhookRelayDeployFailedErrCategory, err)
 	}
 
-	workerSecretBindings := webhookRelayWorkerSecretBindings(webhookRelay)
+	workerSecretBindings := webhookRelayService.webhookRelayWorkerSecretBindings(webhookRelay)
 
 	workerObjectBinding := infra.CloudflareWorkerBinding{
 		Type:      durableObjectWorkerBindingType,
@@ -680,7 +735,7 @@ func buildWebhookRelayAddresses(workerURL string) WebhookRelayAddresses {
 }
 
 // webhookRelayWorkerSecretBindings returns the relay secret, and each Linear app setting that has a value.
-func webhookRelayWorkerSecretBindings(webhookRelay *webhookRelayModel.WebhookRelay) []infra.CloudflareWorkerBinding {
+func (webhookRelayService *WebhookRelayService) webhookRelayWorkerSecretBindings(webhookRelay *webhookRelayModel.WebhookRelay) []infra.CloudflareWorkerBinding {
 	workerSecretBindings := []infra.CloudflareWorkerBinding{
 		{
 			Type: secretTextWorkerBindingType,
@@ -690,7 +745,7 @@ func webhookRelayWorkerSecretBindings(webhookRelay *webhookRelayModel.WebhookRel
 	}
 
 	for _, linearAppSettingName := range linearAppWorkerSecretSettingNames {
-		linearAppSettingValue := os.Getenv(linearAppSettingName)
+		linearAppSettingValue := webhookRelayService.bridgeSettingsClient.ReadSetting(linearAppSettingName)
 		if linearAppSettingValue == "" {
 			continue
 		}

@@ -28,6 +28,18 @@ type RelayComputer struct {
 	LastSeenAt time.Time
 }
 
+// WebhookRelayConnectionState is the connection of this computer to the relay.
+type WebhookRelayConnectionState struct {
+	// RelayIsSetUp is true when a relay was set up at the start of the bridge.
+	RelayIsSetUp bool
+	IsConnected  bool
+	IsRefused    bool
+	// RefusalReason is the text of the relay when it refused this computer.
+	RefusalReason string
+	// ComputerId is the ID with which this computer connects to the relay. It is empty when RelayIsSetUp is false.
+	ComputerId string
+}
+
 type DeleteWebhookRelayInput struct {
 	// DeletesGithubWebhooksAndLinearLabels also deletes the relay webhooks of the projects of this computer, and the Computer labels in Linear.
 	DeletesGithubWebhooksAndLinearLabels bool

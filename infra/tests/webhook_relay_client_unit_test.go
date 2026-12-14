@@ -199,15 +199,16 @@ func newTestWebhookRelayClient(t *testing.T, webhookRelay *fakeWebhookRelay, com
 		return computerProjects, nil
 	}
 
-	return infra.NewWebhookRelayClient(
-		webhookRelay.server.URL,
-		testWebhookRelaySecret,
-		testComputerId,
-		testComputerName,
-		listComputerProjects,
-		webhookRelayOutbox,
-		logger.NewLogger(),
-	)
+	webhookRelayClient := infra.NewWebhookRelayClient(webhookRelayOutbox, logger.NewLogger())
+	webhookRelayClient.PrepareWebhookRelayConnection(&infra.WebhookRelayConnectionSettings{
+		RelayURL:             webhookRelay.server.URL,
+		RelaySecret:          testWebhookRelaySecret,
+		ComputerId:           testComputerId,
+		ComputerName:         testComputerName,
+		ListComputerProjects: listComputerProjects,
+	})
+
+	return webhookRelayClient
 }
 
 // runTestWebhookRelay runs the relay client until the test ends, and answers each webhook with responseStatus.

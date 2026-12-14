@@ -32,11 +32,7 @@ func (bridgeMenu *BridgeMenu) showRelayComputers(menuCtx context.Context) {
 			return
 		}
 
-		thisComputerId := ""
-
-		if bridgeMenu.webhookRelayClient != nil {
-			thisComputerId = bridgeMenu.webhookRelayClient.ComputerId()
-		}
+		thisComputerId := bridgeMenu.webhookRelayService.GetWebhookRelayConnectionState().ComputerId
 
 		computerBlocks := []infra.DialogBlock{
 			infra.DialogText("Each computer takes the issues whose Computer label in Linear has its name."),

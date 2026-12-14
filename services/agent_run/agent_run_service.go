@@ -173,8 +173,10 @@ type AgentRunService struct {
 	pendingAgentRunWriteRepo        pendingAgentRunRepo.PendingAgentRunWriteRepoInterface
 	gitClient                       infra.GitClientInterface
 	agentCLIClient                  infra.AgentCLIClientInterface
-	linearClientRegistry            *infra.LinearClientRegistry
-	githubAppClientRegistry         *infra.GithubAppClientRegistry
+	linearClientRegistry            infra.LinearClientRegistryInterface
+	githubAppClientRegistry         infra.GithubAppClientRegistryInterface
+	agentGithubLoginClient          infra.AgentGithubLoginClientInterface
+	bridgeSettingsClient            infra.BridgeSettingsClientInterface
 	worktreesPath                   string
 	agentRunTimeout                 time.Duration
 	contextHandoffTokensMutex       sync.RWMutex
@@ -202,8 +204,10 @@ func NewAgentRunService(
 	pendingAgentRunWriteRepo pendingAgentRunRepo.PendingAgentRunWriteRepoInterface,
 	gitClient infra.GitClientInterface,
 	agentCLIClient infra.AgentCLIClientInterface,
-	linearClientRegistry *infra.LinearClientRegistry,
-	githubAppClientRegistry *infra.GithubAppClientRegistry,
+	linearClientRegistry infra.LinearClientRegistryInterface,
+	githubAppClientRegistry infra.GithubAppClientRegistryInterface,
+	agentGithubLoginClient infra.AgentGithubLoginClientInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) (*AgentRunService, error) {
 	worktreesPath, err := bridge_data.PathSetting("WORKTREES_PATH", "worktrees")
 	if err != nil {
@@ -216,7 +220,7 @@ func NewAgentRunService(
 
 	agentRunTimeout := defaultAgentRunTimeout
 
-	agentRunTimeoutText := os.Getenv("AGENT_RUN_TIMEOUT")
+	agentRunTimeoutText := bridgeSettingsClient.ReadSetting("AGENT_RUN_TIMEOUT")
 	if agentRunTimeoutText != "" {
 		parsedAgentRunTimeout, err := time.ParseDuration(agentRunTimeoutText)
 		if err != nil || parsedAgentRunTimeout <= 0 {
@@ -231,7 +235,7 @@ func NewAgentRunService(
 	for agentKind, contextHandoffTokensSettingName := range contextHandoffTokensSettingNamesByAgentKind {
 		contextHandoffTokensByAgentKind[agentKind] = defaultContextHandoffTokens
 
-		contextHandoffTokensText := os.Getenv(contextHandoffTokensSettingName)
+		contextHandoffTokensText := bridgeSettingsClient.ReadSetting(contextHandoffTokensSettingName)
 		if contextHandoffTokensText == "" {
 			continue
 		}
@@ -259,6 +263,8 @@ func NewAgentRunService(
 		agentCLIClient:                  agentCLIClient,
 		linearClientRegistry:            linearClientRegistry,
 		githubAppClientRegistry:         githubAppClientRegistry,
+		agentGithubLoginClient:          agentGithubLoginClient,
+		bridgeSettingsClient:            bridgeSettingsClient,
 		worktreesPath:                   worktreesPath,
 		agentRunTimeout:                 agentRunTimeout,
 		contextHandoffTokensByAgentKind: contextHandoffTokensByAgentKind,
@@ -633,7 +639,7 @@ func (agentRunService *AgentRunService) SaveContextHandoffTokens(input *SaveCont
 	contextHandoffTokensSettingName := contextHandoffTokensSettingNamesByAgentKind[input.AgentKind]
 	contextHandoffTokensSetting := strconv.Itoa(input.ContextHandoffTokens)
 
-	if err := bridge_data.SaveBridgeSettings(map[string]string{contextHandoffTokensSettingName: contextHandoffTokensSetting}); err != nil {
+	if err := agentRunService.bridgeSettingsClient.SaveBridgeSettings(map[string]string{contextHandoffTokensSettingName: contextHandoffTokensSetting}); err != nil {
 		return 0, services.Internal(sentinel_errors.ContextHandoffTokensStorageFailedErrCategory, err)
 	}
 
@@ -1192,7 +1198,7 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		return nil, err
 	}
 
-	githubLogin, err := newAgentGithubLogin(agentRunCtx, githubAppClient, project.GithubRepository)
+	githubLogin, err := newAgentGithubLogin(agentRunCtx, agentRunService.agentGithubLoginClient, githubAppClient, project.GithubRepository)
 	if err != nil {
 		return nil, fmt.Errorf("log in as the GitHub App of the agent: %w", err)
 	}
@@ -1209,7 +1215,7 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 	defer func() {
 		stopTokenRenewal()
 		<-tokenRenewalStopped
-		githubLogin.remove()
+		agentRunService.agentGithubLoginClient.RemoveAgentGithubLoginFolder(githubLogin.loginFolder)
 	}()
 
 	waitingAgentSteps := make(chan *infra.AgentStep, maxWaitingAgentSteps)

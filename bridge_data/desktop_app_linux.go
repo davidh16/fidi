@@ -27,8 +27,8 @@ func BridgeLogFilePath() (string, error) {
 	return filepath.Join(stateFolderPath, bridgeDataFolderName, bridgeDataFolderName+".log"), nil
 }
 
-// systemFidiPaths returns the files that scripts/install_linux_files.sh installs, the autostart entry, and the log folder.
-func systemFidiPaths() ([]string, error) {
+// SystemFidiPaths returns the files that scripts/install_linux_files.sh installs, the autostart entry, and the log folder.
+func SystemFidiPaths() ([]string, error) {
 	homeFolderPath, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("find the home folder: %w", err)

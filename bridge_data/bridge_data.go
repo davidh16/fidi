@@ -4,18 +4,13 @@ package bridge_data
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
-
-	"github.com/joho/godotenv"
 )
 
 // The folder in ~/Library/Application Support on macOS, or in ~/.config on Linux, that holds the data and the settings of the bridge.
@@ -63,30 +58,6 @@ func PathSetting(pathSettingName string, defaultPathInDataFolder string) (string
 	return filepath.Join(bridgeDataFolderPath, defaultPathInDataFolder), nil
 }
 
-// InstalledFidiPaths returns the files and folders of Fidi on this computer that exist: the app, its menu entries, its logs and the data folder.
-// A path that a setting moves out of the data folder is not in the list.
-func InstalledFidiPaths() ([]string, error) {
-	bridgeDataFolderPath, err := BridgeDataFolderPath()
-	if err != nil {
-		return nil, err
-	}
-
-	systemFidiPaths, err := systemFidiPaths()
-	if err != nil {
-		return nil, err
-	}
-
-	installedFidiPaths := []string{}
-
-	for _, fidiPath := range append(systemFidiPaths, bridgeDataFolderPath) {
-		if _, err := os.Lstat(fidiPath); err == nil {
-			installedFidiPaths = append(installedFidiPaths, fidiPath)
-		}
-	}
-
-	return installedFidiPaths, nil
-}
-
 // BridgeSettingsFilePath returns the settings file that only the bridge writes. It is loaded after .env.
 func BridgeSettingsFilePath() (string, error) {
 	bridgeDataFolderPath, err := BridgeDataFolderPath()
@@ -95,75 +66,6 @@ func BridgeSettingsFilePath() (string, error) {
 	}
 
 	return filepath.Join(bridgeDataFolderPath, bridgeSettingsFileName), nil
-}
-
-// SaveBridgeSettings adds settingValuesByName to the settings file, and keeps its other settings.
-// The settings take effect at the next start of the bridge.
-func SaveBridgeSettings(settingValuesByName map[string]string) error {
-	bridgeSettingsFilePath, err := BridgeSettingsFilePath()
-	if err != nil {
-		return err
-	}
-
-	savedSettingValuesByName, err := godotenv.Read(bridgeSettingsFilePath)
-	if errors.Is(err, os.ErrNotExist) {
-		savedSettingValuesByName = map[string]string{}
-	} else if err != nil {
-		return fmt.Errorf("read the settings file: %w", err)
-	}
-
-	maps.Copy(savedSettingValuesByName, settingValuesByName)
-
-	if err := os.MkdirAll(filepath.Dir(bridgeSettingsFilePath), 0o700); err != nil {
-		return fmt.Errorf("create the data folder: %w", err)
-	}
-
-	settingsFileText, err := godotenv.Marshal(savedSettingValuesByName)
-	if err != nil {
-		return fmt.Errorf("write the settings: %w", err)
-	}
-
-	// The new file replaces the old one in one step.
-	temporarySettingsFilePath := bridgeSettingsFilePath + ".new"
-	if err := os.WriteFile(temporarySettingsFilePath, []byte(settingsFileText+"\n"), 0o600); err != nil {
-		return fmt.Errorf("write the settings file: %w", err)
-	}
-
-	if err := os.Rename(temporarySettingsFilePath, bridgeSettingsFilePath); err != nil {
-		return fmt.Errorf("replace the settings file: %w", err)
-	}
-
-	return nil
-}
-
-// RemoveSettingsFromDataFolderEnvFile deletes the lines of settingNames from the .env file in the data folder. It keeps the other lines and the comments.
-// A missing file is no error.
-func RemoveSettingsFromDataFolderEnvFile(settingNames []string) error {
-	bridgeDataFolderPath, err := BridgeDataFolderPath()
-	if err != nil {
-		return err
-	}
-
-	envFilePath := filepath.Join(bridgeDataFolderPath, EnvFileName)
-
-	envFileText, err := os.ReadFile(envFilePath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("read the .env file: %w", err)
-	}
-
-	keptEnvLines := []string{}
-
-	for _, envLine := range strings.Split(string(envFileText), "\n") {
-		envLineSettingName, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(envLine), "export "), "=")
-
-		if !slices.Contains(settingNames, strings.TrimSpace(envLineSettingName)) {
-			keptEnvLines = append(keptEnvLines, envLine)
-		}
-	}
-
-	return os.WriteFile(envFilePath, []byte(strings.Join(keptEnvLines, "\n")), 0o600)
 }
 
 // LoadLoginShellPath sets PATH to the PATH of the login shell of the person.

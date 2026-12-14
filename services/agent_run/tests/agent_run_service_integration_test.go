@@ -173,6 +173,8 @@ func (testSetup *agentRunTestSetup) startAgentRunService(t *testing.T) {
 		testSetup.fakeAgentCLI,
 		testSetup.linearClientRegistry,
 		testSetup.githubAppClientRegistry,
+		infra.NewAgentGithubLoginClient(),
+		infra.NewBridgeSettingsClient(),
 	)
 	require.NoError(t, err)
 
@@ -934,7 +936,24 @@ func TestContinuePendingAgentRuns_Success_WhenIssueWasDelegated(t *testing.T) {
 func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 	t.Setenv("WORKTREES_PATH", "worktrees")
 
-	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	_, err := agentRunServicePackage.NewAgentRunService(
+		context.Background(),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		infra.NewBridgeSettingsClient(),
+	)
 	require.Error(t, err)
 }
 
@@ -1037,7 +1056,24 @@ func TestNewAgentRunService_Failure_WhenContextHandoffTokensAreOutOfRange(t *tes
 	t.Setenv("WORKTREES_PATH", t.TempDir())
 	t.Setenv("CONTEXT_HANDOFF_CODEX_TOKENS", "1000")
 
-	_, err := agentRunServicePackage.NewAgentRunService(context.Background(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	_, err := agentRunServicePackage.NewAgentRunService(
+		context.Background(),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		infra.NewBridgeSettingsClient(),
+	)
 	require.ErrorContains(t, err, "CONTEXT_HANDOFF_CODEX_TOKENS")
 }
 

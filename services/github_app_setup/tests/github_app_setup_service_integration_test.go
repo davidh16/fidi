@@ -54,6 +54,7 @@ func newGithubAppSetupTestService(t *testing.T, fakeClient *fakeGithubAppManifes
 		testDependencies.InputValidator,
 		testDependencies.AppLogger,
 		fakeClient,
+		infra.NewBridgeSettingsClient(),
 	)
 
 	bridgeDataFolderPath, err := bridge_data.BridgeDataFolderPath()

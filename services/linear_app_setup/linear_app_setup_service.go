@@ -3,10 +3,8 @@ package linear_app_setup
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
-	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
 	"github.com/davidh16/fidi/logger"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
@@ -35,17 +33,20 @@ type LinearAppSetupService struct {
 	inputValidator              *validator.Validator
 	appLogger                   *logger.Logger
 	linearAppCredentialsChecker infra.LinearAppCredentialsCheckerInterface
+	bridgeSettingsClient        infra.BridgeSettingsClientInterface
 }
 
 func NewLinearAppSetupService(
 	inputValidator *validator.Validator,
 	appLogger *logger.Logger,
 	linearAppCredentialsChecker infra.LinearAppCredentialsCheckerInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) *LinearAppSetupService {
 	return &LinearAppSetupService{
 		inputValidator:              inputValidator,
 		appLogger:                   appLogger,
 		linearAppCredentialsChecker: linearAppCredentialsChecker,
+		bridgeSettingsClient:        bridgeSettingsClient,
 	}
 }
 
@@ -53,9 +54,9 @@ func NewLinearAppSetupService(
 func (linearAppSetupService *LinearAppSetupService) IsLinearAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
 	settingNames := linearAppSettingNamesOfAgent(agentKind)
 
-	return os.Getenv(settingNames.clientIdSettingName) != "" &&
-		os.Getenv(settingNames.clientSecretSettingName) != "" &&
-		os.Getenv(settingNames.webhookSecretSettingName) != ""
+	return linearAppSetupService.bridgeSettingsClient.ReadSetting(settingNames.clientIdSettingName) != "" &&
+		linearAppSetupService.bridgeSettingsClient.ReadSetting(settingNames.clientSecretSettingName) != "" &&
+		linearAppSetupService.bridgeSettingsClient.ReadSetting(settingNames.webhookSecretSettingName) != ""
 }
 
 func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Context, input *SaveLinearAppInput) error {
@@ -74,7 +75,7 @@ func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Co
 	settingNames := linearAppSettingNamesOfAgent(input.AgentKind)
 
 	// The bridge does not replace a Linear app.
-	if os.Getenv(settingNames.clientIdSettingName) != "" {
+	if linearAppSetupService.bridgeSettingsClient.ReadSetting(settingNames.clientIdSettingName) != "" {
 		return services.Conflict(
 			sentinel_errors.LinearAppAlreadySetUpErrCategory,
 			sentinel_errors.LinearAppAlreadySetUpErrMessage,
@@ -90,7 +91,7 @@ func (linearAppSetupService *LinearAppSetupService) SaveLinearApp(ctx context.Co
 		)
 	}
 
-	if err := bridge_data.SaveBridgeSettings(map[string]string{
+	if err := linearAppSetupService.bridgeSettingsClient.SaveBridgeSettings(map[string]string{
 		settingNames.clientIdSettingName:      input.ClientId,
 		settingNames.clientSecretSettingName:  input.ClientSecret,
 		settingNames.webhookSecretSettingName: input.WebhookSecret,

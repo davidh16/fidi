@@ -72,68 +72,86 @@ func (refusalError *WebhookRelayRefusalError) Error() string {
 // ComputerProjectsLister returns the projects that this computer has.
 type ComputerProjectsLister func(ctx context.Context) ([]ComputerProject, error)
 
-// WebhookRelayClient collects the webhooks that the Cloudflare Worker relay keeps, and hands them to the router.
-type WebhookRelayClient struct {
-	relayConnectURL      string
-	relaySecret          string
-	computerId           string
-	computerName         string
-	listComputerProjects ComputerProjectsLister
-	webhookRelayOutbox   *WebhookRelayOutbox
-	appLogger            *logger.Logger
-	relayConnected       atomic.Bool
-	relayRefusal         atomic.Pointer[WebhookRelayRefusalError]
+// WebhookRelayConnectionSettings are the values of the stored relay and of this computer that the connection to the relay needs.
+type WebhookRelayConnectionSettings struct {
+	// RelayURL is the https address of the relay Worker.
+	RelayURL             string
+	RelaySecret          string
+	ComputerId           string
+	ComputerName         string
+	ListComputerProjects ComputerProjectsLister
 }
 
-// NewWebhookRelayClient takes the https address of the relay Worker, and the ID and the name of this computer.
-func NewWebhookRelayClient(
-	relayURL string,
-	relaySecret string,
-	computerId string,
-	computerName string,
-	listComputerProjects ComputerProjectsLister,
-	webhookRelayOutbox *WebhookRelayOutbox,
-	appLogger *logger.Logger,
-) *WebhookRelayClient {
-	relayConnectURL := strings.TrimSuffix(relayURL, "/") + webhookRelayConnectPath
-	relayConnectURL = strings.Replace(relayConnectURL, "https://", "wss://", 1)
-	relayConnectURL = strings.Replace(relayConnectURL, "http://", "ws://", 1)
+type WebhookRelayClientInterface interface {
+	// PrepareWebhookRelayConnection gives the client the relay and the identity of this computer. Call it before RunWebhookRelay.
+	PrepareWebhookRelayConnection(connectionSettings *WebhookRelayConnectionSettings)
+	// IsPrepared returns true after PrepareWebhookRelayConnection.
+	IsPrepared() bool
+	// ComputerId returns the ID with which this computer connects to the relay. It returns "" before PrepareWebhookRelayConnection.
+	ComputerId() string
+	// IsConnected returns true while the bridge has an open connection to the relay.
+	IsConnected() bool
+	// RelayRefusal returns the refusal of the relay, or nil when the relay did not refuse this computer.
+	RelayRefusal() *WebhookRelayRefusalError
+	// RunWebhookRelay stays connected to the relay until ctx ends, and connects again after each failure.
+	// It stops when the relay refuses this computer. It returns at once before PrepareWebhookRelayConnection.
+	// The webhook that is in progress when ctx ends finishes first.
+	RunWebhookRelay(ctx context.Context, webhookHandler http.Handler)
+}
 
+// WebhookRelayClient collects the webhooks that the Cloudflare Worker relay keeps, and hands them to the router.
+type WebhookRelayClient struct {
+	webhookRelayOutbox *WebhookRelayOutbox
+	appLogger          *logger.Logger
+	// Nil until PrepareWebhookRelayConnection, and always nil when no relay is set up.
+	connectionSettings atomic.Pointer[WebhookRelayConnectionSettings]
+	relayConnected     atomic.Bool
+	relayRefusal       atomic.Pointer[WebhookRelayRefusalError]
+}
+
+func NewWebhookRelayClient(webhookRelayOutbox *WebhookRelayOutbox, appLogger *logger.Logger) *WebhookRelayClient {
 	return &WebhookRelayClient{
-		relayConnectURL:      relayConnectURL,
-		relaySecret:          relaySecret,
-		computerId:           computerId,
-		computerName:         computerName,
-		listComputerProjects: listComputerProjects,
-		webhookRelayOutbox:   webhookRelayOutbox,
-		appLogger:            appLogger,
+		webhookRelayOutbox: webhookRelayOutbox,
+		appLogger:          appLogger,
 	}
 }
 
-// ComputerId returns the ID with which this computer connects to the relay.
-func (webhookRelayClient *WebhookRelayClient) ComputerId() string {
-	return webhookRelayClient.computerId
+func (webhookRelayClient *WebhookRelayClient) PrepareWebhookRelayConnection(connectionSettings *WebhookRelayConnectionSettings) {
+	webhookRelayClient.connectionSettings.Store(connectionSettings)
 }
 
-// IsConnected returns true while the bridge has an open connection to the relay.
+func (webhookRelayClient *WebhookRelayClient) IsPrepared() bool {
+	return webhookRelayClient.connectionSettings.Load() != nil
+}
+
+func (webhookRelayClient *WebhookRelayClient) ComputerId() string {
+	connectionSettings := webhookRelayClient.connectionSettings.Load()
+	if connectionSettings == nil {
+		return ""
+	}
+
+	return connectionSettings.ComputerId
+}
+
 func (webhookRelayClient *WebhookRelayClient) IsConnected() bool {
 	return webhookRelayClient.relayConnected.Load()
 }
 
-// RelayRefusal returns the refusal of the relay, or nil when the relay did not refuse this computer.
 func (webhookRelayClient *WebhookRelayClient) RelayRefusal() *WebhookRelayRefusalError {
 	return webhookRelayClient.relayRefusal.Load()
 }
 
-// RunWebhookRelay stays connected to the relay until ctx ends, and connects again after each failure.
-// It stops when the relay refuses this computer.
-// The webhook that is in progress when ctx ends finishes first.
 func (webhookRelayClient *WebhookRelayClient) RunWebhookRelay(ctx context.Context, webhookHandler http.Handler) {
+	connectionSettings := webhookRelayClient.connectionSettings.Load()
+	if connectionSettings == nil {
+		return
+	}
+
 	reconnectWait := firstWebhookRelayReconnectWait
 
 	for ctx.Err() == nil {
 		connectedAt := time.Now()
-		err := webhookRelayClient.receiveRelayedWebhooks(ctx, webhookHandler)
+		err := webhookRelayClient.receiveRelayedWebhooks(ctx, connectionSettings, webhookHandler)
 
 		if ctx.Err() != nil {
 			return
@@ -170,12 +188,16 @@ func (webhookRelayClient *WebhookRelayClient) RunWebhookRelay(ctx context.Contex
 	}
 }
 
-func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context.Context, webhookHandler http.Handler) error {
-	relayConnection, connectResponse, err := websocket.Dial(ctx, webhookRelayClient.relayConnectURL, &websocket.DialOptions{
+func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context.Context, connectionSettings *WebhookRelayConnectionSettings, webhookHandler http.Handler) error {
+	relayConnectURL := strings.TrimSuffix(connectionSettings.RelayURL, "/") + webhookRelayConnectPath
+	relayConnectURL = strings.Replace(relayConnectURL, "https://", "wss://", 1)
+	relayConnectURL = strings.Replace(relayConnectURL, "http://", "ws://", 1)
+
+	relayConnection, connectResponse, err := websocket.Dial(ctx, relayConnectURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
-			"Authorization":        []string{"Bearer " + webhookRelayClient.relaySecret},
-			computerIdHeaderName:   []string{webhookRelayClient.computerId},
-			computerNameHeaderName: []string{webhookRelayClient.computerName},
+			"Authorization":        []string{"Bearer " + connectionSettings.RelaySecret},
+			computerIdHeaderName:   []string{connectionSettings.ComputerId},
+			computerNameHeaderName: []string{connectionSettings.ComputerName},
 		},
 	})
 	if err != nil {
@@ -207,7 +229,7 @@ func (webhookRelayClient *WebhookRelayClient) receiveRelayedWebhooks(ctx context
 	lastPongAtUnixNano.Store(time.Now().UnixNano())
 
 	go webhookRelayClient.pingRelay(connectionCtx, relayConnection, &lastPongAtUnixNano)
-	go webhookRelayClient.sendComputerProjectList(connectionCtx, relayConnection)
+	go webhookRelayClient.sendComputerProjectList(connectionCtx, relayConnection, connectionSettings.ListComputerProjects)
 	go webhookRelayClient.sendOutboxMessages(connectionCtx, relayConnection)
 
 	for {
@@ -303,7 +325,7 @@ func (webhookRelayClient *WebhookRelayClient) sendOutboxMessages(connectionCtx c
 }
 
 // sendComputerProjectList sends the projects of this computer after the connect, and again after each change.
-func (webhookRelayClient *WebhookRelayClient) sendComputerProjectList(connectionCtx context.Context, relayConnection *websocket.Conn) {
+func (webhookRelayClient *WebhookRelayClient) sendComputerProjectList(connectionCtx context.Context, relayConnection *websocket.Conn, listComputerProjects ComputerProjectsLister) {
 	checkTicker := time.NewTicker(computerProjectListCheckInterval)
 	defer checkTicker.Stop()
 
@@ -311,7 +333,7 @@ func (webhookRelayClient *WebhookRelayClient) sendComputerProjectList(connection
 	listIsSent := false
 
 	for {
-		computerProjects, err := webhookRelayClient.listComputerProjects(connectionCtx)
+		computerProjects, err := listComputerProjects(connectionCtx)
 		if err != nil {
 			webhookRelayClient.appLogger.Warn().Err(err).Msg("failed to read the projects for the webhook relay")
 		}

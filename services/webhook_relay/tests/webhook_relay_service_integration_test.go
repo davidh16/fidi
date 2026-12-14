@@ -212,6 +212,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("CLOUDFLARE_API_TOKEN", "")
+	t.Setenv("GITHUB_WEBHOOK_SECRET", "github-webhook-secret")
 
 	for _, linearAppSettingName := range testLinearAppSettingNames {
 		t.Setenv(linearAppSettingName, "")
@@ -248,6 +249,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 		testDependencies.CentralRepo.WebhookRelayReadRepo,
 		testDependencies.CentralRepo.WebhookRelayWriteRepo,
 		fakeCloudflare,
+		infra.NewWebhookRelayClient(infra.NewWebhookRelayOutbox(), testDependencies.AppLogger),
 		fakeComputersClient,
 		infra.NewGithubAppClientRegistry(map[agentSessionModel.AgentKindEnum]infra.GithubAppClientInterface{
 			agentSessionModel.ClaudeAgentKindEnum: claudeGithubApp,
@@ -255,7 +257,7 @@ func newWebhookRelayTestSetup(t *testing.T, fakeCloudflare *fakeCloudflareClient
 		}),
 		testDependencies.CentralRepo.ProjectReadRepo,
 		testDependencies.CentralRepo.ProjectWriteRepo,
-		"github-webhook-secret",
+		infra.NewBridgeSettingsClient(),
 	)
 
 	return &webhookRelayTestSetup{
@@ -469,6 +471,7 @@ func TestPrepareWebhookRelay_Success_WhenRelayIsNotSetUp(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, webhookRelay)
 	assert.Empty(t, testSetup.fakeCloudflare.workerUploads)
+	assert.False(t, testSetup.webhookRelayService.GetWebhookRelayConnectionState().RelayIsSetUp)
 }
 
 func TestPrepareWebhookRelay_Success_WhenWorkerCodeIsCurrent(t *testing.T) {
@@ -482,6 +485,11 @@ func TestPrepareWebhookRelay_Success_WhenWorkerCodeIsCurrent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://coding-agent-bridge-relay.david.workers.dev", webhookRelay.WorkerURL)
 	assert.Len(t, testSetup.fakeCloudflare.workerUploads, 1)
+
+	webhookRelayConnectionState := testSetup.webhookRelayService.GetWebhookRelayConnectionState()
+	assert.True(t, webhookRelayConnectionState.RelayIsSetUp)
+	assert.False(t, webhookRelayConnectionState.IsConnected)
+	assert.NotEmpty(t, webhookRelayConnectionState.ComputerId)
 }
 
 func TestPrepareWebhookRelay_Success_WhenWorkerCodeChanged(t *testing.T) {

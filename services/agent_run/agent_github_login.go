@@ -2,10 +2,6 @@ package agent_run
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/davidh16/fidi/infra"
@@ -18,64 +14,39 @@ const githubTokenRenewalMargin = 15 * time.Minute
 // After a failed renewal, the bridge tries again after this time.
 const githubTokenRetryInterval = time.Minute
 
-// The verbs take the bot login and the token.
-const ghHostsFileFormat = `github.com:
-    users:
-        "%[1]s":
-            oauth_token: "%[2]s"
-    user: "%[1]s"
-    oauth_token: "%[2]s"
-    git_protocol: https
-`
-
-// The verb takes the path of gh. The empty helper removes the helpers of other git settings, such as the keychain.
-const gitConfigFileFormat = `[credential "https://github.com"]
-	helper =
-	helper = "!'%s' auth git-credential"
-`
-
 // agentGithubLogin is the GitHub App login of one agent run. gh and git read it from its own folder.
 type agentGithubLogin struct {
-	configFolderPath string
-	githubAppClient  infra.GithubAppClientInterface
-	githubRepository string
-	botIdentity      *infra.GithubBotIdentity
-	tokenExpiresAt   time.Time
+	agentGithubLoginClient infra.AgentGithubLoginClientInterface
+	loginFolder            *infra.AgentGithubLoginFolder
+	githubAppClient        infra.GithubAppClientInterface
+	githubRepository       string
+	botIdentity            *infra.GithubBotIdentity
+	tokenExpiresAt         time.Time
 }
 
 // newAgentGithubLogin creates the folder of the login and writes the first token into it.
-func newAgentGithubLogin(ctx context.Context, githubAppClient infra.GithubAppClientInterface, githubRepository string) (*agentGithubLogin, error) {
-	ghExecutablePath, err := exec.LookPath("gh")
-	if err != nil {
-		return nil, fmt.Errorf("find the gh CLI: %w", err)
-	}
-
-	botIdentity, err := githubAppClient.GetBotIdentity(ctx)
+func newAgentGithubLogin(ctx context.Context, agentGithubLoginClient infra.AgentGithubLoginClientInterface, githubAppClient infra.GithubAppClientInterface, githubRepository string) (*agentGithubLogin, error) {
+	loginFolder, err := agentGithubLoginClient.CreateAgentGithubLoginFolder()
 	if err != nil {
 		return nil, err
 	}
 
-	configFolderPath, err := os.MkdirTemp("", "fidi-github-")
+	botIdentity, err := githubAppClient.GetBotIdentity(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create the GitHub login folder: %w", err)
+		agentGithubLoginClient.RemoveAgentGithubLoginFolder(loginFolder)
+		return nil, err
 	}
 
 	githubLogin := &agentGithubLogin{
-		configFolderPath: configFolderPath,
-		githubAppClient:  githubAppClient,
-		githubRepository: githubRepository,
-		botIdentity:      botIdentity,
-	}
-
-	gitConfig := fmt.Sprintf(gitConfigFileFormat, ghExecutablePath)
-
-	if err := os.WriteFile(githubLogin.gitConfigPath(), []byte(gitConfig), 0o600); err != nil {
-		githubLogin.remove()
-		return nil, fmt.Errorf("write the git settings of the run: %w", err)
+		agentGithubLoginClient: agentGithubLoginClient,
+		loginFolder:            loginFolder,
+		githubAppClient:        githubAppClient,
+		githubRepository:       githubRepository,
+		botIdentity:            botIdentity,
 	}
 
 	if err := githubLogin.renewToken(ctx); err != nil {
-		githubLogin.remove()
+		agentGithubLoginClient.RemoveAgentGithubLoginFolder(loginFolder)
 		return nil, err
 	}
 
@@ -84,17 +55,13 @@ func newAgentGithubLogin(ctx context.Context, githubAppClient infra.GithubAppCli
 
 // agentEnvironment points gh and git at the login of the run, and makes the bot the author of commits.
 func (githubLogin *agentGithubLogin) agentEnvironment() []string {
-	return []string{
-		"GH_CONFIG_DIR=" + githubLogin.configFolderPath,
-		"GH_PROMPT_DISABLED=1",
-		"GIT_CONFIG_GLOBAL=" + githubLogin.gitConfigPath(),
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_AUTHOR_NAME=" + githubLogin.botIdentity.Login,
-		"GIT_AUTHOR_EMAIL=" + githubLogin.botIdentity.Email,
-		"GIT_COMMITTER_NAME=" + githubLogin.botIdentity.Login,
-		"GIT_COMMITTER_EMAIL=" + githubLogin.botIdentity.Email,
-	}
+	return append(
+		githubLogin.loginFolder.AgentEnvironment(),
+		"GIT_AUTHOR_NAME="+githubLogin.botIdentity.Login,
+		"GIT_AUTHOR_EMAIL="+githubLogin.botIdentity.Email,
+		"GIT_COMMITTER_NAME="+githubLogin.botIdentity.Login,
+		"GIT_COMMITTER_EMAIL="+githubLogin.botIdentity.Email,
+	)
 }
 
 // renewToken writes a new token, and stores when it expires.
@@ -104,16 +71,12 @@ func (githubLogin *agentGithubLogin) renewToken(ctx context.Context) error {
 		return err
 	}
 
-	ghHostsFile := fmt.Sprintf(ghHostsFileFormat, githubLogin.botIdentity.Login, installationToken.Token)
-	ghHostsPath := filepath.Join(githubLogin.configFolderPath, "hosts.yml")
-
-	// A rename replaces the file in one step, so gh never reads a half-written file.
-	if err := os.WriteFile(ghHostsPath+".new", []byte(ghHostsFile), 0o600); err != nil {
-		return fmt.Errorf("write the GitHub token of the run: %w", err)
-	}
-
-	if err := os.Rename(ghHostsPath+".new", ghHostsPath); err != nil {
-		return fmt.Errorf("replace the GitHub token of the run: %w", err)
+	if err := githubLogin.agentGithubLoginClient.WriteAgentGithubToken(
+		githubLogin.loginFolder,
+		githubLogin.botIdentity.Login,
+		installationToken.Token,
+	); err != nil {
+		return err
 	}
 
 	githubLogin.tokenExpiresAt = installationToken.ExpiresAt
@@ -149,12 +112,4 @@ func (githubLogin *agentGithubLogin) keepTokenRenewed(ctx context.Context, appLo
 			Time("token_expires_at", githubLogin.tokenExpiresAt).
 			Msg("GitHub token of the agent run renewed")
 	}
-}
-
-func (githubLogin *agentGithubLogin) gitConfigPath() string {
-	return filepath.Join(githubLogin.configFolderPath, "gitconfig")
-}
-
-func (githubLogin *agentGithubLogin) remove() {
-	_ = os.RemoveAll(githubLogin.configFolderPath)
 }

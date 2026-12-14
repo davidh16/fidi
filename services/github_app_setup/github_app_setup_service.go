@@ -59,6 +59,7 @@ type GithubAppSetupService struct {
 	inputValidator          *validator.Validator
 	appLogger               *logger.Logger
 	githubAppManifestClient infra.GithubAppManifestClientInterface
+	bridgeSettingsClient    infra.BridgeSettingsClientInterface
 	pendingSetupMutex       sync.Mutex
 	pendingSetup            *pendingGithubAppSetup
 }
@@ -67,17 +68,19 @@ func NewGithubAppSetupService(
 	inputValidator *validator.Validator,
 	appLogger *logger.Logger,
 	githubAppManifestClient infra.GithubAppManifestClientInterface,
+	bridgeSettingsClient infra.BridgeSettingsClientInterface,
 ) *GithubAppSetupService {
 	return &GithubAppSetupService{
 		inputValidator:          inputValidator,
 		appLogger:               appLogger,
 		githubAppManifestClient: githubAppManifestClient,
+		bridgeSettingsClient:    bridgeSettingsClient,
 	}
 }
 
 // IsGithubAppSetUp is true when the settings of the bridge had an app ID for agentKind at the start.
 func (githubAppSetupService *GithubAppSetupService) IsGithubAppSetUp(agentKind agentSessionModel.AgentKindEnum) bool {
-	return os.Getenv(bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName) != ""
+	return githubAppSetupService.bridgeSettingsClient.ReadSetting(bridge_data.GithubAppSettingsByAgentKind[agentKind].AppIdSettingName) != ""
 }
 
 func (githubAppSetupService *GithubAppSetupService) StartGithubAppSetup(ctx context.Context, input *StartGithubAppSetupInput) (*StartGithubAppSetupOutput, error) {
@@ -251,7 +254,7 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		githubAppSettings.AppIdSettingName: fmt.Sprint(createdGithubApp.Id),
 	}
 
-	if os.Getenv(githubWebhookSecretSettingName) == "" {
+	if githubAppSetupService.bridgeSettingsClient.ReadSetting(githubWebhookSecretSettingName) == "" {
 		githubWebhookSecret, err := services.NewRandomHex(32)
 		if err != nil {
 			return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
@@ -263,7 +266,7 @@ func (githubAppSetupService *GithubAppSetupService) saveCreatedGithubApp(ctx con
 		os.Setenv(githubWebhookSecretSettingName, githubWebhookSecret)
 	}
 
-	if err := bridge_data.SaveBridgeSettings(githubAppSettingValuesByName); err != nil {
+	if err := githubAppSetupService.bridgeSettingsClient.SaveBridgeSettings(githubAppSettingValuesByName); err != nil {
 		return nil, services.Internal(sentinel_errors.GithubAppSettingsStorageFailedErrCategory, err)
 	}
 

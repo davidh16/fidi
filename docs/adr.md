@@ -265,7 +265,7 @@
 
 - Date: 2026-12-12
 - Status: accepted
-- Scope: `services/agent_run/`, `infra/github_app_client.go`, `infra/agent_cli_client.go`.
+- Scope: `services/agent_run/`, `infra/github_app_client.go`, `infra/agent_github_login_client.go`, `infra/agent_cli_client.go`.
 - Decision: Claude and Codex each have a GitHub App. Before a run, the bridge creates an installation token of the agent's app. The token works only on the repository of the project, with write access to code and pull requests. The bridge writes the token into a `gh` settings folder that belongs to the run. `git` gets the same token through `gh auth git-credential`. The bot user of the app is the author and committer of new commits. The bridge renews the token 15 minutes before it expires, and deletes the folder when the run ends.
 - Why: The work of an agent must not show as the work of a person. Pull requests and commits must show which agent made them. An installation token is valid for one hour, but a run can take longer. `gh` and `git` read the folder again at each command, so a renewed token takes effect at once. An environment variable cannot change while the agent runs. After a failed renewal, the bridge must try again soon, but not in a tight loop.
 - Effect: An agent with no GitHub App cannot run, and its run fails with an error in Linear. The settings are `GITHUB_<AGENT>_APP_ID` and `GITHUB_<AGENT>_APP_PRIVATE_KEY_PATH`. The bridge hides all `GITHUB_`, `GH_`, `GIT_CONFIG`, `GIT_AUTHOR_` and `GIT_COMMITTER_` entries from the agent. It also switches off the system git settings, so the keychain login of the person is not used. After a failed renewal, the bridge tries again after 1 minute. The computer needs the `gh` CLI, but no `gh` login. The bridge still fetches the clone with the git login of the person.
@@ -650,20 +650,16 @@
   - Transports: `router`, `middlewares` and `controllers` for HTTP, `commands/` for the command line, and `menubar/` for the menu. They call the services. The transport packages share `commands/bridge_process`.
   - Services: one package in `services/` for each purpose. A service returns business errors (ADR-009).
   - Repos: `repos/` reads and writes the database. `repos/optional_row` holds `FindOptionalRow` for a read that may find no row. `databases/` opens SQLite and applies `migrations/`.
-  - Infra: `infra/` holds the clients of the outside systems. `NewCentralInfra` builds them.
+  - Infra: `infra/` holds the clients of the outside systems. `NewCentralInfra` builds them. The files of the bridge and the environment are outside systems too (ADR-169).
   - Models: `models/` holds the state and its rules, with no I/O.
-  - `bridge_data/` gives the paths of the data folder, the settings files, the computer identity and the desktop app. It imports only `models/agent_session` of the project. It holds `GithubAppSettingsByAgentKind`, `EnvFileName` and `LocalServerBaseURL`.
+  - `bridge_data/` gives the paths of the data folder, the settings files and the desktop app. It also holds the `ComputerIdentity` type and the rules of the computer name. It imports only `models/agent_session` of the project. It holds `GithubAppSettingsByAgentKind`, `EnvFileName` and `LocalServerBaseURL`. The services use only these values and paths of `bridge_data`.
   - `validator/` and `logger/` import no package of the project.
   - `relay/` holds the code of the Worker. Its Go file gives the Worker script to the webhook relay service.
   - `main.go` builds all layers.
   - The tests share the business-error checks in `tests/infrastructure/business_error_assertions.go`.
   - These exceptions exist in the code:
-    - The services call the file functions of `bridge_data` directly, for example `SaveBridgeSettings` and `LoadComputerIdentity`.
-    - `services/agent_run/agent_github_login.go` manages the `gh` settings folders of a run inside the services layer.
-    - `main.go` builds the relay client and the dialog client outside `NewCentralInfra`.
-    - `CentralInfra` holds three fields as concrete types, not as interfaces. These are the Linear client registry, the GitHub App client registry and the relay outbox.
-    - The menu holds `*infra.WebhookRelayClient`. It also uses the dialog client and the login item client of `infra` directly.
-    - `services/central_service` reads `GITHUB_WEBHOOK_SECRET` with `os.Getenv` for the webhook service. The webhook relay service reads the Cloudflare token and the Linear app settings with `os.Getenv` in its methods.
+    - `CentralInfra` holds the relay outbox as a concrete type, not as an interface.
+    - The menu uses the dialog client and the login item client of `infra` directly.
 
 ## ADR-073: At shutdown, the bridge stops the agents and waits at most 30 seconds
 
@@ -840,7 +836,7 @@
 
 - Date: 2026-12-12
 - Status: accepted
-- Scope: `bridge_data/bridge_data.go`, `main.go`.
+- Scope: `bridge_data/bridge_data.go`, `infra/bridge_settings_client.go`, `main.go`.
 - Decision: The bridge writes the settings that it makes to `settings.env` in the data folder. It loads `settings.env` after `.env`, and only the bridge writes it.
 - Why: The files hold secrets, so only the user can read them. A crash must not leave half a file.
 - Effect: `settings.env` has the mode 600, and the data folder has the mode 700. The new file replaces the old one in one step. A value in `.env` wins over the same value in `settings.env`.
@@ -1218,7 +1214,7 @@
 
 - Date: 2026-12-13
 - Status: accepted
-- Scope: `bridge_data/computer_identity.go`, `relay/src/webhook_relay.js`.
+- Scope: `bridge_data/computer_identity.go`, `infra/bridge_settings_client.go`, `relay/src/webhook_relay.js`.
 - Decision: Each computer has a random computer ID and a computer name. Fidi makes them at the first start and stores them in `settings.env` as `FIDI_COMPUTER_ID` and `FIDI_COMPUTER_NAME`.
 - Why: The ID identifies a computer. It is random, so two computers cannot get the same ID. An export of the settings must not copy it. A UUID has 36 characters. The relay limit of 64 characters stops large values in the storage.
 - Effect: The default computer name comes from the hostname. It has only lowercase letters, digits and single dashes, and at most 40 characters. When the hostname has no usable characters, the name is "computer". The relay accepts a computer ID of at most 64 characters.
@@ -1506,7 +1502,7 @@
 
 - Date: 2026-12-14
 - Status: accepted
-- Scope: `services/settings_transfer/`, `bridge_data/`.
+- Scope: `services/settings_transfer/`, `infra/bridge_settings_client.go`.
 - Decision: The import replaces the relay that this computer has. It removes the imported names from the `.env` file of the data folder.
 - Why: A value in the `.env` file of the data folder wins over `settings.env`. An old value there would hide the imported value. A Linux restart keeps the environment of the old process.
 - Effect: The import also sets the imported values in the environment of the running process.
@@ -1528,3 +1524,39 @@
 - Decision: The bridge gives Linear 10 seconds to accept one reply of a run. The reply has its own timeout, apart from the timeout of the run.
 - Why: A slow Linear must not hold the issue queue. A reply must work also after the run timed out.
 - Effect: A reply that takes longer is logged as a failure.
+
+## ADR-169: The services read and write the settings through the bridge settings client
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `infra/bridge_settings_client.go`, `infra/central_infra.go`, `services/`, `bridge_data/`.
+- Decision: `infra.BridgeSettingsClient` holds the file work of the settings. It saves `settings.env`, and it removes names from the `.env` file of the data folder. It loads and forgets the computer identity. It lists the installed files of Fidi. Its method `ReadSetting` reads one setting of the running bridge. `NewCentralInfra` builds the client. Each service that needs it gets `BridgeSettingsClientInterface` through its constructor.
+- Why: ADR-072 puts the clients of the outside systems in `infra/`. ADR-011 lets each component read its own settings.
+- Effect: The services call no file function of `bridge_data`, and they call no `os.Getenv`. A service reads a setting at the same time as before. A constructor reads the settings that are fixed for the run. A method reads a setting that a setup or an import can change in the run. The webhook relay service reads `GITHUB_WEBHOOK_SECRET` in its constructor. `services/central_service` no longer reads it. `main.go` and the commands still use the paths of `bridge_data`. The services still set the changed settings in the environment with `os.Setenv`. The tests give the services the real client with a temporary home folder.
+
+## ADR-170: An infra client writes the GitHub login of a run, and the run service renews it
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `infra/agent_github_login_client.go`, `services/agent_run/agent_github_login.go`, `services/agent_run/agent_run_service.go`.
+- Decision: `infra.AgentGithubLoginClient` does the file work of the login of a run. It finds `gh`, and it creates the temporary folder with the git settings. It writes each token into the `gh` file, and it deletes the folder. `services/agent_run` holds the client as a field. The run service keeps the rules: the GitHub App of the agent, the bot identity, the token renewal and the retry.
+- Why: ADR-072 puts the clients of the outside systems in `infra/`. ADR-030 gives the rules of the login.
+- Effect: `AgentGithubLoginFolder.AgentEnvironment` gives the entries that point `gh` and `git` at the folder. The run service adds the bot as the author and the committer. The run creates the folder before it asks GitHub for the bot identity. When a later step fails, the run deletes the folder.
+
+## ADR-171: The services use the client registries through interfaces
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `infra/linear_client_registry.go`, `infra/github_app_client_registry.go`, `infra/central_infra.go`, `services/agent_run/`, `services/linear_webhook/`, `services/webhook_relay/`.
+- Decision: `infra` has `LinearClientRegistryInterface` and `GithubAppClientRegistryInterface`. `CentralInfra` and the services hold these interfaces. The concrete registries stay in `infra/`.
+- Why: The other clients in `CentralInfra` are interfaces too. An interface lets a test give a substitute, as for the repositories (ADR-024).
+- Effect: The constructors of the services take the interfaces. The tests still pass the concrete registries.
+
+## ADR-172: NewCentralInfra builds the relay client, and the relay service prepares its connection
+
+- Date: 2026-12-14
+- Status: accepted
+- Scope: `infra/central_infra.go`, `infra/webhook_relay_client.go`, `services/webhook_relay/`, `menubar/`, `main.go`.
+- Decision: `NewCentralInfra` builds the relay client and the dialog client. The relay client has a separate start step, `PrepareWebhookRelayConnection`. It takes the address and the secret of the stored relay, and the ID and the name of this computer. It also takes the function that lists the projects of this computer. `PrepareWebhookRelay` of the relay service calls this step when a relay is stored. `main.go` then starts `RunWebhookRelay`.
+- Why: `main.go` builds each layer through its `Central*` collection (ADR-001). The relay may not exist at the start, so the client cannot get the relay values in its constructor.
+- Effect: The relay connects only when a stored relay exists at the start. `RunWebhookRelay` does nothing before the start step. After a relay setup, Fidi starts again (ADR-093), and the new start prepares the connection. The menu reads the connection state with `GetWebhookRelayConnectionState` of the relay service. The state says whether a relay was set up at the start, the connection, the refusal and the computer ID. A failed read of the computer identity stops the start, as before. The relay service lists the projects from the project repository.

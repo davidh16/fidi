@@ -7,6 +7,10 @@ import (
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
+type LinearClientRegistryInterface interface {
+	CreateAgentActivity(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
+}
+
 type LinearClientRegistry struct {
 	linearClientsByAgentKind map[agentSessionModel.AgentKindEnum]LinearClientInterface
 }

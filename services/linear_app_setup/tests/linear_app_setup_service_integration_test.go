@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	linearAppSetupServicePackage "github.com/davidh16/fidi/services/linear_app_setup"
 	"github.com/davidh16/fidi/tests/infrastructure"
@@ -51,6 +52,7 @@ func newLinearAppSetupTestService(t *testing.T, fakeChecker *fakeLinearAppCreden
 		testDependencies.InputValidator,
 		testDependencies.AppLogger,
 		fakeChecker,
+		infra.NewBridgeSettingsClient(),
 	)
 
 	bridgeSettingsFilePath, err := bridge_data.BridgeSettingsFilePath()

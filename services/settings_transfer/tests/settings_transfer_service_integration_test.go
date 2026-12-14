@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/davidh16/fidi/bridge_data"
+	"github.com/davidh16/fidi/infra"
 	webhookRelayModel "github.com/davidh16/fidi/models/webhook_relay"
 	"github.com/davidh16/fidi/services/sentinel_errors"
 	settingsTransferServicePackage "github.com/davidh16/fidi/services/settings_transfer"
@@ -62,6 +63,7 @@ func newSettingsTransferTestComputer(t *testing.T) *settingsTransferTestComputer
 			testDependencies.AppLogger,
 			testDependencies.CentralRepo.WebhookRelayReadRepo,
 			testDependencies.CentralRepo.WebhookRelayWriteRepo,
+			infra.NewBridgeSettingsClient(),
 		),
 	}
 }
@@ -119,7 +121,7 @@ func TestExportAndImportSettings_Success_WhenSecondComputerImports(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(bridgeDataFolderPath, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(bridgeDataFolderPath, ".env"), []byte("# old app\nGITHUB_CLAUDE_APP_ID=7\nLOG_LEVEL=debug\n"), 0o600))
-	require.NoError(t, bridge_data.SaveBridgeSettings(map[string]string{"FIDI_COMPUTER_ID": "old-removed-id", "FIDI_COMPUTER_NAME": "linux"}))
+	require.NoError(t, infra.NewBridgeSettingsClient().SaveBridgeSettings(map[string]string{"FIDI_COMPUTER_ID": "old-removed-id", "FIDI_COMPUTER_NAME": "linux"}))
 
 	importResult, err := importingComputer.settingsTransferService.ImportSettings(context.Background(), &settingsTransferServicePackage.ImportSettingsInput{
 		SettingsFilePath: settingsFilePath,
