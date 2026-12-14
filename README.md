@@ -280,6 +280,25 @@ The data folder holds:
 | `github-apps/` | The private keys of the GitHub Apps. |
 | `worktrees/` | The worktree of each issue, at `worktrees/<owner>/<repository>/<issue>`. |
 
+## Troubleshooting
+
+First look in the log. See [Files](#files).
+
+| Problem | What to do |
+| --- | --- |
+| The menu shows "Webhook relay: not set up". | Select **Setup > Set up webhook relay…**. |
+| The menu stays at "Webhook relay: connecting…". | Make sure that the computer is online. Fidi tries again by itself. |
+| The menu shows "⚠ Webhook relay refused this computer: This computer was removed from the relay…". | Another computer removed this one. Import the settings again with **Setup > Import settings…**. |
+| The menu shows "⚠ Webhook relay refused this computer: Another computer has the name…". | Two computers have the same name. Change `FIDI_COMPUTER_NAME` in `settings.env` on one of them, and restart Fidi. Use lowercase letters, digits and dashes, at most 40 characters. |
+| A project has ⚠ in the **Projects** menu. | The GitHub webhook of the project is not set. Click the project, install the missing GitHub Apps on the repository, then click **Finish Setup**. |
+| Pull request comments do nothing. | Add the login of the person to **Setup > Allowed GitHub logins…**. Also make sure that the project has no ⚠. |
+| Linear says "This issue is in no Linear project". | Add the issue to a project that you added to Fidi. |
+| Linear says "The project of this issue is not set up in Fidi". | Add the project with **Projects > Add project…**. |
+| Linear says "No computer runs Fidi with this relay". | Start Fidi, and then mention the agent again. |
+| The Linear app setup says "Linear refused the client ID and secret". | Check the values, and make sure that client credentials are turned on in the Linear app. |
+| A setup step says that the app is set up already, but the menu does not show it. | A value in the `.env` file of the data folder wins over the menu. Remove the value from `.env`, and restart Fidi. |
+| Linux: no icon in the top bar. | Turn on the GNOME AppIndicator extension. |
+
 ## Uninstall
 
 Choose **Setup > Uninstall Fidi…** in the menu. On Linux, you can also right-click Fidi in the app grid and choose **Uninstall Fidi**.
