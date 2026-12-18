@@ -19,4 +19,6 @@ const (
 	LinearIssueLookupFailedErrCategory = "LINEAR_ISSUE_LOOKUP_FAILED"
 
 	WebhookStorageFailedErrCategory = "WEBHOOK_STORAGE_FAILED"
+
+	MergedPullRequestFinishFailedErrCategory = "MERGED_PULL_REQUEST_FINISH_FAILED"
 )

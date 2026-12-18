@@ -11,9 +11,12 @@ import (
 
 // FakeAgentRunService records each started and stopped run and runs nothing.
 type FakeAgentRunService struct {
-	recordedRunsMutex sync.Mutex
-	startedRuns       []agentRunServicePackage.StartAgentRunInput
-	stoppedRuns       []agentRunServicePackage.StopAgentRunsInput
+	// IssueAgentRunsStopping is called at each stop of the runs of an issue, when it is set.
+	IssueAgentRunsStopping func(input *agentRunServicePackage.StopIssueAgentRunsInput)
+	recordedRunsMutex      sync.Mutex
+	startedRuns            []agentRunServicePackage.StartAgentRunInput
+	stoppedRuns            []agentRunServicePackage.StopAgentRunsInput
+	stoppedIssueRuns       []agentRunServicePackage.StopIssueAgentRunsInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(ctx context.Context, input *agentRunServicePackage.StartAgentRunInput) error {
@@ -30,6 +33,19 @@ func (fakeAgentRunService *FakeAgentRunService) StopAgentRuns(ctx context.Contex
 	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	fakeAgentRunService.stoppedRuns = append(fakeAgentRunService.stoppedRuns, *input)
+
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StopIssueAgentRuns(ctx context.Context, input *agentRunServicePackage.StopIssueAgentRunsInput) error {
+	if fakeAgentRunService.IssueAgentRunsStopping != nil {
+		fakeAgentRunService.IssueAgentRunsStopping(input)
+	}
+
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	fakeAgentRunService.stoppedIssueRuns = append(fakeAgentRunService.stoppedIssueRuns, *input)
 
 	return nil
 }
@@ -74,4 +90,11 @@ func (fakeAgentRunService *FakeAgentRunService) StoppedRuns() []agentRunServiceP
 	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	return append([]agentRunServicePackage.StopAgentRunsInput{}, fakeAgentRunService.stoppedRuns...)
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StoppedIssueRuns() []agentRunServicePackage.StopIssueAgentRunsInput {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	return append([]agentRunServicePackage.StopIssueAgentRunsInput{}, fakeAgentRunService.stoppedIssueRuns...)
 }

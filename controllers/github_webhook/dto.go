@@ -41,6 +41,7 @@ type GithubUser struct {
 type GithubPullRequest struct {
 	Number int           `json:"number" validate:"required"`
 	Head   *GithubBranch `json:"head" validate:"omitempty"`
+	Merged bool          `json:"merged" validate:"omitempty"`
 }
 
 type GithubBranch struct {

@@ -238,7 +238,7 @@
 
 - Date: 2026-12-12
 - Status: accepted
-- Scope: `services/agent_run/`, `infra/git_client.go`.
+- Scope: `services/agent_run/`, `services/github_webhook/`, `infra/git_client.go`.
 - Decision: Before the first run of an issue, the bridge fetches the clone of the project. It creates a worktree at `WORKTREES_PATH/<owner>/<name>/<identifier>`, from `origin/HEAD`.
 - Why: An agent must not change the person's own checkout. Two issues of one project must not share files. With `origin/main` as upstream, a plain `git push` would point at the default branch. The identifier in the branch name links the pull request to the issue (ADR-021).
 - Effect: The branch has the issue identifier in lowercase as its name, and no upstream branch. Later runs of the issue use the same worktree. Before it creates a worktree, the bridge runs `git remote set-head origin --auto`. Then `origin/HEAD` names the default branch, also in a clone that `git clone` did not make. When the worktree folder is missing, the bridge creates it again. It uses the existing branch when there is one.
@@ -589,7 +589,7 @@
 
 - Date: 2026-12-13
 - Status: accepted
-- Scope: `services/issue_move/`, `services/agent_run/`, `services/linear_webhook/`.
+- Scope: `services/issue_move/`, `services/agent_run/`, `services/linear_webhook/`, `services/github_webhook/`.
 - Decision: The hand-over stops the active run of the issue, and removes its waiting runs. Then the agent of the main session continues its CLI session.
 - Why: The agent pushes with the credentials of its GitHub app. The bridge itself has no credentials for the repository, so the agent must push. The relay waits 10 minutes for the handoff. 8 minutes leave time to send it.
 - Effect: Within 8 minutes, it pushes the work and writes a handoff document. The stopped session gets a reply. The reply is "I stopped the work, because this issue moves to another computer." The agent commits all changes as work in progress, and pushes the branch. On the new computer, a new worktree starts from `origin/<branch>` when that branch exists, and else from the default branch. In Linear, the person sees the stop reply of the old computer. The person also sees the thoughts of the relay.
@@ -1548,7 +1548,7 @@
 
 - Date: 2026-12-14
 - Status: accepted
-- Scope: `infra/linear_client_registry.go`, `infra/github_app_client_registry.go`, `infra/webhook_relay_outbox.go`, `infra/central_infra.go`, `services/agent_run/`, `services/linear_webhook/`, `services/webhook_relay/`.
+- Scope: `infra/linear_client_registry.go`, `infra/github_app_client_registry.go`, `infra/webhook_relay_outbox.go`, `infra/central_infra.go`, `services/agent_run/`, `services/linear_webhook/`, `services/github_webhook/`, `services/webhook_relay/`.
 - Decision: `infra` has `LinearClientRegistryInterface` and `GithubAppClientRegistryInterface`. `CentralInfra` and the services hold these interfaces.
 - Why: Each field of `CentralInfra` is an interface. An interface lets a test give a substitute, as for the repositories (ADR-024).
 - Effect: The concrete registries stay in `infra/`. `CentralInfra` also holds the relay outbox as `WebhookRelayOutboxInterface`. The constructors of the services take the interfaces. The tests still pass the concrete registries. `NewCentralInfra` gives the concrete outbox to the relay client, because the client reads the waiting messages.
@@ -1647,7 +1647,7 @@
 
 - Date: 2026-12-14
 - Status: accepted
-- Scope: `infra/infratest/`, `services/agent_run/agent_runtest/`, `services/webhook_relay/webhook_relaytest/`, `tests/infrastructure/` and the test files.
+- Scope: `infra/infratest/`, `services/agent_run/agent_runtest/`, `services/github_webhook/github_webhooktest/`, `services/webhook_relay/webhook_relaytest/`, `tests/infrastructure/` and the test files.
 - Decision: Each fake of a dependency interface is in `<package>/<package>test/<component>.go`. A test name starts with the operation that it checks.
 - Why: Guide 09.01 puts each fake in a child package beside its component. Guide 09.02 names a test `Test<Operation>_<Result>_When<Condition>`. Guide 09.02 also asks for bounded waits, not sleeps.
 - Effect:
@@ -1743,3 +1743,45 @@
   - `make reset-migration` lists the migration versions and asks for a version. It refuses a version that is not a number.
   - The target sets the version in `schema_migrations` of the SQLite file, and clears the dirty flag. It does not run the down migrations.
   - The target uses `DATABASE_PATH`, or `bridge.db` in the data folder.
+
+## ADR-187: A merged pull request stops the work, moves the issue to Done and deletes the worktree
+
+- Date: 2026-12-18
+- Status: accepted
+- Scope: `controllers/github_webhook/`, `services/github_webhook/`, `services/agent_run/`, `infra/linear_client.go`, `infra/linear_client_registry.go`, `repos/issue/`.
+- Decision: A `pull_request` webhook with the action `closed` and `merged` true finishes the issue of the pull request. The bridge does the steps in this order:
+  1. It stops all runs of the issue, and waits until the active run ends.
+  2. It moves the Linear issue to the first `completed` state of its team, by position.
+  3. It removes the worktree and deletes the local branch of the issue.
+  4. It clears `worktree_path` and `branch_name` of the issue.
+  5. It posts a last `response` activity in the main agent session.
+- Why: The owner wants a merged pull request to end the work on the issue, with the issue Done and the worktree deleted.
+- Effect:
+  - A closed pull request without a merge stays ignored.
+  - A computer without the pull request row logs the merge and does nothing. ADR-142 sends the webhook to each computer.
+  - An issue without a main agent session logs the merge and does nothing.
+  - The first failed step stops the operation. The service returns a business error, and the request logging middleware logs the cause.
+  - A failed Linear, git or reply step has the category `MERGED_PULL_REQUEST_FINISH_FAILED`.
+  - The steps depend on each other, so ADR-162 does not apply. The worktree must not be in use, and the reply says that the issue is Done.
+  - The bridge stores the delivery after the last step. So a failed merge gets 500, and the relay sends it again at the next connection.
+  - Each step is safe to repeat. A missing worktree folder is no error, and the bridge deletes the branch only when it exists.
+  - `StopIssueAgentRuns` of the run service stops the runs of an issue for all its sessions. `HandOverIssue` uses the same code.
+  - `StopIssueAgentRuns` waits at most 30 seconds. A CLI stop takes up to 10 seconds, and the Linear reply takes up to 10 seconds. The relay closes a silent connection after 60 seconds.
+  - The bridge keeps the pull request row. A later comment on the merged pull request starts a run again.
+
+## ADR-188: A new pull request moves the issue to In Review
+
+- Date: 2026-12-18
+- Status: accepted
+- Scope: `services/github_webhook/`, `infra/linear_client.go`, `infra/linear_client_registry.go`.
+- Decision: After the bridge registers a new pull request, it moves the Linear issue to the "In Review" state of its team. The bridge finds the state by its name. The case of the letters does not matter.
+- Why: The owner wants the Linear issue to show "In Review" while its pull request waits for a review. Linear has no state type for a review, so the bridge matches the name. A failed move must not lose the pull request registration, because the comment routing needs it.
+- Effect:
+  - The bridge moves the issue as the Linear app of the agent of the main agent session.
+  - An issue without a main agent session keeps its state. The bridge logs a warning.
+  - A team without an "In Review" state keeps the issue state. The bridge logs a warning.
+  - When several states have the name, the bridge uses the first state by position.
+  - A failed move does not fail the registration. The bridge logs the error with its cause.
+  - The registration keeps its own error behavior.
+  - The bridge stores the delivery before the move. So the relay does not send the webhook again after a failed move.
+  - `MoveIssueToNamedState` and `MoveIssueToCompletedState` use the same code. It reads all states of the team and picks the matching state with the lowest position. Then it runs `issueUpdate`.

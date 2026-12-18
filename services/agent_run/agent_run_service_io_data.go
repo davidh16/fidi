@@ -28,6 +28,12 @@ type StopAgentRunsInput struct {
 	IssueUuid              string                          `validate:"required"`
 }
 
+type StopIssueAgentRunsInput struct {
+	IssueUuid string `validate:"required"`
+	// StopReply goes to the agent session of the stopped active run.
+	StopReply string `validate:"required"`
+}
+
 type HandOverIssueInput struct {
 	IssueUuid string `validate:"required"`
 }

@@ -15,6 +15,7 @@ type IssueWriteRepoInterface interface {
 	UpdateIssueDetails(ctx context.Context, issueUuid string, issueIdentifier string, issueTitle string) error
 	SetMainAgentSession(ctx context.Context, issueUuid string, agentSessionUuid string) error
 	SetIssueWorktree(ctx context.Context, issueUuid string, worktreePath string, branchName string) error
+	ClearIssueWorktree(ctx context.Context, issueUuid string) error
 	SetIssueHandoff(ctx context.Context, issueUuid string, handoffAgentKind agentSessionModel.AgentKindEnum, handoffDocument string) error
 	ClearIssueHandoff(ctx context.Context, issueUuid string) error
 }
@@ -63,6 +64,16 @@ func (issueWriteRepo *IssueWriteRepo) SetIssueWorktree(ctx context.Context, issu
 		Updates(map[string]any{
 			"worktree_path": worktreePath,
 			"branch_name":   branchName,
+		}).Error
+}
+
+func (issueWriteRepo *IssueWriteRepo) ClearIssueWorktree(ctx context.Context, issueUuid string) error {
+	return issueWriteRepo.database.WithContext(ctx).
+		Model(&issueModel.Issue{}).
+		Where("uuid = ?", issueUuid).
+		Updates(map[string]any{
+			"worktree_path": nil,
+			"branch_name":   nil,
 		}).Error
 }
 

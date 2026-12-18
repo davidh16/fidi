@@ -4,18 +4,27 @@ package tests
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/davidh16/fidi/bridge_data"
 	"github.com/davidh16/fidi/infra"
+	"github.com/davidh16/fidi/infra/infratest"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
 	projectModel "github.com/davidh16/fidi/models/project"
+	webhookDeliveryModel "github.com/davidh16/fidi/models/webhook_delivery"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	"github.com/davidh16/fidi/services/agent_run/agent_runtest"
 	githubWebhookServicePackage "github.com/davidh16/fidi/services/github_webhook"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/joho/godotenv"
@@ -24,6 +33,16 @@ import (
 )
 
 const testCommentCollectionWait = 100 * time.Millisecond
+
+type githubWebhookTestSetup struct {
+	githubWebhookService *githubWebhookServicePackage.GithubWebhookService
+	testDependencies     *infrastructure.TestDependencies
+	fakeAgentRunService  *agent_runtest.FakeAgentRunService
+	fakeLinearClient     *infratest.FakeLinearClient
+	// localRepositoryPath and worktreePath are set by newMergedPullRequestTestSetup.
+	localRepositoryPath string
+	worktreePath        string
+}
 
 func TestRegisterPullRequest_Success_WhenBranchNamesIssueInAnyCase(t *testing.T) {
 	githubWebhookService, testDependencies := newGithubWebhookTestService(t)
@@ -81,6 +100,60 @@ func TestRegisterPullRequest_Failure_WhenPullRequestIsRegisteredByAnotherDeliver
 	err := githubWebhookService.RegisterPullRequest(ctx, registerInput)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already stored")
+}
+
+func TestRegisterPullRequest_Success_WhenIssueMovesToInReview(t *testing.T) {
+	testSetup := newGithubWebhookTestSetup(t, "/tmp/bridge")
+	ctx := context.Background()
+
+	registerTestPullRequest(t, testSetup.githubWebhookService)
+
+	pullRequest, err := testSetup.testDependencies.CentralRepo.PullRequestReadRepo.GetPullRequestByProjectAndNumber(ctx, "project-1", 7)
+	require.NoError(t, err)
+	require.NotNil(t, pullRequest)
+
+	assert.Equal(t, []infratest.NamedStateMove{
+		{
+			LinearIssueUuid: "linear-issue-1",
+			StateName:       "In Review",
+		},
+	}, testSetup.fakeLinearClient.NamedStateMoves())
+}
+
+func TestRegisterPullRequest_Success_WhenIssueCannotMoveToInReview(t *testing.T) {
+	testSetup := newGithubWebhookTestSetup(t, "/tmp/bridge")
+	ctx := context.Background()
+	testSetup.fakeLinearClient.NamedStateErr = errors.New("Linear is down")
+
+	registerTestPullRequest(t, testSetup.githubWebhookService)
+
+	pullRequest, err := testSetup.testDependencies.CentralRepo.PullRequestReadRepo.GetPullRequestByProjectAndNumber(ctx, "project-1", 7)
+	require.NoError(t, err)
+	require.NotNil(t, pullRequest)
+	assert.Equal(t, "issue-1", pullRequest.IssueUuid)
+
+	deliveryExists, err := testSetup.testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.GithubWebhookProviderEnum, "delivery-1")
+	require.NoError(t, err)
+	assert.True(t, deliveryExists)
+	assert.Empty(t, testSetup.fakeLinearClient.NamedStateMoves())
+}
+
+func TestRegisterPullRequest_Success_WhenTeamHasNoInReviewState(t *testing.T) {
+	testSetup := newGithubWebhookTestSetup(t, "/tmp/bridge")
+	ctx := context.Background()
+	testSetup.fakeLinearClient.NamedStateErr = fmt.Errorf("move Linear issue linear-issue-1 to the state \"In Review\": %w", infra.ErrLinearWorkflowStateNotFound)
+
+	registerTestPullRequest(t, testSetup.githubWebhookService)
+
+	pullRequest, err := testSetup.testDependencies.CentralRepo.PullRequestReadRepo.GetPullRequestByProjectAndNumber(ctx, "project-1", 7)
+	require.NoError(t, err)
+	require.NotNil(t, pullRequest)
+	assert.Equal(t, "issue-1", pullRequest.IssueUuid)
+
+	deliveryExists, err := testSetup.testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.GithubWebhookProviderEnum, "delivery-1")
+	require.NoError(t, err)
+	assert.True(t, deliveryExists)
+	assert.Empty(t, testSetup.fakeLinearClient.NamedStateMoves())
 }
 
 func TestRoutePullRequestComment_Success_WhenCommentResumesMainSession(t *testing.T) {
@@ -267,6 +340,101 @@ func TestSaveAllowedGithubLogins_Failure_WhenLoginIsInvalid(t *testing.T) {
 	}
 }
 
+func TestFinishMergedPullRequest_Success_WhenRunStopsBeforeIssueIsDoneAndWorktreeIsDeleted(t *testing.T) {
+	testSetup := newMergedPullRequestTestSetup(t)
+	ctx := context.Background()
+
+	completedIssueCountAtStop := -1
+	worktreeExistedAtStop := false
+
+	testSetup.fakeAgentRunService.IssueAgentRunsStopping = func(input *agentRunServicePackage.StopIssueAgentRunsInput) {
+		completedIssueCountAtStop = len(testSetup.fakeLinearClient.CompletedLinearIssueUuids())
+		_, worktreeStatErr := os.Stat(testSetup.worktreePath)
+		worktreeExistedAtStop = worktreeStatErr == nil
+	}
+
+	require.NoError(t, testSetup.githubWebhookService.FinishMergedPullRequest(ctx, newFinishMergedPullRequestInput("delivery-2", 7)))
+
+	assert.Equal(t, 0, completedIssueCountAtStop)
+	assert.True(t, worktreeExistedAtStop)
+	assert.Equal(t, []agentRunServicePackage.StopIssueAgentRunsInput{
+		{
+			IssueUuid: "issue-1",
+			StopReply: "I stopped the work, because the pull request of this issue was merged.",
+		},
+	}, testSetup.fakeAgentRunService.StoppedIssueRuns())
+
+	assert.Equal(t, []string{"linear-issue-1"}, testSetup.fakeLinearClient.CompletedLinearIssueUuids())
+	assert.NoDirExists(t, testSetup.worktreePath)
+	assert.Error(t, exec.Command("git", "-C", testSetup.localRepositoryPath, "rev-parse", "--verify", "--quiet", "refs/heads/eng-12").Run())
+
+	issue, err := testSetup.testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, "issue-1")
+	require.NoError(t, err)
+	assert.Nil(t, issue.WorktreePath)
+	assert.Nil(t, issue.BranchName)
+
+	assert.Equal(t, []infratest.PostedLinearActivity{
+		{
+			LinearAgentSessionUuid: "linear-session-1",
+			ActivityContent: infra.LinearAgentActivityContent{
+				Type: infra.ResponseLinearAgentActivityTypeEnum,
+				Body: "Pull request #7 was merged. The issue is Done.",
+			},
+		},
+	}, testSetup.fakeLinearClient.PostedActivities())
+
+	deliveryExists, err := testSetup.testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.GithubWebhookProviderEnum, "delivery-2")
+	require.NoError(t, err)
+	assert.True(t, deliveryExists)
+}
+
+func TestFinishMergedPullRequest_Success_WhenComputerHasNoPullRequestRow(t *testing.T) {
+	testSetup := newMergedPullRequestTestSetup(t)
+	ctx := context.Background()
+
+	require.NoError(t, testSetup.githubWebhookService.FinishMergedPullRequest(ctx, newFinishMergedPullRequestInput("delivery-2", 8)))
+
+	assert.Empty(t, testSetup.fakeAgentRunService.StoppedIssueRuns())
+	assert.Empty(t, testSetup.fakeLinearClient.CompletedLinearIssueUuids())
+	assert.Empty(t, testSetup.fakeLinearClient.PostedActivities())
+	assert.DirExists(t, testSetup.worktreePath)
+	assert.NoError(t, exec.Command("git", "-C", testSetup.localRepositoryPath, "rev-parse", "--verify", "--quiet", "refs/heads/eng-12").Run())
+
+	issue, err := testSetup.testDependencies.CentralRepo.IssueReadRepo.GetIssueByUuid(ctx, "issue-1")
+	require.NoError(t, err)
+	require.NotNil(t, issue.WorktreePath)
+	assert.Equal(t, testSetup.worktreePath, *issue.WorktreePath)
+
+	deliveryExists, err := testSetup.testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.GithubWebhookProviderEnum, "delivery-2")
+	require.NoError(t, err)
+	assert.False(t, deliveryExists)
+}
+
+func TestFinishMergedPullRequest_Failure_WhenIssueCannotMoveToDone(t *testing.T) {
+	testSetup := newMergedPullRequestTestSetup(t)
+	ctx := context.Background()
+	testSetup.fakeLinearClient.CompletedStateErr = errors.New("Linear is down")
+
+	err := testSetup.githubWebhookService.FinishMergedPullRequest(ctx, newFinishMergedPullRequestInput("delivery-2", 7))
+	infrastructure.RequireBusinessStatus(t, err, http.StatusInternalServerError)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.MergedPullRequestFinishFailedErrCategory)
+	assert.ErrorContains(t, errors.Unwrap(err), "Linear is down")
+
+	assert.DirExists(t, testSetup.worktreePath)
+	assert.Empty(t, testSetup.fakeLinearClient.PostedActivities())
+
+	deliveryExists, err := testSetup.testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.GithubWebhookProviderEnum, "delivery-2")
+	require.NoError(t, err)
+	assert.False(t, deliveryExists)
+
+	testSetup.fakeLinearClient.CompletedStateErr = nil
+
+	require.NoError(t, testSetup.githubWebhookService.FinishMergedPullRequest(ctx, newFinishMergedPullRequestInput("delivery-2", 7)))
+	assert.Equal(t, []string{"linear-issue-1"}, testSetup.fakeLinearClient.CompletedLinearIssueUuids())
+	assert.NoDirExists(t, testSetup.worktreePath)
+	assert.Len(t, testSetup.fakeLinearClient.PostedActivities(), 1)
+}
+
 func newGithubWebhookTestService(t *testing.T) (*githubWebhookServicePackage.GithubWebhookService, *infrastructure.TestDependencies) {
 	t.Helper()
 
@@ -278,12 +446,22 @@ func newGithubWebhookTestService(t *testing.T) (*githubWebhookServicePackage.Git
 func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServicePackage.GithubWebhookService, *infrastructure.TestDependencies, *agent_runtest.FakeAgentRunService) {
 	t.Helper()
 
+	testSetup := newGithubWebhookTestSetup(t, "/tmp/bridge")
+
+	return testSetup.githubWebhookService, testSetup.testDependencies, testSetup.fakeAgentRunService
+}
+
+// newGithubWebhookTestSetup stores project-1 with localRepositoryPath, and issue ENG-12 with its Codex main session.
+func newGithubWebhookTestSetup(t *testing.T, localRepositoryPath string) *githubWebhookTestSetup {
+	t.Helper()
+
 	t.Setenv("GITHUB_ALLOWED_LOGINS", " DavidH16 , octocat")
 	// SaveAllowedGithubLogins writes the settings file in the data folder under HOME.
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	fakeAgentRunService := &agent_runtest.FakeAgentRunService{}
+	fakeLinearClient := &infratest.FakeLinearClient{}
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 	ctx := context.Background()
@@ -294,7 +472,7 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 		LinearProjectUuid:   "linear-project-1",
 		Name:                "Bridge",
 		GithubRepository:    "davidh16/coding-agent-bridge",
-		LocalRepositoryPath: "/tmp/bridge",
+		LocalRepositoryPath: localRepositoryPath,
 	}))
 	require.NoError(t, testDependencies.CentralRepo.IssueWriteRepo.CreateIssue(ctx, &issueModel.Issue{
 		Uuid:            "issue-1",
@@ -319,15 +497,53 @@ func newGithubWebhookTestServiceWithAgentRuns(t *testing.T) (*githubWebhookServi
 		testDependencies.CentralRepo.WebhookDeliveryWriteRepo,
 		testDependencies.CentralRepo.ProjectReadRepo,
 		testDependencies.CentralRepo.IssueReadRepo,
+		testDependencies.CentralRepo.IssueWriteRepo,
 		testDependencies.CentralRepo.PullRequestReadRepo,
 		testDependencies.CentralRepo.PullRequestWriteRepo,
 		testDependencies.CentralRepo.AgentSessionReadRepo,
 		fakeAgentRunService,
+		infra.NewGitClient(),
+		infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
+			agentSessionModel.CodexAgentKindEnum: fakeLinearClient,
+		}),
 		infra.NewBridgeSettingsClient(),
 		testCommentCollectionWait,
 	)
 
-	return githubWebhookService, testDependencies, fakeAgentRunService
+	return &githubWebhookTestSetup{
+		githubWebhookService: githubWebhookService,
+		testDependencies:     testDependencies,
+		fakeAgentRunService:  fakeAgentRunService,
+		fakeLinearClient:     fakeLinearClient,
+	}
+}
+
+// newMergedPullRequestTestSetup gives issue ENG-12 a real worktree on branch eng-12, and registers its pull request #7.
+func newMergedPullRequestTestSetup(t *testing.T) *githubWebhookTestSetup {
+	t.Helper()
+
+	t.Setenv("GIT_AUTHOR_NAME", "Bridge Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "bridge-test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Bridge Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "bridge-test@example.com")
+
+	localRepositoryPath := filepath.Join(t.TempDir(), "clone")
+	worktreePath := filepath.Join(t.TempDir(), "eng-12")
+
+	runTestGit(t, "init", "-q", "-b", "main", localRepositoryPath)
+	require.NoError(t, os.WriteFile(filepath.Join(localRepositoryPath, "README.md"), []byte("seed\n"), 0o600))
+	runTestGit(t, "-C", localRepositoryPath, "add", ".")
+	runTestGit(t, "-C", localRepositoryPath, "commit", "-q", "-m", "Seed")
+	runTestGit(t, "-C", localRepositoryPath, "worktree", "add", "-q", "-b", "eng-12", worktreePath, "HEAD")
+
+	testSetup := newGithubWebhookTestSetup(t, localRepositoryPath)
+	testSetup.localRepositoryPath = localRepositoryPath
+	testSetup.worktreePath = worktreePath
+
+	require.NoError(t, testSetup.testDependencies.CentralRepo.IssueWriteRepo.SetIssueWorktree(context.Background(), "issue-1", worktreePath, "eng-12"))
+	registerTestPullRequest(t, testSetup.githubWebhookService)
+
+	return testSetup
 }
 
 func registerTestPullRequest(t *testing.T, githubWebhookService *githubWebhookServicePackage.GithubWebhookService) {
@@ -353,6 +569,14 @@ func newPullRequestCommentInput(deliveryUuid string, senderLogin string, comment
 	}
 }
 
+func newFinishMergedPullRequestInput(deliveryUuid string, pullRequestNumber int) *githubWebhookServicePackage.FinishMergedPullRequestInput {
+	return &githubWebhookServicePackage.FinishMergedPullRequestInput{
+		DeliveryUuid:       deliveryUuid,
+		RepositoryFullName: "davidh16/coding-agent-bridge",
+		PullRequestNumber:  pullRequestNumber,
+	}
+}
+
 func readSavedAllowedGithubLogins(t *testing.T) string {
 	t.Helper()
 
@@ -363,4 +587,13 @@ func readSavedAllowedGithubLogins(t *testing.T) string {
 	require.NoError(t, err)
 
 	return savedSettingValuesByName["GITHUB_ALLOWED_LOGINS"]
+}
+
+func runTestGit(t *testing.T, gitArgs ...string) string {
+	t.Helper()
+
+	gitOutput, err := exec.Command("git", gitArgs...).CombinedOutput()
+	require.NoError(t, err, string(gitOutput))
+
+	return strings.TrimSpace(string(gitOutput))
 }

@@ -19,6 +19,7 @@ const (
 	githubPullRequestReviewCommentEvent = "pull_request_review_comment"
 	githubPullRequestReviewEvent        = "pull_request_review"
 	githubOpenedAction                  = "opened"
+	githubClosedAction                  = "closed"
 	githubCreatedAction                 = "created"
 	githubSubmittedAction               = "submitted"
 )
@@ -81,6 +82,25 @@ func (githubWebhookController *GithubWebhookController) ReceiveGithubWebhook(ech
 		}
 
 		if err := githubWebhookController.GithubWebhookService.RegisterPullRequest(ctx, registerInput); err != nil {
+			return err
+		}
+
+		return echoContext.NoContent(http.StatusOK)
+	}
+
+	isPullRequestMerged := githubRequest.EventName == githubPullRequestEvent &&
+		githubRequest.Action == githubClosedAction &&
+		githubRequest.PullRequest != nil &&
+		githubRequest.PullRequest.Merged
+
+	if isPullRequestMerged {
+		finishInput := &githubWebhookServicePackage.FinishMergedPullRequestInput{
+			DeliveryUuid:       githubRequest.DeliveryUuid,
+			RepositoryFullName: githubRequest.Repository.FullName,
+			PullRequestNumber:  githubRequest.PullRequest.Number,
+		}
+
+		if err := githubWebhookController.GithubWebhookService.FinishMergedPullRequest(ctx, finishInput); err != nil {
 			return err
 		}
 

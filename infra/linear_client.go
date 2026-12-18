@@ -2,12 +2,14 @@ package infra
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,8 @@ const linearClientCredentialsScope = "read,write,app:assignable,app:mentionable"
 // ErrLinearAppNotSetUp is the error of every Linear call while no Linear app is set up.
 var ErrLinearAppNotSetUp = errors.New("no Linear app is set up: set up the Linear app of Claude or Codex first")
 
+var ErrLinearWorkflowStateNotFound = errors.New("the team of the Linear issue has no matching workflow state")
+
 type LinearAgentActivityTypeEnum string
 
 const (
@@ -40,6 +44,8 @@ type LinearClientInterface interface {
 	GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error)
 	GetProject(ctx context.Context, linearProjectReference string) (*LinearProject, error)
 	CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
+	MoveIssueToCompletedState(ctx context.Context, linearIssueUuid string) error
+	MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error
 }
 
 // LinearAgentActivityContent is one message in a Linear agent session, with Action and Parameter for an "action" and Body for the other types.
@@ -93,6 +99,29 @@ type linearAgentActivityCreateData struct {
 	AgentActivityCreate struct {
 		Success bool `json:"success"`
 	} `json:"agentActivityCreate"`
+}
+
+type linearIssueTeamStatesData struct {
+	Issue struct {
+		Team struct {
+			States struct {
+				Nodes []linearWorkflowState `json:"nodes"`
+			} `json:"states"`
+		} `json:"team"`
+	} `json:"issue"`
+}
+
+type linearWorkflowState struct {
+	Id       string  `json:"id"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Position float64 `json:"position"`
+}
+
+type linearIssueUpdateData struct {
+	IssueUpdate struct {
+		Success bool `json:"success"`
+	} `json:"issueUpdate"`
 }
 
 type LinearClient struct {
@@ -179,6 +208,80 @@ func (linearClient *LinearClient) CreateAgentActivity(ctx context.Context, linea
 
 	if !agentActivityCreateData.AgentActivityCreate.Success {
 		return fmt.Errorf("Linear did not create the activity in agent session %s", linearAgentSessionUuid)
+	}
+
+	return nil
+}
+
+// MoveIssueToCompletedState moves the issue to the first workflow state of type "completed" of its team, by position.
+func (linearClient *LinearClient) MoveIssueToCompletedState(ctx context.Context, linearIssueUuid string) error {
+	err := linearClient.moveIssueToFirstMatchingTeamState(ctx, linearIssueUuid, func(teamState linearWorkflowState) bool {
+		return teamState.Type == "completed"
+	})
+	if err != nil {
+		return fmt.Errorf("move Linear issue %s to the completed state: %w", linearIssueUuid, err)
+	}
+
+	return nil
+}
+
+// MoveIssueToNamedState moves the issue to the workflow state of its team with stateName in any case, and to the first one by position when several match.
+func (linearClient *LinearClient) MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error {
+	err := linearClient.moveIssueToFirstMatchingTeamState(ctx, linearIssueUuid, func(teamState linearWorkflowState) bool {
+		return strings.EqualFold(teamState.Name, stateName)
+	})
+	if err != nil {
+		return fmt.Errorf("move Linear issue %s to the state %q: %w", linearIssueUuid, stateName, err)
+	}
+
+	return nil
+}
+
+// moveIssueToFirstMatchingTeamState moves the issue to the first team state by position that stateMatches accepts.
+func (linearClient *LinearClient) moveIssueToFirstMatchingTeamState(ctx context.Context, linearIssueUuid string, stateMatches func(teamState linearWorkflowState) bool) error {
+	var issueTeamStatesData linearIssueTeamStatesData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`query IssueTeamStates($issueId: String!) { issue(id: $issueId) { team { states(first: 250) { nodes { id name type position } } } } }`,
+		map[string]any{"issueId": linearIssueUuid},
+		&issueTeamStatesData,
+	)
+	if err != nil {
+		return fmt.Errorf("get the workflow states of the team: %w", err)
+	}
+
+	matchingStates := slices.DeleteFunc(issueTeamStatesData.Issue.Team.States.Nodes, func(teamState linearWorkflowState) bool {
+		return !stateMatches(teamState)
+	})
+
+	if len(matchingStates) == 0 {
+		return ErrLinearWorkflowStateNotFound
+	}
+
+	firstMatchingState := slices.MinFunc(matchingStates, func(firstState linearWorkflowState, secondState linearWorkflowState) int {
+		return cmp.Compare(firstState.Position, secondState.Position)
+	})
+
+	var issueUpdateData linearIssueUpdateData
+
+	err = linearClient.queryGraphql(
+		ctx,
+		`mutation IssueUpdate($issueId: String!, $input: IssueUpdateInput!) { issueUpdate(id: $issueId, input: $input) { success } }`,
+		map[string]any{
+			"issueId": linearIssueUuid,
+			"input": map[string]any{
+				"stateId": firstMatchingState.Id,
+			},
+		},
+		&issueUpdateData,
+	)
+	if err != nil {
+		return fmt.Errorf("update the issue to state %s: %w", firstMatchingState.Id, err)
+	}
+
+	if !issueUpdateData.IssueUpdate.Success {
+		return fmt.Errorf("Linear did not update the issue to state %s", firstMatchingState.Id)
 	}
 
 	return nil
@@ -289,5 +392,13 @@ func (missingLinearClient missingLinearClient) GetProject(ctx context.Context, l
 }
 
 func (missingLinearClient missingLinearClient) CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error {
+	return ErrLinearAppNotSetUp
+}
+
+func (missingLinearClient missingLinearClient) MoveIssueToCompletedState(ctx context.Context, linearIssueUuid string) error {
+	return ErrLinearAppNotSetUp
+}
+
+func (missingLinearClient missingLinearClient) MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error {
 	return ErrLinearAppNotSetUp
 }

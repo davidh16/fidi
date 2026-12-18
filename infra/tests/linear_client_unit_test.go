@@ -3,6 +3,7 @@ package tests
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -18,7 +19,15 @@ type fakeLinearApi struct {
 	tokenRequestCount atomic.Int32
 	graphqlStatus     int
 	graphqlBody       string
-	lastAuthorization string
+	// queuedGraphqlBodies answer the next GraphQL requests in order, before graphqlBody.
+	queuedGraphqlBodies   []string
+	receivedGraphqlBodies []string
+	lastAuthorization     string
+}
+
+type receivedLinearGraphqlRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
 }
 
 func TestGetIssueProjectUuid_Success_WhenTokenIsReusedAcrossQueries(t *testing.T) {
@@ -145,6 +154,120 @@ func TestCreateAgentActivity_Failure_WhenAgentActivityIsNotCreated(t *testing.T)
 	require.Error(t, err)
 }
 
+func TestMoveIssueToCompletedState_Success_WhenFirstCompletedStateByPositionIsChosen(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-review","name":"In Review","type":"started","position":0.5},{"id":"state-released","name":"Released","type":"completed","position":3},{"id":"state-done","name":"Done","type":"completed","position":1.5}]}}}}}`,
+			`{"data":{"issueUpdate":{"success":true}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	require.NoError(t, linearClient.MoveIssueToCompletedState(context.Background(), "issue-uuid-1"))
+	require.Len(t, fakeApi.receivedGraphqlBodies, 2)
+
+	var statesRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[0]), &statesRequest))
+	assert.Contains(t, statesRequest.Query, "states(first: 250) { nodes { id name type position } }")
+	assert.Equal(t, "issue-uuid-1", statesRequest.Variables["issueId"])
+
+	var issueUpdateRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[1]), &issueUpdateRequest))
+	assert.Contains(t, issueUpdateRequest.Query, "issueUpdate(id: $issueId, input: $input)")
+	assert.Equal(t, "issue-uuid-1", issueUpdateRequest.Variables["issueId"])
+	assert.Equal(t, map[string]any{"stateId": "state-done"}, issueUpdateRequest.Variables["input"])
+}
+
+func TestMoveIssueToCompletedState_Failure_WhenTeamHasNoCompletedState(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-todo","name":"Todo","type":"unstarted","position":1}]}}}}}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.MoveIssueToCompletedState(context.Background(), "issue-uuid-1")
+	require.ErrorIs(t, err, infra.ErrLinearWorkflowStateNotFound)
+	assert.Contains(t, err.Error(), "completed state")
+	assert.Len(t, fakeApi.receivedGraphqlBodies, 1)
+}
+
+func TestMoveIssueToCompletedState_Failure_WhenIssueIsNotUpdated(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-done","name":"Done","type":"completed","position":1}]}}}}}`,
+			`{"data":{"issueUpdate":{"success":false}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.MoveIssueToCompletedState(context.Background(), "issue-uuid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "did not update the issue to state state-done")
+}
+
+func TestMoveIssueToNamedState_Success_WhenStateNameMatchesInAnyCase(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-todo","name":"Todo","type":"unstarted","position":1},{"id":"state-review","name":"in REVIEW","type":"started","position":2}]}}}}}`,
+			`{"data":{"issueUpdate":{"success":true}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	require.NoError(t, linearClient.MoveIssueToNamedState(context.Background(), "issue-uuid-1", "In Review"))
+	require.Len(t, fakeApi.receivedGraphqlBodies, 2)
+
+	var statesRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[0]), &statesRequest))
+	assert.Contains(t, statesRequest.Query, "states(first: 250) { nodes { id name type position } }")
+	assert.Equal(t, "issue-uuid-1", statesRequest.Variables["issueId"])
+
+	var issueUpdateRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[1]), &issueUpdateRequest))
+	assert.Equal(t, "issue-uuid-1", issueUpdateRequest.Variables["issueId"])
+	assert.Equal(t, map[string]any{"stateId": "state-review"}, issueUpdateRequest.Variables["input"])
+}
+
+func TestMoveIssueToNamedState_Success_WhenSeveralStatesMatchTheName(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-review-late","name":"In Review","type":"started","position":4},{"id":"state-review-early","name":"in review","type":"started","position":2.5},{"id":"state-done","name":"Done","type":"completed","position":1}]}}}}}`,
+			`{"data":{"issueUpdate":{"success":true}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	require.NoError(t, linearClient.MoveIssueToNamedState(context.Background(), "issue-uuid-1", "In Review"))
+	require.Len(t, fakeApi.receivedGraphqlBodies, 2)
+
+	var issueUpdateRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[1]), &issueUpdateRequest))
+	assert.Equal(t, map[string]any{"stateId": "state-review-early"}, issueUpdateRequest.Variables["input"])
+}
+
+func TestMoveIssueToNamedState_Failure_WhenTeamHasNoStateWithTheName(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":{"issue":{"team":{"states":{"nodes":[{"id":"state-todo","name":"Todo","type":"unstarted","position":1},{"id":"state-reviewed","name":"In Review Later","type":"started","position":2}]}}}}}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.MoveIssueToNamedState(context.Background(), "issue-uuid-1", "In Review")
+	require.ErrorIs(t, err, infra.ErrLinearWorkflowStateNotFound)
+	assert.Contains(t, err.Error(), `"In Review"`)
+	assert.Len(t, fakeApi.receivedGraphqlBodies, 1)
+}
+
 func newFakeLinearServer(t *testing.T, fakeApi *fakeLinearApi) *httptest.Server {
 	t.Helper()
 
@@ -162,9 +285,21 @@ func newFakeLinearServer(t *testing.T, fakeApi *fakeLinearApi) *httptest.Server 
 				"expires_in":   2592000,
 			})
 		case "/graphql":
+			graphqlRequestBody, err := io.ReadAll(request.Body)
+			require.NoError(t, err)
+
+			fakeApi.receivedGraphqlBodies = append(fakeApi.receivedGraphqlBodies, string(graphqlRequestBody))
 			fakeApi.lastAuthorization = request.Header.Get("Authorization")
+
+			graphqlResponseBody := fakeApi.graphqlBody
+
+			if len(fakeApi.queuedGraphqlBodies) > 0 {
+				graphqlResponseBody = fakeApi.queuedGraphqlBodies[0]
+				fakeApi.queuedGraphqlBodies = fakeApi.queuedGraphqlBodies[1:]
+			}
+
 			responseWriter.WriteHeader(fakeApi.graphqlStatus)
-			_, _ = responseWriter.Write([]byte(fakeApi.graphqlBody))
+			_, _ = responseWriter.Write([]byte(graphqlResponseBody))
 		default:
 			responseWriter.WriteHeader(http.StatusNotFound)
 		}

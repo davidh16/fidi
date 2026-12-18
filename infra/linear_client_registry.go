@@ -17,6 +17,8 @@ var linearAppAgentKinds = []agentSessionModel.AgentKindEnum{
 
 type LinearClientRegistryInterface interface {
 	CreateAgentActivity(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
+	MoveIssueToCompletedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error
+	MoveIssueToNamedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string, stateName string) error
 }
 
 type LinearClientRegistry struct {
@@ -70,4 +72,24 @@ func (linearClientRegistry *LinearClientRegistry) CreateAgentActivity(
 	}
 
 	return agentLinearClient.CreateAgentActivity(ctx, linearAgentSessionUuid, activityContent)
+}
+
+// MoveIssueToCompletedState moves the issue to the completed state of its team, as the app of agentKind.
+func (linearClientRegistry *LinearClientRegistry) MoveIssueToCompletedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error {
+	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
+	if !found {
+		return fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)
+	}
+
+	return agentLinearClient.MoveIssueToCompletedState(ctx, linearIssueUuid)
+}
+
+// MoveIssueToNamedState moves the issue to the state of its team with stateName in any case, as the app of agentKind.
+func (linearClientRegistry *LinearClientRegistry) MoveIssueToNamedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string, stateName string) error {
+	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
+	if !found {
+		return fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)
+	}
+
+	return agentLinearClient.MoveIssueToNamedState(ctx, linearIssueUuid, stateName)
 }

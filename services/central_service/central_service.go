@@ -92,10 +92,13 @@ func NewCentralService(
 		centralRepo.WebhookDeliveryWriteRepo,
 		centralRepo.ProjectReadRepo,
 		centralRepo.IssueReadRepo,
+		centralRepo.IssueWriteRepo,
 		centralRepo.PullRequestReadRepo,
 		centralRepo.PullRequestWriteRepo,
 		centralRepo.AgentSessionReadRepo,
 		agentRunService,
+		centralInfra.GitClient,
+		centralInfra.LinearClientRegistry,
 		centralInfra.BridgeSettingsClient,
 		pullRequestCommentCollectionWait,
 	)

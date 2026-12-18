@@ -71,6 +71,9 @@ const issueMovedAwayMessage = "I stopped the work, because this issue moves to a
 // The bridge checks at this interval whether the stopped runs of a moving issue have ended.
 const issueRunsStopCheckInterval = 100 * time.Millisecond
 
+// The bridge waits this long for the stopped runs of an issue to end.
+const issueRunsStopTimeout = 30 * time.Second
+
 // The agent gets this long to write the handoff of a moving issue.
 const issueMoveHandoffTimeout = 8 * time.Minute
 
@@ -158,6 +161,8 @@ type queuedAgentRun struct {
 type AgentRunServiceInterface interface {
 	StartAgentRun(ctx context.Context, input *StartAgentRunInput) error
 	StopAgentRuns(ctx context.Context, input *StopAgentRunsInput) error
+	// StopIssueAgentRuns stops every run of the issue, and returns when its active run has ended.
+	StopIssueAgentRuns(ctx context.Context, input *StopIssueAgentRunsInput) error
 	// HandOverIssue stops every run of the issue, and returns the handoff of the main session, or "" when the issue has no CLI session.
 	HandOverIssue(ctx context.Context, input *HandOverIssueInput) (string, error)
 	ContinuePendingAgentRuns(ctx context.Context) error
@@ -416,6 +421,32 @@ func (agentRunService *AgentRunService) StopAgentRuns(ctx context.Context, input
 	return nil
 }
 
+func (agentRunService *AgentRunService) StopIssueAgentRuns(ctx context.Context, input *StopIssueAgentRunsInput) error {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	removedAgentRunCount := agentRunService.stopIssueAgentRuns(input.IssueUuid, input.StopReply)
+
+	stopCtx, cancelStop := context.WithTimeout(ctx, issueRunsStopTimeout)
+	defer cancelStop()
+
+	if err := agentRunService.waitUntilIssueRunsEnd(stopCtx, input.IssueUuid); err != nil {
+		return services.Internal(sentinel_errors.AgentRunsStopTimedOutErrCategory, err)
+	}
+
+	agentRunService.appLogger.Info().
+		Str("issue_uuid", input.IssueUuid).
+		Int("removed_waiting_runs", removedAgentRunCount).
+		Msg("agent runs of the issue stopped")
+
+	return nil
+}
+
 func (agentRunService *AgentRunService) HandOverIssue(ctx context.Context, input *HandOverIssueInput) (string, error) {
 	if err := agentRunService.inputValidator.Struct(input); err != nil {
 		return "", services.BadRequest(
@@ -425,25 +456,7 @@ func (agentRunService *AgentRunService) HandOverIssue(ctx context.Context, input
 		)
 	}
 
-	agentRunService.agentRunQueueMutex.Lock()
-
-	activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid]
-	if activeAgentRun != nil && activeAgentRun.cancelAgentRun != nil {
-		activeAgentRun.stopReply = issueMovedAwayMessage
-		activeAgentRun.cancelAgentRun()
-	}
-
-	removedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid]
-
-	if issueHasActiveRun {
-		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = nil
-	}
-
-	agentRunService.agentRunQueueMutex.Unlock()
-
-	for _, removedAgentRun := range removedAgentRuns {
-		agentRunService.deletePendingAgentRunOrLogFailure(removedAgentRun)
-	}
+	removedAgentRunCount := agentRunService.stopIssueAgentRuns(input.IssueUuid, issueMovedAwayMessage)
 
 	handoffCtx, cancelHandoff := context.WithTimeout(agentRunService.runContext, issueMoveHandoffTimeout)
 	defer cancelHandoff()
@@ -484,7 +497,7 @@ func (agentRunService *AgentRunService) HandOverIssue(ctx context.Context, input
 
 	agentRunService.appLogger.Info().
 		Str("issue_identifier", issue.Identifier).
-		Int("removed_waiting_runs", len(removedAgentRuns)).
+		Int("removed_waiting_runs", removedAgentRunCount).
 		Msg("issue handed over to another computer")
 
 	return handoffResult.FinalMessage, nil
@@ -673,6 +686,31 @@ func (agentRunService *AgentRunService) SaveContextHandoffTokens(ctx context.Con
 	return input.ContextHandoffTokens, nil
 }
 
+// stopIssueAgentRuns stops the active run of the issue with stopReply, removes its waiting runs, and returns their count.
+func (agentRunService *AgentRunService) stopIssueAgentRuns(issueUuid string, stopReply string) int {
+	agentRunService.agentRunQueueMutex.Lock()
+
+	activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[issueUuid]
+	if activeAgentRun != nil && activeAgentRun.cancelAgentRun != nil {
+		activeAgentRun.stopReply = stopReply
+		activeAgentRun.cancelAgentRun()
+	}
+
+	removedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[issueUuid]
+
+	if issueHasActiveRun {
+		agentRunService.queuedAgentRunsByIssueUuid[issueUuid] = nil
+	}
+
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	for _, removedAgentRun := range removedAgentRuns {
+		agentRunService.deletePendingAgentRunOrLogFailure(removedAgentRun)
+	}
+
+	return len(removedAgentRuns)
+}
+
 // waitUntilIssueRunsEnd returns when the issue has no active run, or an error when ctx ends first.
 func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Context, issueUuid string) error {
 	stopCheckTicker := time.NewTicker(issueRunsStopCheckInterval)
@@ -689,7 +727,7 @@ func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Contex
 
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("the runs of the moving issue did not stop: %w", ctx.Err())
+			return fmt.Errorf("the runs of the issue did not stop: %w", ctx.Err())
 		case <-stopCheckTicker.C:
 		}
 	}

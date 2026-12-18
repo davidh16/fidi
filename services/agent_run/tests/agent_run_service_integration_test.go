@@ -956,6 +956,34 @@ func TestHandOverIssue_Success_WhenIssueHasNoCliSession(t *testing.T) {
 	assert.Empty(t, testSetup.fakeAgentCli.AgentRunRequests)
 }
 
+func TestStopIssueAgentRuns_Success_WhenActiveRunEndsBeforeReturn(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 2),
+		ReleaseRun:       make(chan struct{}),
+	})
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCli.AgentRunRequests
+	startTestFollowUpRun(t, testSetup)
+
+	require.NoError(t, testSetup.agentRunService.StopIssueAgentRuns(context.Background(), &agentRunServicePackage.StopIssueAgentRunsInput{
+		IssueUuid: "issue-1",
+		StopReply: "I stopped the work, because the pull request of this issue was merged.",
+	}))
+
+	agentRunStatuses, err := testSetup.agentRunService.ListAgentRunStatuses(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, agentRunStatuses)
+
+	assert.Equal(t, 1, countActivitiesOfType(testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum))
+	assert.Equal(t, 0, countActivitiesOfType(testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum))
+
+	stopReply := waitForActivityType(t, testSetup.fakeLinearClient, infra.ResponseLinearAgentActivityTypeEnum)
+	assert.Equal(t, "I stopped the work, because the pull request of this issue was merged.", stopReply.ActivityContent.Body)
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
+	assert.Empty(t, testSetup.fakeAgentCli.AgentRunRequests)
+}
+
 func TestStartAgentRun_Success_WhenNewWorktreeStartsFromPushedBranch(t *testing.T) {
 	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
 		AgentRunRequests: make(chan infra.AgentRunRequest, 1),

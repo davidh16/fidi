@@ -23,6 +23,12 @@ type RoutePullRequestCommentInput struct {
 	ReviewState string
 }
 
+type FinishMergedPullRequestInput struct {
+	DeliveryUuid       string `validate:"required"`
+	RepositoryFullName string `validate:"required"`
+	PullRequestNumber  int    `validate:"required"`
+}
+
 // SaveAllowedGithubLoginsInput holds the logins as the person typed them, separated by commas or spaces.
 type SaveAllowedGithubLoginsInput struct {
 	AllowedGithubLoginsText string `validate:"omitempty"`
