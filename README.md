@@ -166,6 +166,7 @@ Each issue has its own git worktree and its own branch. The branch name is the i
 - **Questions:** when the issue is not clear, the agent asks in Linear and stops. Your answer continues the same session.
 - **One run at a time:** each issue has at most one run. A new message waits until the current run ends. Linear shows that it waits.
 - **Time limit:** a run stops after 2 hours.
+- **Blocked issues:** when an open issue blocks the issue, the agent waits. It starts when all blocking issues are done or canceled.
 - **New pull request:** when the agent opens the pull request, Fidi moves the issue to "In Review". The team of the issue must have a state with that name.
 - **Merged pull request:** when you merge the pull request, Fidi stops the work, moves the issue to Done, and deletes the worktree and the branch.
 

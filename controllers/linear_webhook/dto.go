@@ -13,6 +13,26 @@ type LinearWebhookRequest struct {
 	PromptContext string `json:"promptContext" validate:"omitempty"`
 	// AgentActivity is the message that the person wrote, in a "prompted" event.
 	AgentActivity *LinearAgentActivity `json:"agentActivity" validate:"omitempty"`
+	// IssueData is the issue after the change, in an "Issue" event.
+	IssueData *LinearIssueData `json:"data" validate:"omitempty"`
+	// UpdatedFrom holds the earlier values of the changed fields, in an "update" event.
+	UpdatedFrom *LinearIssueUpdatedFrom `json:"updatedFrom" validate:"omitempty"`
+}
+
+type LinearIssueData struct {
+	Uuid       string               `json:"id" validate:"omitempty"`
+	Identifier string               `json:"identifier" validate:"omitempty"`
+	State      *LinearWorkflowState `json:"state" validate:"omitempty"`
+}
+
+// LinearWorkflowState has a Type such as "started", "completed" or "canceled".
+type LinearWorkflowState struct {
+	Type string `json:"type" validate:"omitempty"`
+}
+
+// LinearIssueUpdatedFrom has a StateUuid only when the state of the issue changed.
+type LinearIssueUpdatedFrom struct {
+	StateUuid *string `json:"stateId" validate:"omitempty"`
 }
 
 // LinearAgentActivity holds the message in Content.Body, or in Body for an older payload shape.

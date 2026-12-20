@@ -13,8 +13,10 @@ type PendingAgentRun struct {
 	StartedAt *time.Time `gorm:"column:started_at"`
 	// NotBefore is the time at which the usage limit of the agent resets, and nil means at once.
 	NotBefore *time.Time `gorm:"column:not_before"`
-	CreatedAt time.Time  `gorm:"column:created_at;not null"`
-	UpdatedAt time.Time  `gorm:"column:updated_at;not null"`
+	// BlockedByIssues is set while an open Linear issue blocks the issue of the run, and such a run does not start.
+	BlockedByIssues bool      `gorm:"column:blocked_by_issues;not null"`
+	CreatedAt       time.Time `gorm:"column:created_at;not null"`
+	UpdatedAt       time.Time `gorm:"column:updated_at;not null"`
 }
 
 func (pendingAgentRun *PendingAgentRun) TableName() string {

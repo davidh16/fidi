@@ -9,7 +9,7 @@ import (
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 )
 
-// FakeAgentRunService records each started and stopped run and runs nothing.
+// FakeAgentRunService records each started, blocked and stopped run, runs nothing, and lists no blocked run.
 type FakeAgentRunService struct {
 	// IssueAgentRunsStopping is called at each stop of the runs of an issue, when it is set.
 	IssueAgentRunsStopping func(input *agentRunServicePackage.StopIssueAgentRunsInput)
@@ -17,6 +17,8 @@ type FakeAgentRunService struct {
 	startedRuns            []agentRunServicePackage.StartAgentRunInput
 	stoppedRuns            []agentRunServicePackage.StopAgentRunsInput
 	stoppedIssueRuns       []agentRunServicePackage.StopIssueAgentRunsInput
+	storedBlockedRuns      []agentRunServicePackage.StartAgentRunInput
+	startedBlockedRuns     []agentRunServicePackage.StartBlockedAgentRunInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(ctx context.Context, input *agentRunServicePackage.StartAgentRunInput) error {
@@ -24,6 +26,28 @@ func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(ctx context.Contex
 	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	fakeAgentRunService.startedRuns = append(fakeAgentRunService.startedRuns, *input)
+
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StoreBlockedAgentRun(ctx context.Context, input *agentRunServicePackage.StartAgentRunInput) error {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	fakeAgentRunService.storedBlockedRuns = append(fakeAgentRunService.storedBlockedRuns, *input)
+
+	return nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) ListBlockedAgentRuns(ctx context.Context) ([]agentRunServicePackage.BlockedAgentRunOutput, error) {
+	return []agentRunServicePackage.BlockedAgentRunOutput{}, nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StartBlockedAgentRun(ctx context.Context, input *agentRunServicePackage.StartBlockedAgentRunInput) error {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	fakeAgentRunService.startedBlockedRuns = append(fakeAgentRunService.startedBlockedRuns, *input)
 
 	return nil
 }
@@ -97,4 +121,18 @@ func (fakeAgentRunService *FakeAgentRunService) StoppedIssueRuns() []agentRunSer
 	defer fakeAgentRunService.recordedRunsMutex.Unlock()
 
 	return append([]agentRunServicePackage.StopIssueAgentRunsInput{}, fakeAgentRunService.stoppedIssueRuns...)
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StoredBlockedRuns() []agentRunServicePackage.StartAgentRunInput {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	return append([]agentRunServicePackage.StartAgentRunInput{}, fakeAgentRunService.storedBlockedRuns...)
+}
+
+func (fakeAgentRunService *FakeAgentRunService) StartedBlockedRuns() []agentRunServicePackage.StartBlockedAgentRunInput {
+	fakeAgentRunService.recordedRunsMutex.Lock()
+	defer fakeAgentRunService.recordedRunsMutex.Unlock()
+
+	return append([]agentRunServicePackage.StartBlockedAgentRunInput{}, fakeAgentRunService.startedBlockedRuns...)
 }

@@ -160,6 +160,12 @@ type queuedAgentRun struct {
 
 type AgentRunServiceInterface interface {
 	StartAgentRun(ctx context.Context, input *StartAgentRunInput) error
+	// StoreBlockedAgentRun stores the run as blocked, and the run starts only at StartBlockedAgentRun.
+	StoreBlockedAgentRun(ctx context.Context, input *StartAgentRunInput) error
+	// ListBlockedAgentRuns returns the blocked runs from the oldest to the newest.
+	ListBlockedAgentRuns(ctx context.Context) ([]BlockedAgentRunOutput, error)
+	// StartBlockedAgentRun starts the blocked run, and does nothing when the run is no longer stored or no longer blocked.
+	StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error
 	StopAgentRuns(ctx context.Context, input *StopAgentRunsInput) error
 	// StopIssueAgentRuns stops every run of the issue, and returns when its active run has ended.
 	StopIssueAgentRuns(ctx context.Context, input *StopIssueAgentRunsInput) error
@@ -349,6 +355,150 @@ func (agentRunService *AgentRunService) StartAgentRun(ctx context.Context, input
 	return nil
 }
 
+func (agentRunService *AgentRunService) StoreBlockedAgentRun(ctx context.Context, input *StartAgentRunInput) error {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
+	defer cancelStore()
+
+	blockedPendingAgentRun := &pendingAgentRunModel.PendingAgentRun{
+		Uuid:             uuid.NewString(),
+		IssueUuid:        input.IssueUuid,
+		AgentSessionUuid: input.AgentSessionUuid,
+		Prompt:           input.Prompt,
+		ResumeCliSession: input.ResumeCliSession,
+		BlockedByIssues:  true,
+	}
+
+	if err := agentRunService.pendingAgentRunWriteRepo.CreatePendingAgentRun(storeCtx, blockedPendingAgentRun); err != nil {
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("store the blocked agent run: %w", err))
+	}
+
+	agentRunService.appLogger.Info().
+		Str("agent_session_uuid", input.AgentSessionUuid).
+		Msg("blocked agent run stored")
+
+	return nil
+}
+
+func (agentRunService *AgentRunService) ListBlockedAgentRuns(ctx context.Context) ([]BlockedAgentRunOutput, error) {
+	blockedPendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListBlockedPendingAgentRuns(ctx)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the blocked agent runs: %w", err))
+	}
+
+	blockedAgentRuns := make([]BlockedAgentRunOutput, 0, len(blockedPendingAgentRuns))
+
+	for _, blockedPendingAgentRun := range blockedPendingAgentRuns {
+		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, blockedPendingAgentRun.AgentSessionUuid)
+		if err != nil || agentSession == nil {
+			return nil, services.Internal(
+				sentinel_errors.AgentRunStorageFailedErrCategory,
+				errors.Join(fmt.Errorf("read the agent session %s of a blocked agent run", blockedPendingAgentRun.AgentSessionUuid), err),
+			)
+		}
+
+		issue, err := agentRunService.issueReadRepo.GetIssueByUuid(ctx, blockedPendingAgentRun.IssueUuid)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the issue of a blocked agent run: %w", err))
+		}
+
+		blockedAgentRuns = append(blockedAgentRuns, BlockedAgentRunOutput{
+			PendingAgentRunUuid:    blockedPendingAgentRun.Uuid,
+			AgentSessionUuid:       agentSession.Uuid,
+			AgentKind:              agentSession.AgentKind,
+			LinearAgentSessionUuid: agentSession.LinearAgentSessionUuid,
+			IssueUuid:              issue.Uuid,
+			LinearIssueUuid:        issue.LinearIssueUuid,
+			IssueIdentifier:        issue.Identifier,
+		})
+	}
+
+	return blockedAgentRuns, nil
+}
+
+func (agentRunService *AgentRunService) StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	blockedPendingAgentRun, err := agentRunService.pendingAgentRunReadRepo.GetPendingAgentRunByUuid(ctx, input.PendingAgentRunUuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the blocked agent run: %w", err))
+	}
+
+	if blockedPendingAgentRun == nil || !blockedPendingAgentRun.BlockedByIssues {
+		agentRunService.appLogger.Info().
+			Str("pending_agent_run_uuid", input.PendingAgentRunUuid).
+			Msg("the agent run is no longer blocked, so the bridge does not start it again")
+
+		return nil
+	}
+
+	agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, blockedPendingAgentRun.AgentSessionUuid)
+	if err != nil || agentSession == nil {
+		return services.Internal(
+			sentinel_errors.AgentRunStorageFailedErrCategory,
+			errors.Join(fmt.Errorf("read the agent session %s of the blocked agent run", blockedPendingAgentRun.AgentSessionUuid), err),
+		)
+	}
+
+	runIsUnblocked, err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunUnblocked(ctx, blockedPendingAgentRun.Uuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("unblock the agent run: %w", err))
+	}
+
+	if !runIsUnblocked {
+		return nil
+	}
+
+	if agentRunService.runContext.Err() != nil {
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", agentSession.Uuid).
+			Msg("unblocked agent run stored for the next start of the bridge")
+
+		return nil
+	}
+
+	unblockedAgentRunInput := &StartAgentRunInput{
+		AgentSessionUuid:       agentSession.Uuid,
+		AgentKind:              agentSession.AgentKind,
+		LinearAgentSessionUuid: agentSession.LinearAgentSessionUuid,
+		IssueUuid:              blockedPendingAgentRun.IssueUuid,
+		Prompt:                 blockedPendingAgentRun.Prompt,
+		ResumeCliSession:       blockedPendingAgentRun.ResumeCliSession,
+	}
+
+	runIsQueued := agentRunService.queueAgentRun(&queuedAgentRun{
+		input:               unblockedAgentRunInput,
+		pendingAgentRunUuid: blockedPendingAgentRun.Uuid,
+	})
+
+	agentRunService.appLogger.Info().
+		Str("agent_session_uuid", agentSession.Uuid).
+		Bool("queued", runIsQueued).
+		Msg("blocked agent run started")
+
+	if runIsQueued {
+		agentRunService.postAgentActivityOrLogFailure(agentSession.AgentKind, agentSession.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+			Type: infra.ThoughtLinearAgentActivityTypeEnum,
+			Body: agentRunQueuedMessage,
+		})
+	}
+
+	return nil
+}
+
 // StopAgentRuns stops the active run and the waiting runs of the agent session, and of no other session.
 func (agentRunService *AgentRunService) StopAgentRuns(ctx context.Context, input *StopAgentRunsInput) error {
 	if err := agentRunService.inputValidator.Struct(input); err != nil {
@@ -396,10 +546,16 @@ func (agentRunService *AgentRunService) StopAgentRuns(ctx context.Context, input
 		}
 	}
 
+	removedBlockedAgentRunCount, err := agentRunService.pendingAgentRunWriteRepo.DeleteBlockedPendingAgentRunsByAgentSessionUuid(storeCtx, input.AgentSessionUuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("delete the blocked agent runs of the session: %w", err))
+	}
+
 	agentRunService.appLogger.Info().
 		Str("agent_session_uuid", input.AgentSessionUuid).
 		Bool("active_run_stopped", activeRunIsStopped).
 		Int("waiting_runs_removed", len(removedAgentRuns)).
+		Int64("blocked_runs_removed", removedBlockedAgentRunCount).
 		Msg("agent runs stopped by the person")
 
 	// runAgent posts the stop reply of a stopped active run.
@@ -409,7 +565,7 @@ func (agentRunService *AgentRunService) StopAgentRuns(ctx context.Context, input
 
 	stopReply := agentRunStoppedMessage
 
-	if len(removedAgentRuns) == 0 {
+	if len(removedAgentRuns) == 0 && removedBlockedAgentRunCount == 0 {
 		stopReply = noAgentRunToStopMessage
 	}
 
@@ -503,7 +659,7 @@ func (agentRunService *AgentRunService) HandOverIssue(ctx context.Context, input
 	return handoffResult.FinalMessage, nil
 }
 
-// ContinuePendingAgentRuns starts the stored runs again in the order in which they came, once before the server starts.
+// ContinuePendingAgentRuns starts the stored runs that are not blocked again in the order in which they came, once before the server starts.
 func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Context) error {
 	pendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListPendingAgentRuns(ctx)
 	if err != nil {
@@ -511,6 +667,10 @@ func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Con
 	}
 
 	for _, pendingAgentRun := range pendingAgentRuns {
+		if pendingAgentRun.BlockedByIssues {
+			continue
+		}
+
 		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, pendingAgentRun.AgentSessionUuid)
 		if err != nil {
 			return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the agent session of a stored agent run: %w", err))
@@ -686,7 +846,7 @@ func (agentRunService *AgentRunService) SaveContextHandoffTokens(ctx context.Con
 	return input.ContextHandoffTokens, nil
 }
 
-// stopIssueAgentRuns stops the active run of the issue with stopReply, removes its waiting runs, and returns their count.
+// stopIssueAgentRuns stops the active run of the issue with stopReply, removes its waiting and blocked runs, and returns their count.
 func (agentRunService *AgentRunService) stopIssueAgentRuns(issueUuid string, stopReply string) int {
 	agentRunService.agentRunQueueMutex.Lock()
 
@@ -708,7 +868,18 @@ func (agentRunService *AgentRunService) stopIssueAgentRuns(issueUuid string, sto
 		agentRunService.deletePendingAgentRunOrLogFailure(removedAgentRun)
 	}
 
-	return len(removedAgentRuns)
+	deleteStoreCtx, cancelDeleteStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
+	defer cancelDeleteStore()
+
+	removedBlockedAgentRunCount, err := agentRunService.pendingAgentRunWriteRepo.DeleteBlockedPendingAgentRunsByIssueUuid(deleteStoreCtx, issueUuid)
+	if err != nil {
+		agentRunService.appLogger.Error().
+			Err(err).
+			Str("issue_uuid", issueUuid).
+			Msg("failed to delete the blocked agent runs of the issue")
+	}
+
+	return len(removedAgentRuns) + int(removedBlockedAgentRunCount)
 }
 
 // waitUntilIssueRunsEnd returns when the issue has no active run, or an error when ctx ends first.

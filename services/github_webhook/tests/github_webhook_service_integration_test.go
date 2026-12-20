@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -522,19 +521,16 @@ func newGithubWebhookTestSetup(t *testing.T, localRepositoryPath string) *github
 func newMergedPullRequestTestSetup(t *testing.T) *githubWebhookTestSetup {
 	t.Helper()
 
-	t.Setenv("GIT_AUTHOR_NAME", "Bridge Test")
-	t.Setenv("GIT_AUTHOR_EMAIL", "bridge-test@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Bridge Test")
-	t.Setenv("GIT_COMMITTER_EMAIL", "bridge-test@example.com")
+	infrastructure.SetTestGitIdentity(t)
 
 	localRepositoryPath := filepath.Join(t.TempDir(), "clone")
 	worktreePath := filepath.Join(t.TempDir(), "eng-12")
 
-	runTestGit(t, "init", "-q", "-b", "main", localRepositoryPath)
+	infrastructure.RunTestGit(t, "init", "-q", "-b", "main", localRepositoryPath)
 	require.NoError(t, os.WriteFile(filepath.Join(localRepositoryPath, "README.md"), []byte("seed\n"), 0o600))
-	runTestGit(t, "-C", localRepositoryPath, "add", ".")
-	runTestGit(t, "-C", localRepositoryPath, "commit", "-q", "-m", "Seed")
-	runTestGit(t, "-C", localRepositoryPath, "worktree", "add", "-q", "-b", "eng-12", worktreePath, "HEAD")
+	infrastructure.RunTestGit(t, "-C", localRepositoryPath, "add", ".")
+	infrastructure.RunTestGit(t, "-C", localRepositoryPath, "commit", "-q", "-m", "Seed")
+	infrastructure.RunTestGit(t, "-C", localRepositoryPath, "worktree", "add", "-q", "-b", "eng-12", worktreePath, "HEAD")
 
 	testSetup := newGithubWebhookTestSetup(t, localRepositoryPath)
 	testSetup.localRepositoryPath = localRepositoryPath
@@ -587,13 +583,4 @@ func readSavedAllowedGithubLogins(t *testing.T) string {
 	require.NoError(t, err)
 
 	return savedSettingValuesByName["GITHUB_ALLOWED_LOGINS"]
-}
-
-func runTestGit(t *testing.T, gitArgs ...string) string {
-	t.Helper()
-
-	gitOutput, err := exec.Command("git", gitArgs...).CombinedOutput()
-	require.NoError(t, err, string(gitOutput))
-
-	return strings.TrimSpace(string(gitOutput))
 }

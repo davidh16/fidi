@@ -46,6 +46,9 @@ const computerLabelGroupDescription = "The computer that runs the agent of this 
 
 const ownerQuestionText = "Which computer should work on this issue?";
 
+// An issue that moves to a Linear state of one of these types no longer blocks other issues.
+const finishedIssueStateTypes = ["completed", "canceled"];
+
 // The relay stores these messages for a computer like webhooks. The bridge handles them on these paths.
 const issueHandoverRequestPath = "/api/v1/relay/issue-handover-request";
 const issueHandoverPath = "/api/v1/relay/issue-handover";
@@ -312,12 +315,13 @@ export class WebhookRelay {
     const routingToNoComputer = { recipientComputerIds: [], waitingSessionUuid: null };
     const sessionUuid = linearWebhook?.agentSession?.id;
 
-    // The alarm compares the Computer label of a changed issue with its owner. No computer gets the webhook.
+    // The alarm compares the Computer label of a changed issue with its owner.
+    // Only a move to a finished state goes to every computer, because a blocked issue can be on any computer.
     if (linearWebhook?.type === "Issue" && typeof linearWebhook.data?.id === "string") {
       this.ctx.storage.sql.exec("INSERT INTO issue_label_checks (issue_uuid) VALUES (?) ON CONFLICT (issue_uuid) DO NOTHING", linearWebhook.data.id);
       this.ctx.storage.setAlarm(Date.now());
 
-      return routingToNoComputer;
+      return isIssueFinished(linearWebhook) ? routingToEveryComputer : routingToNoComputer;
     }
 
     if (linearWebhook?.type !== "AgentSessionEvent" || typeof sessionUuid !== "string") {
@@ -1221,6 +1225,15 @@ function parsedJsonOrNull(jsonBytes) {
 }
 
 // githubWebhookRepository returns the lowercase "owner/name" of a GitHub webhook, or "" when the body has none.
+// isIssueFinished is true when the Issue webhook is for a move of the issue to a completed or canceled state.
+function isIssueFinished(issueWebhook) {
+  return (
+    issueWebhook.action === "update" &&
+    typeof issueWebhook.updatedFrom?.stateId === "string" &&
+    finishedIssueStateTypes.includes(issueWebhook.data?.state?.type)
+  );
+}
+
 function githubWebhookRepository(webhookBody) {
   return (parsedJsonOrNull(webhookBody)?.repository?.full_name ?? "").toLowerCase();
 }

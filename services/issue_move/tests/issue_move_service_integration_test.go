@@ -5,9 +5,7 @@ package tests
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/davidh16/fidi/infra"
@@ -34,24 +32,15 @@ type issueMoveTestSetup struct {
 func newIssueMoveTestSetup(t *testing.T) *issueMoveTestSetup {
 	t.Helper()
 
-	t.Setenv("GIT_AUTHOR_NAME", "Bridge Test")
-	t.Setenv("GIT_AUTHOR_EMAIL", "bridge-test@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Bridge Test")
-	t.Setenv("GIT_COMMITTER_EMAIL", "bridge-test@example.com")
+	infrastructure.SetTestGitIdentity(t)
 
-	repositoriesPath := t.TempDir()
-	seedRepositoryPath := filepath.Join(repositoriesPath, "seed")
-	originRepositoryPath := filepath.Join(repositoriesPath, "origin.git")
-	cloneRepositoryPath := filepath.Join(repositoriesPath, "clone")
-	otherComputerClonePath := filepath.Join(repositoriesPath, "other-computer-clone")
+	originRepositoryPath := infrastructure.NewTestOriginRepository(t)
+	clonesPath := t.TempDir()
+	cloneRepositoryPath := filepath.Join(clonesPath, "clone")
+	otherComputerClonePath := filepath.Join(clonesPath, "other-computer-clone")
 
-	runTestGit(t, "init", "-q", "-b", "main", seedRepositoryPath)
-	require.NoError(t, os.WriteFile(filepath.Join(seedRepositoryPath, "README.md"), []byte("seed\n"), 0o600))
-	runTestGit(t, "-C", seedRepositoryPath, "add", ".")
-	runTestGit(t, "-C", seedRepositoryPath, "commit", "-q", "-m", "Seed")
-	runTestGit(t, "clone", "-q", "--bare", seedRepositoryPath, originRepositoryPath)
-	runTestGit(t, "clone", "-q", originRepositoryPath, cloneRepositoryPath)
-	runTestGit(t, "clone", "-q", originRepositoryPath, otherComputerClonePath)
+	infrastructure.RunTestGit(t, "clone", "-q", originRepositoryPath, cloneRepositoryPath)
+	infrastructure.RunTestGit(t, "clone", "-q", originRepositoryPath, otherComputerClonePath)
 
 	testDependencies := infrastructure.NewTestDependencies(t)
 
@@ -117,7 +106,7 @@ func TestReceiveIssueHandover_Success_WhenWorktreeCatchesUpWithPushedBranch(t *t
 	ctx := context.Background()
 
 	worktreePath := filepath.Join(t.TempDir(), "per-28")
-	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "worktree", "add", "-q", "-b", "per-28", worktreePath, "origin/HEAD")
+	infrastructure.RunTestGit(t, "-C", testSetup.cloneRepositoryPath, "worktree", "add", "-q", "-b", "per-28", worktreePath, "origin/HEAD")
 	createTestIssueWithBranch(t, testSetup, &worktreePath)
 	pushWorkFromOtherComputer(t, testSetup)
 
@@ -137,7 +126,7 @@ func TestReceiveIssueHandover_Success_WhenWorktreeCatchesUpWithPushedBranch(t *t
 func TestReceiveIssueHandover_Success_WhenBranchWithoutWorktreeCatchesUp(t *testing.T) {
 	testSetup := newIssueMoveTestSetup(t)
 
-	runTestGit(t, "-C", testSetup.cloneRepositoryPath, "branch", "per-28", "origin/HEAD")
+	infrastructure.RunTestGit(t, "-C", testSetup.cloneRepositoryPath, "branch", "per-28", "origin/HEAD")
 	createTestIssueWithBranch(t, testSetup, nil)
 	pushWorkFromOtherComputer(t, testSetup)
 
@@ -145,8 +134,8 @@ func TestReceiveIssueHandover_Success_WhenBranchWithoutWorktreeCatchesUp(t *test
 		LinearIssueUuid: "linear-issue-1",
 	}))
 
-	pushedCommit := runTestGit(t, "-C", testSetup.otherComputerClonePath, "rev-parse", "HEAD")
-	assert.Equal(t, pushedCommit, runTestGit(t, "-C", testSetup.cloneRepositoryPath, "rev-parse", "per-28"))
+	pushedCommit := infrastructure.RunTestGit(t, "-C", testSetup.otherComputerClonePath, "rev-parse", "HEAD")
+	assert.Equal(t, pushedCommit, infrastructure.RunTestGit(t, "-C", testSetup.cloneRepositoryPath, "rev-parse", "per-28"))
 }
 
 func TestReceiveIssueHandover_Success_WhenHandoffIsEmpty(t *testing.T) {
@@ -183,18 +172,9 @@ func createTestIssueWithBranch(t *testing.T, testSetup *issueMoveTestSetup, work
 func pushWorkFromOtherComputer(t *testing.T, testSetup *issueMoveTestSetup) {
 	t.Helper()
 
-	runTestGit(t, "-C", testSetup.otherComputerClonePath, "checkout", "-q", "-b", "per-28")
+	infrastructure.RunTestGit(t, "-C", testSetup.otherComputerClonePath, "checkout", "-q", "-b", "per-28")
 	require.NoError(t, os.WriteFile(filepath.Join(testSetup.otherComputerClonePath, "parser.go"), []byte("package parser\n"), 0o600))
-	runTestGit(t, "-C", testSetup.otherComputerClonePath, "add", ".")
-	runTestGit(t, "-C", testSetup.otherComputerClonePath, "commit", "-q", "-m", "Work in progress")
-	runTestGit(t, "-C", testSetup.otherComputerClonePath, "push", "-q", "origin", "per-28")
-}
-
-func runTestGit(t *testing.T, gitArgs ...string) string {
-	t.Helper()
-
-	gitOutput, err := exec.Command("git", gitArgs...).CombinedOutput()
-	require.NoError(t, err, string(gitOutput))
-
-	return strings.TrimSpace(string(gitOutput))
+	infrastructure.RunTestGit(t, "-C", testSetup.otherComputerClonePath, "add", ".")
+	infrastructure.RunTestGit(t, "-C", testSetup.otherComputerClonePath, "commit", "-q", "-m", "Work in progress")
+	infrastructure.RunTestGit(t, "-C", testSetup.otherComputerClonePath, "push", "-q", "origin", "per-28")
 }

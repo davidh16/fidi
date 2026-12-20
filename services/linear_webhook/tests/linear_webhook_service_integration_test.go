@@ -4,6 +4,9 @@ package tests
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -11,10 +14,13 @@ import (
 	"github.com/davidh16/fidi/infra/infratest"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 	issueModel "github.com/davidh16/fidi/models/issue"
+	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
 	projectModel "github.com/davidh16/fidi/models/project"
 	receivedIssueHandoffModel "github.com/davidh16/fidi/models/received_issue_handoff"
+	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	"github.com/davidh16/fidi/services/agent_run/agent_runtest"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
+	"github.com/davidh16/fidi/services/sentinel_errors"
 	"github.com/davidh16/fidi/tests/infrastructure"
 
 	"github.com/stretchr/testify/assert"
@@ -354,4 +360,356 @@ func newRegisterAgentSessionInput(
 		IssueIdentifier:        "ENG-1",
 		IssueTitle:             "Add the bridge",
 	}
+}
+
+func TestRegisterAgentSession_Success_WhenOpenIssuesBlockIssue(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "started",
+		},
+		{
+			Identifier: "PER-13",
+			StateType:  "completed",
+		},
+		{
+			Identifier: "PER-14",
+			StateType:  "unstarted",
+		},
+		{
+			Identifier: "PER-15",
+			StateType:  "canceled",
+		},
+	})
+
+	registerBlockedTestSession(t, testSetup)
+
+	postedActivities := testSetup.fakeLinearClient.PostedActivities()
+	require.Len(t, postedActivities, 1)
+	assert.Equal(t, infra.ThoughtLinearAgentActivityTypeEnum, postedActivities[0].ActivityContent.Type)
+	assert.Equal(t, "This issue is blocked by PER-12, PER-14. I will start when it is done.", postedActivities[0].ActivityContent.Body)
+
+	pendingAgentRuns := listBlockedTestPendingAgentRuns(t, testSetup)
+	require.Len(t, pendingAgentRuns, 1)
+	assert.True(t, pendingAgentRuns[0].BlockedByIssues)
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", pendingAgentRuns[0].Prompt)
+	requireNoAgentRunStart(t, testSetup)
+}
+
+func TestRegisterAgentSession_Success_WhenAllBlockingIssuesAreDone(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "completed",
+		},
+	})
+
+	registerBlockedTestSession(t, testSetup)
+
+	agentRunRequest := waitForAgentRunStart(t, testSetup)
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", agentRunRequest.Prompt)
+	assert.Equal(t, "I received the issue, and I will start to work on it.", testSetup.fakeLinearClient.PostedActivities()[0].ActivityContent.Body)
+}
+
+func TestRegisterAgentSession_Failure_WhenBlockingIssuesCannotBeRead(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	testSetup.fakeLinearClient.BlockingIssuesErr = errors.New("linear is down")
+
+	err := testSetup.linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1"))
+	infrastructure.RequireBusinessStatus(t, err, http.StatusInternalServerError)
+	infrastructure.RequireBusinessCategory(t, err, sentinel_errors.LinearIssueLookupFailedErrCategory)
+
+	var agentSessionCount int64
+	require.NoError(t, testSetup.testDependencies.Database.Model(&agentSessionModel.AgentSession{}).Count(&agentSessionCount).Error)
+
+	assert.Equal(t, int64(0), agentSessionCount)
+	assert.Empty(t, testSetup.fakeLinearClient.PostedActivities())
+	assert.Empty(t, listBlockedTestPendingAgentRuns(t, testSetup))
+}
+
+func TestStartUnblockedAgentRuns_Success_WhenBlockingIssueIsDone(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	setTestBlockingIssueState(testSetup, "started")
+	registerBlockedTestSession(t, testSetup)
+
+	setTestBlockingIssueState(testSetup, "completed")
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-2")
+
+	agentRunRequest := waitForAgentRunStart(t, testSetup)
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", agentRunRequest.Prompt)
+
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-2")
+	requireNoAgentRunStart(t, testSetup)
+}
+
+func TestStartUnblockedAgentRuns_Success_WhenSecondBlockingIssueIsStillOpen(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "started",
+		},
+		{
+			Identifier: "PER-13",
+			StateType:  "started",
+		},
+	})
+	registerBlockedTestSession(t, testSetup)
+
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "completed",
+		},
+		{
+			Identifier: "PER-13",
+			StateType:  "started",
+		},
+	})
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-2")
+
+	requireNoAgentRunStart(t, testSetup)
+	assert.Len(t, listBlockedTestPendingAgentRuns(t, testSetup), 1)
+
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "completed",
+		},
+		{
+			Identifier: "PER-13",
+			StateType:  "canceled",
+		},
+	})
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-3")
+
+	waitForAgentRunStart(t, testSetup)
+	assert.Empty(t, listBlockedTestPendingAgentRuns(t, testSetup))
+}
+
+func TestStartUnblockedAgentRuns_Success_WhenBlockedIssueItselfIsDone(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	setTestBlockingIssueState(testSetup, "started")
+	registerBlockedTestSession(t, testSetup)
+
+	require.NoError(t, testSetup.linearWebhookService.StartUnblockedAgentRuns(context.Background(), &linearWebhookServicePackage.StartUnblockedAgentRunsInput{
+		DeliveryUuid:            "delivery-2",
+		FinishedLinearIssueUuid: "linear-issue-1",
+		FinishedIssueIdentifier: "ENG-1",
+	}))
+
+	assert.Empty(t, listBlockedTestPendingAgentRuns(t, testSetup))
+
+	setTestBlockingIssueState(testSetup, "completed")
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-3")
+
+	requireNoAgentRunStart(t, testSetup)
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenAgentRunIsBlocked(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	setTestBlockingIssueState(testSetup, "started")
+	registerBlockedTestSession(t, testSetup)
+
+	routeTestPrompt(t, testSetup, "delivery-2", "Also add a test.", "")
+
+	requireNoAgentRunStart(t, testSetup)
+
+	postedActivities := testSetup.fakeLinearClient.PostedActivities()
+	require.Len(t, postedActivities, 2)
+	assert.Equal(t, infra.ThoughtLinearAgentActivityTypeEnum, postedActivities[1].ActivityContent.Type)
+	assert.Equal(t, "This issue is blocked by PER-12. I will start when it is done.", postedActivities[1].ActivityContent.Body)
+
+	setTestBlockingIssueState(testSetup, "completed")
+	routeTestPrompt(t, testSetup, "delivery-3", "Also add a test.", "")
+
+	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", waitForAgentRunStart(t, testSetup).Prompt)
+	assert.Contains(t, waitForAgentRunStart(t, testSetup).Prompt, "Also add a test.")
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenStopRemovesBlockedAgentRun(t *testing.T) {
+	testSetup := newBlockedIssueTestSetup(t)
+	setTestBlockingIssueState(testSetup, "started")
+	registerBlockedTestSession(t, testSetup)
+
+	routeTestPrompt(t, testSetup, "delivery-2", "Stop.", "stop")
+
+	postedActivities := testSetup.fakeLinearClient.PostedActivities()
+	require.Len(t, postedActivities, 2)
+	assert.Equal(t, "I stopped the work, as you asked. Write a new message to continue.", postedActivities[1].ActivityContent.Body)
+	assert.Empty(t, listBlockedTestPendingAgentRuns(t, testSetup))
+
+	setTestBlockingIssueState(testSetup, "completed")
+	startTestUnblockedAgentRuns(t, testSetup, "delivery-3")
+
+	requireNoAgentRunStart(t, testSetup)
+}
+
+type blockedIssueTestSetup struct {
+	linearWebhookService *linearWebhookServicePackage.LinearWebhookService
+	testDependencies     *infrastructure.TestDependencies
+	fakeLinearClient     *infratest.FakeLinearClient
+	fakeAgentCli         *infratest.FakeAgentCliClient
+}
+
+// newBlockedIssueTestSetup uses the real agent run service, with a fake agent CLI and a clone of a local origin repository.
+func newBlockedIssueTestSetup(t *testing.T) *blockedIssueTestSetup {
+	t.Helper()
+
+	infrastructure.SetTestGitIdentity(t)
+	originRepositoryPath := infrastructure.NewTestOriginRepository(t)
+	cloneRepositoryPath := filepath.Join(t.TempDir(), "clone")
+	infrastructure.RunTestGit(t, "clone", "-q", originRepositoryPath, cloneRepositoryPath)
+	t.Setenv("WORKTREES_PATH", filepath.Join(t.TempDir(), "worktrees"))
+
+	testDependencies := infrastructure.NewTestDependencies(t)
+
+	require.NoError(t, testDependencies.CentralRepo.ProjectWriteRepo.CreateProject(context.Background(), &projectModel.Project{
+		Uuid:                "project-1",
+		LinearProjectUuid:   "linear-project-1",
+		Name:                "Bridge",
+		GithubRepository:    "davidh16/coding-agent-bridge",
+		LocalRepositoryPath: cloneRepositoryPath,
+	}))
+
+	fakeLinearClient := &infratest.FakeLinearClient{
+		ProjectUuidsByIssueUuid: map[string]string{
+			"linear-issue-1": "linear-project-1",
+		},
+	}
+	linearClientRegistry := infra.NewLinearClientRegistry(map[agentSessionModel.AgentKindEnum]infra.LinearClientInterface{
+		agentSessionModel.ClaudeAgentKindEnum: fakeLinearClient,
+	})
+	fakeAgentCli := &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 4),
+	}
+
+	runContext, cancelRunContext := context.WithCancel(context.Background())
+
+	agentRunService, err := agentRunServicePackage.NewAgentRunService(
+		runContext,
+		testDependencies.InputValidator,
+		testDependencies.AppLogger,
+		testDependencies.CentralRepo.ProjectReadRepo,
+		testDependencies.CentralRepo.IssueReadRepo,
+		testDependencies.CentralRepo.IssueWriteRepo,
+		testDependencies.CentralRepo.AgentSessionReadRepo,
+		testDependencies.CentralRepo.AgentSessionWriteRepo,
+		testDependencies.CentralRepo.PendingAgentRunReadRepo,
+		testDependencies.CentralRepo.PendingAgentRunWriteRepo,
+		infra.NewGitClient(),
+		fakeAgentCli,
+		linearClientRegistry,
+		infra.NewGithubAppClientRegistry(map[agentSessionModel.AgentKindEnum]infra.GithubAppClientInterface{
+			agentSessionModel.ClaudeAgentKindEnum: &infratest.FakeGithubAppClient{
+				TokenLifetime: time.Hour,
+			},
+		}),
+		infra.NewAgentGithubLoginClient(),
+		infra.NewBridgeSettingsClient(),
+	)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		cancelRunContext()
+		assert.NoError(t, agentRunService.WaitForAgentRuns(context.Background()))
+	})
+
+	linearWebhookService := linearWebhookServicePackage.NewLinearWebhookService(
+		testDependencies.InputValidator,
+		testDependencies.AppLogger,
+		testDependencies.CentralRepo.UnitOfWork,
+		testDependencies.CentralRepo.WebhookDeliveryReadRepo,
+		testDependencies.CentralRepo.WebhookDeliveryWriteRepo,
+		testDependencies.CentralRepo.ProjectReadRepo,
+		testDependencies.CentralRepo.IssueReadRepo,
+		testDependencies.CentralRepo.IssueWriteRepo,
+		testDependencies.CentralRepo.AgentSessionReadRepo,
+		testDependencies.CentralRepo.AgentSessionWriteRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffReadRepo,
+		testDependencies.CentralRepo.ReceivedIssueHandoffWriteRepo,
+		fakeLinearClient,
+		linearClientRegistry,
+		agentRunService,
+	)
+
+	return &blockedIssueTestSetup{
+		linearWebhookService: linearWebhookService,
+		testDependencies:     testDependencies,
+		fakeLinearClient:     fakeLinearClient,
+		fakeAgentCli:         fakeAgentCli,
+	}
+}
+
+// setTestBlockingIssueState makes PER-12 the only blocking issue of ENG-1, in a state of stateType.
+func setTestBlockingIssueState(testSetup *blockedIssueTestSetup, stateType string) {
+	testSetup.fakeLinearClient.SetBlockingIssues("linear-issue-1", []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  stateType,
+		},
+	})
+}
+
+func registerBlockedTestSession(t *testing.T, testSetup *blockedIssueTestSetup) {
+	t.Helper()
+
+	require.NoError(t, testSetup.linearWebhookService.RegisterAgentSession(
+		context.Background(),
+		newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1"),
+	))
+}
+
+func routeTestPrompt(t *testing.T, testSetup *blockedIssueTestSetup, deliveryUuid string, promptBody string, signal string) {
+	t.Helper()
+
+	require.NoError(t, testSetup.linearWebhookService.RouteAgentSessionPrompt(context.Background(), &linearWebhookServicePackage.RouteAgentSessionPromptInput{
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		DeliveryUuid:           deliveryUuid,
+		LinearAgentSessionUuid: "linear-session-1",
+		PromptBody:             promptBody,
+		Signal:                 signal,
+	}))
+}
+
+func startTestUnblockedAgentRuns(t *testing.T, testSetup *blockedIssueTestSetup, deliveryUuid string) {
+	t.Helper()
+
+	require.NoError(t, testSetup.linearWebhookService.StartUnblockedAgentRuns(context.Background(), &linearWebhookServicePackage.StartUnblockedAgentRunsInput{
+		DeliveryUuid:            deliveryUuid,
+		FinishedLinearIssueUuid: "linear-issue-12",
+		FinishedIssueIdentifier: "PER-12",
+	}))
+}
+
+func listBlockedTestPendingAgentRuns(t *testing.T, testSetup *blockedIssueTestSetup) []pendingAgentRunModel.PendingAgentRun {
+	t.Helper()
+
+	blockedPendingAgentRuns, err := testSetup.testDependencies.CentralRepo.PendingAgentRunReadRepo.ListBlockedPendingAgentRuns(context.Background())
+	require.NoError(t, err)
+
+	return blockedPendingAgentRuns
+}
+
+func waitForAgentRunStart(t *testing.T, testSetup *blockedIssueTestSetup) infra.AgentRunRequest {
+	t.Helper()
+
+	select {
+	case agentRunRequest := <-testSetup.fakeAgentCli.AgentRunRequests:
+		return agentRunRequest
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the agent run did not start")
+
+		return infra.AgentRunRequest{}
+	}
+}
+
+func requireNoAgentRunStart(t *testing.T, testSetup *blockedIssueTestSetup) {
+	t.Helper()
+
+	require.Never(t, func() bool {
+		return len(testSetup.fakeAgentCli.AgentRunRequests) > 0
+	}, 300*time.Millisecond, 10*time.Millisecond)
 }

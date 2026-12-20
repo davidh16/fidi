@@ -268,6 +268,69 @@ func TestMoveIssueToNamedState_Failure_WhenTeamHasNoStateWithTheName(t *testing.
 	assert.Len(t, fakeApi.receivedGraphqlBodies, 1)
 }
 
+func TestListBlockingIssues_Success_WhenOnlyBlocksRelationsAreReturned(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody: `{"data":{"issue":{"inverseRelations":{"nodes":[` +
+			`{"type":"blocks","issue":{"identifier":"PER-12","state":{"type":"started"}}},` +
+			`{"type":"related","issue":{"identifier":"PER-13","state":{"type":"started"}}},` +
+			`{"type":"duplicate","issue":{"identifier":"PER-14","state":{"type":"canceled"}}},` +
+			`{"type":"blocks","issue":{"identifier":"PER-15","state":{"type":"completed"}}}` +
+			`]}}}}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	blockingIssues, err := linearClient.ListBlockingIssues(context.Background(), "issue-uuid-1")
+	require.NoError(t, err)
+	assert.Equal(t, []infra.LinearBlockingIssue{
+		{
+			Identifier: "PER-12",
+			StateType:  "started",
+		},
+		{
+			Identifier: "PER-15",
+			StateType:  "completed",
+		},
+	}, blockingIssues)
+
+	require.Len(t, fakeApi.receivedGraphqlBodies, 1)
+
+	var inverseRelationsRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[0]), &inverseRelationsRequest))
+	assert.Contains(t, inverseRelationsRequest.Query, "inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } }")
+	assert.Equal(t, "issue-uuid-1", inverseRelationsRequest.Variables["issueId"])
+}
+
+func TestListBlockingIssues_Success_WhenIssueHasNoRelations(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":{"issue":{"inverseRelations":{"nodes":[]}}}}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	blockingIssues, err := linearClient.ListBlockingIssues(context.Background(), "issue-uuid-1")
+	require.NoError(t, err)
+	assert.Empty(t, blockingIssues)
+	assert.NotNil(t, blockingIssues)
+}
+
+func TestListBlockingIssues_Failure_WhenGraphqlReturnsError(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":null,"errors":[{"message":"Entity not found"}]}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	blockingIssues, err := linearClient.ListBlockingIssues(context.Background(), "issue-uuid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "get the blocking issues of Linear issue issue-uuid-1")
+	assert.Contains(t, err.Error(), "Entity not found")
+	assert.Nil(t, blockingIssues)
+}
+
 func newFakeLinearServer(t *testing.T, fakeApi *fakeLinearApi) *httptest.Server {
 	t.Helper()
 

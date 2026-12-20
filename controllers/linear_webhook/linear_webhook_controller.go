@@ -15,6 +15,10 @@ const (
 	linearAgentSessionEventType     = "AgentSessionEvent"
 	linearAgentSessionCreatedAction = "created"
 	linearAgentSessionPromptAction  = "prompted"
+	linearIssueEventType            = "Issue"
+	linearUpdateAction              = "update"
+	linearCompletedStateType        = "completed"
+	linearCanceledStateType         = "canceled"
 )
 
 type LinearWebhookController struct {
@@ -50,6 +54,19 @@ func (linearWebhookController *LinearWebhookController) ReceiveLinearWebhook(ech
 
 	if err := linearWebhookController.inputValidator.ValidateRequest(linearRequest); err != nil {
 		return controller_errors.RequestValidationError(err)
+	}
+
+	if isIssueFinished(linearRequest) {
+		err := linearWebhookController.LinearWebhookService.StartUnblockedAgentRuns(ctx, &linearWebhookServicePackage.StartUnblockedAgentRunsInput{
+			DeliveryUuid:            linearRequest.DeliveryUuid,
+			FinishedLinearIssueUuid: linearRequest.IssueData.Uuid,
+			FinishedIssueIdentifier: linearRequest.IssueData.Identifier,
+		})
+		if err != nil {
+			return err
+		}
+
+		return echoContext.NoContent(http.StatusOK)
 	}
 
 	if linearRequest.Type != linearAgentSessionEventType {
@@ -113,4 +130,21 @@ func (linearWebhookController *LinearWebhookController) ReceiveLinearWebhook(ech
 	}
 
 	return echoContext.NoContent(http.StatusOK)
+}
+
+// isIssueFinished is true when the event moved an issue to a completed or canceled state.
+func isIssueFinished(linearRequest *LinearWebhookRequest) bool {
+	if linearRequest.Type != linearIssueEventType || linearRequest.Action != linearUpdateAction {
+		return false
+	}
+
+	if linearRequest.UpdatedFrom == nil || linearRequest.UpdatedFrom.StateUuid == nil {
+		return false
+	}
+
+	if linearRequest.IssueData == nil || linearRequest.IssueData.State == nil {
+		return false
+	}
+
+	return linearRequest.IssueData.State.Type == linearCompletedStateType || linearRequest.IssueData.State.Type == linearCanceledStateType
 }

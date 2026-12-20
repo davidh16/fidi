@@ -25,13 +25,17 @@ type FakeLinearClient struct {
 	// CompletedStateErr fails each move of an issue to the completed state.
 	CompletedStateErr error
 	// NamedStateErr fails each move of an issue to a named state.
-	NamedStateErr                  error
-	postedActivitiesMutex          sync.Mutex
-	postedActivities               []PostedLinearActivity
-	completedLinearIssueUuidsMutex sync.Mutex
-	completedLinearIssueUuids      []string
-	namedStateMovesMutex           sync.Mutex
-	namedStateMoves                []NamedStateMove
+	NamedStateErr error
+	// BlockingIssuesErr fails each read of the blocking issues of an issue.
+	BlockingIssuesErr               error
+	postedActivitiesMutex           sync.Mutex
+	postedActivities                []PostedLinearActivity
+	completedLinearIssueUuidsMutex  sync.Mutex
+	completedLinearIssueUuids       []string
+	namedStateMovesMutex            sync.Mutex
+	namedStateMoves                 []NamedStateMove
+	blockingIssuesMutex             sync.Mutex
+	blockingIssuesByLinearIssueUuid map[string][]infra.LinearBlockingIssue
 }
 
 func (fakeLinearClient *FakeLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
@@ -86,6 +90,29 @@ func (fakeLinearClient *FakeLinearClient) MoveIssueToNamedState(ctx context.Cont
 	})
 
 	return nil
+}
+
+// ListBlockingIssues answers with the blocking issues of the last SetBlockingIssues call for the issue, or with none.
+func (fakeLinearClient *FakeLinearClient) ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]infra.LinearBlockingIssue, error) {
+	if fakeLinearClient.BlockingIssuesErr != nil {
+		return nil, fakeLinearClient.BlockingIssuesErr
+	}
+
+	fakeLinearClient.blockingIssuesMutex.Lock()
+	defer fakeLinearClient.blockingIssuesMutex.Unlock()
+
+	return append([]infra.LinearBlockingIssue{}, fakeLinearClient.blockingIssuesByLinearIssueUuid[linearIssueUuid]...), nil
+}
+
+func (fakeLinearClient *FakeLinearClient) SetBlockingIssues(linearIssueUuid string, blockingIssues []infra.LinearBlockingIssue) {
+	fakeLinearClient.blockingIssuesMutex.Lock()
+	defer fakeLinearClient.blockingIssuesMutex.Unlock()
+
+	if fakeLinearClient.blockingIssuesByLinearIssueUuid == nil {
+		fakeLinearClient.blockingIssuesByLinearIssueUuid = map[string][]infra.LinearBlockingIssue{}
+	}
+
+	fakeLinearClient.blockingIssuesByLinearIssueUuid[linearIssueUuid] = blockingIssues
 }
 
 func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActivity {

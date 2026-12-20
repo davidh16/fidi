@@ -14,6 +14,9 @@ type PendingAgentRunWriteRepoInterface interface {
 	SetPendingAgentRunStarted(ctx context.Context, pendingAgentRunUuid string, startedAt time.Time) error
 	SetPendingAgentRunNotBefore(ctx context.Context, pendingAgentRunUuid string, notBefore time.Time) error
 	DeletePendingAgentRun(ctx context.Context, pendingAgentRunUuid string) error
+	SetPendingAgentRunUnblocked(ctx context.Context, pendingAgentRunUuid string) (bool, error)
+	DeleteBlockedPendingAgentRunsByAgentSessionUuid(ctx context.Context, agentSessionUuid string) (int64, error)
+	DeleteBlockedPendingAgentRunsByIssueUuid(ctx context.Context, issueUuid string) (int64, error)
 }
 
 type PendingAgentRunWriteRepo struct {
@@ -48,4 +51,35 @@ func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) DeletePendingAgentRun(
 	return pendingAgentRunWriteRepo.database.WithContext(ctx).
 		Where("uuid = ?", pendingAgentRunUuid).
 		Delete(&pendingAgentRunModel.PendingAgentRun{}).Error
+}
+
+// SetPendingAgentRunUnblocked clears blocked_by_issues, and returns false when the run is not stored or not blocked.
+func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) SetPendingAgentRunUnblocked(ctx context.Context, pendingAgentRunUuid string) (bool, error) {
+	unblockResult := pendingAgentRunWriteRepo.database.WithContext(ctx).
+		Model(&pendingAgentRunModel.PendingAgentRun{}).
+		Where("uuid = ? AND blocked_by_issues = ?", pendingAgentRunUuid, true).
+		Update("blocked_by_issues", false)
+	if unblockResult.Error != nil {
+		return false, unblockResult.Error
+	}
+
+	return unblockResult.RowsAffected == 1, nil
+}
+
+// DeleteBlockedPendingAgentRunsByAgentSessionUuid returns the number of deleted runs.
+func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) DeleteBlockedPendingAgentRunsByAgentSessionUuid(ctx context.Context, agentSessionUuid string) (int64, error) {
+	deleteResult := pendingAgentRunWriteRepo.database.WithContext(ctx).
+		Where("agent_session_uuid = ? AND blocked_by_issues = ?", agentSessionUuid, true).
+		Delete(&pendingAgentRunModel.PendingAgentRun{})
+
+	return deleteResult.RowsAffected, deleteResult.Error
+}
+
+// DeleteBlockedPendingAgentRunsByIssueUuid returns the number of deleted runs.
+func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) DeleteBlockedPendingAgentRunsByIssueUuid(ctx context.Context, issueUuid string) (int64, error) {
+	deleteResult := pendingAgentRunWriteRepo.database.WithContext(ctx).
+		Where("issue_uuid = ? AND blocked_by_issues = ?", issueUuid, true).
+		Delete(&pendingAgentRunModel.PendingAgentRun{})
+
+	return deleteResult.RowsAffected, deleteResult.Error
 }

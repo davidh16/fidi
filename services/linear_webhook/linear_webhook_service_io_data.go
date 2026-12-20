@@ -23,3 +23,10 @@ type RouteAgentSessionPromptInput struct {
 	IssueIdentifier string
 	IssueTitle      string
 }
+
+// StartUnblockedAgentRunsInput names the Linear issue that moved to a completed or canceled state.
+type StartUnblockedAgentRunsInput struct {
+	DeliveryUuid            string `validate:"required"`
+	FinishedLinearIssueUuid string `validate:"required"`
+	FinishedIssueIdentifier string
+}

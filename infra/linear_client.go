@@ -46,6 +46,7 @@ type LinearClientInterface interface {
 	CreateAgentActivity(ctx context.Context, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
 	MoveIssueToCompletedState(ctx context.Context, linearIssueUuid string) error
 	MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error
+	ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]LinearBlockingIssue, error)
 }
 
 // LinearAgentActivityContent is one message in a Linear agent session, with Action and Parameter for an "action" and Body for the other types.
@@ -59,6 +60,12 @@ type LinearAgentActivityContent struct {
 type LinearProject struct {
 	Uuid string
 	Name string
+}
+
+// LinearBlockingIssue is an issue that blocks another issue, with the type of its workflow state, such as "started" or "completed".
+type LinearBlockingIssue struct {
+	Identifier string
+	StateType  string
 }
 
 type linearAccessTokenResponse struct {
@@ -122,6 +129,25 @@ type linearIssueUpdateData struct {
 	IssueUpdate struct {
 		Success bool `json:"success"`
 	} `json:"issueUpdate"`
+}
+
+type linearIssueInverseRelationsData struct {
+	Issue struct {
+		InverseRelations struct {
+			Nodes []linearIssueRelation `json:"nodes"`
+		} `json:"inverseRelations"`
+	} `json:"issue"`
+}
+
+// linearIssueRelation has the source issue in Issue, which blocks the target issue when Type is "blocks".
+type linearIssueRelation struct {
+	Type  string `json:"type"`
+	Issue struct {
+		Identifier string `json:"identifier"`
+		State      struct {
+			Type string `json:"type"`
+		} `json:"state"`
+	} `json:"issue"`
 }
 
 type LinearClient struct {
@@ -235,6 +261,36 @@ func (linearClient *LinearClient) MoveIssueToNamedState(ctx context.Context, lin
 	}
 
 	return nil
+}
+
+// ListBlockingIssues returns the issues that block the issue: the source issues of its inverse relations of type "blocks".
+func (linearClient *LinearClient) ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]LinearBlockingIssue, error) {
+	var issueInverseRelationsData linearIssueInverseRelationsData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`query IssueInverseRelations($issueId: String!) { issue(id: $issueId) { inverseRelations(first: 250) { nodes { type issue { identifier state { type } } } } } }`,
+		map[string]any{"issueId": linearIssueUuid},
+		&issueInverseRelationsData,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get the blocking issues of Linear issue %s: %w", linearIssueUuid, err)
+	}
+
+	blockingIssues := []LinearBlockingIssue{}
+
+	for _, inverseRelation := range issueInverseRelationsData.Issue.InverseRelations.Nodes {
+		if inverseRelation.Type != "blocks" {
+			continue
+		}
+
+		blockingIssues = append(blockingIssues, LinearBlockingIssue{
+			Identifier: inverseRelation.Issue.Identifier,
+			StateType:  inverseRelation.Issue.State.Type,
+		})
+	}
+
+	return blockingIssues, nil
 }
 
 // moveIssueToFirstMatchingTeamState moves the issue to the first team state by position that stateMatches accepts.
@@ -401,4 +457,8 @@ func (missingLinearClient missingLinearClient) MoveIssueToCompletedState(ctx con
 
 func (missingLinearClient missingLinearClient) MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error {
 	return ErrLinearAppNotSetUp
+}
+
+func (missingLinearClient missingLinearClient) ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]LinearBlockingIssue, error) {
+	return nil, ErrLinearAppNotSetUp
 }

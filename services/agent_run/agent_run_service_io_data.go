@@ -16,6 +16,21 @@ type StartAgentRunInput struct {
 	ResumeCliSession bool
 }
 
+type StartBlockedAgentRunInput struct {
+	PendingAgentRunUuid string `validate:"required"`
+}
+
+// BlockedAgentRunOutput is a stored run that waits until no open Linear issue blocks its issue.
+type BlockedAgentRunOutput struct {
+	PendingAgentRunUuid    string
+	AgentSessionUuid       string
+	AgentKind              agentSessionModel.AgentKindEnum
+	LinearAgentSessionUuid string
+	IssueUuid              string
+	LinearIssueUuid        string
+	IssueIdentifier        string
+}
+
 type SaveContextHandoffTokensInput struct {
 	AgentKind            agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	ContextHandoffTokens int                             `validate:"min=50000,max=1000000"`

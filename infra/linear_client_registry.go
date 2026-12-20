@@ -19,6 +19,7 @@ type LinearClientRegistryInterface interface {
 	CreateAgentActivity(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearAgentSessionUuid string, activityContent *LinearAgentActivityContent) error
 	MoveIssueToCompletedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error
 	MoveIssueToNamedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string, stateName string) error
+	ListBlockingIssues(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) ([]LinearBlockingIssue, error)
 }
 
 type LinearClientRegistry struct {
@@ -92,4 +93,14 @@ func (linearClientRegistry *LinearClientRegistry) MoveIssueToNamedState(ctx cont
 	}
 
 	return agentLinearClient.MoveIssueToNamedState(ctx, linearIssueUuid, stateName)
+}
+
+// ListBlockingIssues returns the issues that block the issue, as the app of agentKind.
+func (linearClientRegistry *LinearClientRegistry) ListBlockingIssues(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) ([]LinearBlockingIssue, error) {
+	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
+	if !found {
+		return nil, fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)
+	}
+
+	return agentLinearClient.ListBlockingIssues(ctx, linearIssueUuid)
 }

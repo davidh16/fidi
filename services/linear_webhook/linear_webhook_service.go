@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,17 @@ const (
 	agentSessionWithoutIssueMessage = "This agent session has no issue, so Fidi cannot work on it. Delegate an issue to the agent."
 )
 
+// The verb takes the identifiers of the open blocking issues, separated by commas.
+const blockedIssueMessageFormat = "This issue is blocked by %s. I will start when it is done."
+
+const finishedBlockedIssueStopMessage = "This issue is done, so I will not start the work."
+
+// A blocking issue in a Linear state of one of these types is done.
+const (
+	completedLinearStateType = "completed"
+	canceledLinearStateType  = "canceled"
+)
+
 // The verbs take the agent kind that wrote the handoff, and the handoff document.
 const delegatedHandoffPromptFormat = "\n\nThe %s agent worked on this issue before you, and it stopped near its usage limit. Its handoff document follows. Continue its work on the same branch.\n\n<handoff>\n%s\n</handoff>"
 
@@ -50,6 +62,8 @@ const linearStopSignal = "stop"
 type LinearWebhookServiceInterface interface {
 	RegisterAgentSession(ctx context.Context, input *RegisterAgentSessionInput) error
 	RouteAgentSessionPrompt(ctx context.Context, input *RouteAgentSessionPromptInput) error
+	// StartUnblockedAgentRuns checks the blocking issues of each blocked run again, and starts each run that no open issue blocks.
+	StartUnblockedAgentRuns(ctx context.Context, input *StartUnblockedAgentRunsInput) error
 }
 
 type LinearWebhookService struct {
@@ -186,6 +200,11 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		newIssue.ProjectUuid = project.Uuid
 	}
 
+	openBlockingIssueIdentifiers, err := linearWebhookService.listOpenBlockingIssueIdentifiers(ctx, input.AgentKind, input.LinearIssueUuid)
+	if err != nil {
+		return services.Internal(sentinel_errors.LinearIssueLookupFailedErrCategory, err)
+	}
+
 	newAgentSession := &agentSessionModel.AgentSession{
 		Uuid:                   uuid.NewString(),
 		AgentKind:              input.AgentKind,
@@ -259,15 +278,16 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		Bool("continues_cli_session", newAgentSession.CliSessionId != nil).
 		Msg("agent session registered")
 
-	linearWebhookService.postAgentActivityOrLogFailure(
-		ctx,
-		input.AgentKind,
-		input.LinearAgentSessionUuid,
-		&infra.LinearAgentActivityContent{
-			Type: infra.ThoughtLinearAgentActivityTypeEnum,
-			Body: agentSessionStartedMessage,
-		},
-	)
+	sessionStartActivity := &infra.LinearAgentActivityContent{
+		Type: infra.ThoughtLinearAgentActivityTypeEnum,
+		Body: agentSessionStartedMessage,
+	}
+
+	if len(openBlockingIssueIdentifiers) > 0 {
+		sessionStartActivity.Body = fmt.Sprintf(blockedIssueMessageFormat, strings.Join(openBlockingIssueIdentifiers, ", "))
+	}
+
+	linearWebhookService.postAgentActivityOrLogFailure(ctx, input.AgentKind, input.LinearAgentSessionUuid, sessionStartActivity)
 
 	agentRunPrompt := input.PromptContext
 	if agentRunPrompt == "" {
@@ -292,16 +312,30 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 		agentRunPrompt += fmt.Sprintf(movedIssueHandoffPromptFormat, receivedIssueHandoff.HandoffDocument)
 	}
 
-	err = linearWebhookService.agentRunService.StartAgentRun(ctx, &agentRunServicePackage.StartAgentRunInput{
+	newAgentRunInput := &agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       newAgentSession.Uuid,
 		AgentKind:              input.AgentKind,
 		LinearAgentSessionUuid: input.LinearAgentSessionUuid,
 		IssueUuid:              newAgentSession.IssueUuid,
 		Prompt:                 agentRunPrompt,
 		ResumeCliSession:       newAgentSession.CliSessionId != nil,
-	})
+	}
+
+	if len(openBlockingIssueIdentifiers) > 0 {
+		err = linearWebhookService.agentRunService.StoreBlockedAgentRun(ctx, newAgentRunInput)
+	} else {
+		err = linearWebhookService.agentRunService.StartAgentRun(ctx, newAgentRunInput)
+	}
+
 	if err != nil {
 		return err
+	}
+
+	if len(openBlockingIssueIdentifiers) > 0 {
+		linearWebhookService.appLogger.Info().
+			Str("issue_identifier", input.IssueIdentifier).
+			Strs("open_blocking_issues", openBlockingIssueIdentifiers).
+			Msg("the issue is blocked, so its agent run waits")
 	}
 
 	// The handoff is used once.
@@ -458,6 +492,41 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		return nil
 	}
 
+	blockedAgentRuns, err := linearWebhookService.agentRunService.ListBlockedAgentRuns(ctx)
+	if err != nil {
+		return err
+	}
+
+	blockedAgentRunIndex := slices.IndexFunc(blockedAgentRuns, func(blockedAgentRun agentRunServicePackage.BlockedAgentRunOutput) bool {
+		return blockedAgentRun.AgentSessionUuid == agentSession.Uuid
+	})
+
+	if blockedAgentRunIndex >= 0 {
+		openBlockingIssueIdentifiers, err := linearWebhookService.startBlockedAgentRunWithoutOpenBlockers(ctx, &blockedAgentRuns[blockedAgentRunIndex])
+		if err != nil {
+			return err
+		}
+
+		if len(openBlockingIssueIdentifiers) > 0 {
+			linearWebhookService.appLogger.Info().
+				Str("issue_identifier", issue.Identifier).
+				Strs("open_blocking_issues", openBlockingIssueIdentifiers).
+				Msg("linear prompt is for a blocked agent run, so the agent does not start")
+
+			linearWebhookService.postAgentActivityOrLogFailure(
+				ctx,
+				agentSession.AgentKind,
+				input.LinearAgentSessionUuid,
+				&infra.LinearAgentActivityContent{
+					Type: infra.ThoughtLinearAgentActivityTypeEnum,
+					Body: fmt.Sprintf(blockedIssueMessageFormat, strings.Join(openBlockingIssueIdentifiers, ", ")),
+				},
+			)
+
+			return nil
+		}
+	}
+
 	linearWebhookService.appLogger.Info().
 		Str("issue_identifier", issue.Identifier).
 		Str("prompted_agent_session_uuid", agentSession.Uuid).
@@ -472,6 +541,142 @@ func (linearWebhookService *LinearWebhookService) RouteAgentSessionPrompt(ctx co
 		Prompt:                 fmt.Sprintf(linearFollowUpPromptFormat, input.PromptBody),
 		ResumeCliSession:       true,
 	})
+}
+
+func (linearWebhookService *LinearWebhookService) StartUnblockedAgentRuns(ctx context.Context, input *StartUnblockedAgentRunsInput) error {
+	if err := linearWebhookService.inputValidator.Struct(input); err != nil {
+		return services.BadRequest(
+			sentinel_errors.InvalidWebhookInputErrCategory,
+			sentinel_errors.InvalidWebhookInputErrMessage,
+			err,
+		)
+	}
+
+	deliveryExists, err := linearWebhookService.webhookDeliveryReadRepo.WebhookDeliveryExists(
+		ctx,
+		webhookDeliveryModel.LinearWebhookProviderEnum,
+		input.DeliveryUuid,
+	)
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+	}
+
+	if deliveryExists {
+		linearWebhookService.appLogger.Info().
+			Str("delivery_uuid", input.DeliveryUuid).
+			Msg("linear webhook already processed")
+
+		return nil
+	}
+
+	blockedAgentRuns, err := linearWebhookService.agentRunService.ListBlockedAgentRuns(ctx)
+	if err != nil {
+		return err
+	}
+
+	startedAgentRunCount := 0
+
+	for blockedAgentRunIndex := range blockedAgentRuns {
+		blockedAgentRun := &blockedAgentRuns[blockedAgentRunIndex]
+
+		if blockedAgentRun.LinearIssueUuid == input.FinishedLinearIssueUuid {
+			if err := linearWebhookService.agentRunService.StopIssueAgentRuns(ctx, &agentRunServicePackage.StopIssueAgentRunsInput{
+				IssueUuid: blockedAgentRun.IssueUuid,
+				StopReply: finishedBlockedIssueStopMessage,
+			}); err != nil {
+				linearWebhookService.appLogger.Error().
+					Err(err).
+					AnErr("original_error", errors.Unwrap(err)).
+					Str("issue_identifier", blockedAgentRun.IssueIdentifier).
+					Msg("failed to remove the blocked agent run of the finished issue")
+			}
+
+			continue
+		}
+
+		openBlockingIssueIdentifiers, err := linearWebhookService.startBlockedAgentRunWithoutOpenBlockers(ctx, blockedAgentRun)
+		if err != nil {
+			linearWebhookService.appLogger.Error().
+				Err(err).
+				AnErr("original_error", errors.Unwrap(err)).
+				Str("issue_identifier", blockedAgentRun.IssueIdentifier).
+				Str("agent_session_uuid", blockedAgentRun.AgentSessionUuid).
+				Msg("failed to start the blocked agent run")
+
+			continue
+		}
+
+		if len(openBlockingIssueIdentifiers) == 0 {
+			startedAgentRunCount++
+		}
+	}
+
+	err = linearWebhookService.webhookDeliveryWriteRepo.CreateWebhookDelivery(ctx, &webhookDeliveryModel.WebhookDelivery{
+		Provider:     webhookDeliveryModel.LinearWebhookProviderEnum,
+		DeliveryUuid: input.DeliveryUuid,
+		ReceivedAt:   time.Now(),
+	})
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return nil
+	}
+
+	if err != nil {
+		return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
+	}
+
+	linearWebhookService.appLogger.Info().
+		Str("finished_issue_identifier", input.FinishedIssueIdentifier).
+		Int("blocked_runs", len(blockedAgentRuns)).
+		Int("started_runs", startedAgentRunCount).
+		Msg("blocked agent runs checked after a finished issue")
+
+	return nil
+}
+
+// startBlockedAgentRunWithoutOpenBlockers starts the blocked run when no open Linear issue blocks its issue, and returns the open blocking issues otherwise.
+func (linearWebhookService *LinearWebhookService) startBlockedAgentRunWithoutOpenBlockers(ctx context.Context, blockedAgentRun *agentRunServicePackage.BlockedAgentRunOutput) ([]string, error) {
+	openBlockingIssueIdentifiers, err := linearWebhookService.listOpenBlockingIssueIdentifiers(ctx, blockedAgentRun.AgentKind, blockedAgentRun.LinearIssueUuid)
+	if err != nil {
+		return nil, services.Internal(sentinel_errors.LinearIssueLookupFailedErrCategory, err)
+	}
+
+	if len(openBlockingIssueIdentifiers) > 0 {
+		return openBlockingIssueIdentifiers, nil
+	}
+
+	err = linearWebhookService.agentRunService.StartBlockedAgentRun(ctx, &agentRunServicePackage.StartBlockedAgentRunInput{
+		PendingAgentRunUuid: blockedAgentRun.PendingAgentRunUuid,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	linearWebhookService.appLogger.Info().
+		Str("issue_identifier", blockedAgentRun.IssueIdentifier).
+		Str("agent_session_uuid", blockedAgentRun.AgentSessionUuid).
+		Msg("no open issue blocks the issue any more, so its agent run starts")
+
+	return nil, nil
+}
+
+// listOpenBlockingIssueIdentifiers reads the blocking issues as the app of agentKind, and returns those that are not completed or canceled.
+func (linearWebhookService *LinearWebhookService) listOpenBlockingIssueIdentifiers(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) ([]string, error) {
+	blockingIssues, err := linearWebhookService.linearClientRegistry.ListBlockingIssues(ctx, agentKind, linearIssueUuid)
+	if err != nil {
+		return nil, err
+	}
+
+	openBlockingIssueIdentifiers := []string{}
+
+	for _, blockingIssue := range blockingIssues {
+		if blockingIssue.StateType == completedLinearStateType || blockingIssue.StateType == canceledLinearStateType {
+			continue
+		}
+
+		openBlockingIssueIdentifiers = append(openBlockingIssueIdentifiers, blockingIssue.Identifier)
+	}
+
+	return openBlockingIssueIdentifiers, nil
 }
 
 // postAgentActivityOrLogFailure posts as the app of agentKind, and logs a failed post instead of failing the webhook.

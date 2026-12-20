@@ -1647,13 +1647,14 @@
 
 - Date: 2026-12-14
 - Status: accepted
-- Scope: `infra/infratest/`, `services/agent_run/agent_runtest/`, `services/github_webhook/github_webhooktest/`, `services/webhook_relay/webhook_relaytest/`, `tests/infrastructure/` and the test files.
+- Scope: `infra/infratest/`, `services/agent_run/agent_runtest/`, `services/github_webhook/github_webhooktest/`, `services/linear_webhook/linear_webhooktest/`, `services/webhook_relay/webhook_relaytest/`, `tests/infrastructure/` and the test files.
 - Decision: Each fake of a dependency interface is in `<package>/<package>test/<component>.go`. A test name starts with the operation that it checks.
 - Why: Guide 09.01 puts each fake in a child package beside its component. Guide 09.02 names a test `Test<Operation>_<Result>_When<Condition>`. Guide 09.02 also asks for bounded waits, not sleeps.
 - Effect:
   - A fake file holds one interface.
   - `infra/infratest/` holds the fakes of the infra clients and of the outbox.
   - `services/agent_run/agent_runtest/` holds `FakeAgentRunService`.
+  - `services/linear_webhook/linear_webhooktest/` holds `FakeLinearWebhookService`.
   - `services/webhook_relay/webhook_relaytest/` holds `FakeWebhookRelayService`.
   - `tests/infrastructure/` keeps only the shared setup.
   - There is one `FakeGithubAppClient`. It replaces the two fakes of the agent run and relay tests.
@@ -1785,3 +1786,26 @@
   - The registration keeps its own error behavior.
   - The bridge stores the delivery before the move. So the relay does not send the webhook again after a failed move.
   - `MoveIssueToNamedState` and `MoveIssueToCompletedState` use the same code. It reads all states of the team and picks the matching state with the lowest position. Then it runs `issueUpdate`.
+
+## ADR-189: An agent run waits while open Linear issues block its issue
+
+- Date: 2026-12-19
+- Status: accepted
+- Scope: `controllers/linear_webhook/`, `services/linear_webhook/`, `services/agent_run/`, `repos/pending_agent_run/`, `models/pending_agent_run/`, `migrations/`, `infra/linear_client.go`, `infra/linear_client_registry.go`, `relay/src/webhook_relay.js`.
+- Decision: Before the first run of a new agent session, the bridge reads the blocking issues of the issue from Linear. When a blocking issue is open, the run waits. The run starts when all blocking issues are completed or canceled.
+- Why: An agent must not work on an issue before the issues that block it are done. Its work can depend on their work. The relay sends finished-issue webhooks to every computer. A blocking issue can belong to a project on another computer. A canceled blocking issue counts as done, because no work will come from it.
+- Effect:
+  - The bridge reads the inverse relations of type "blocks" of the issue. The source issue of each relation is a blocking issue.
+  - A blocking issue is open until its state type is `completed` or `canceled`.
+  - A waiting run is a row in `pending_agent_runs` with `blocked_by_issues` set. It is not in the memory queue.
+  - At startup, the bridge does not start a waiting run. It changes the startup of ADR-035.
+  - The bridge posts one `thought` activity with the open blocking issues. A `thought` does not end the agent session.
+  - A failed read of the blocking issues fails the new session. The bridge stores nothing.
+  - A message in a waiting session makes the bridge read the blocking issues again. When one is open, the bridge answers with the open blocking issues. It does not keep the message.
+  - When no blocking issue is open, the waiting run starts. The message then waits behind it.
+  - A stop of the session, a merge and a handover delete the waiting runs.
+  - The relay sends an Issue webhook to every computer when the issue moves to a completed or canceled state. It replaces the recipients of such a webhook in the Decision of ADR-148. The relay still checks the Computer label.
+  - The bridge then checks all waiting runs, and starts each run that no open issue blocks.
+  - When the finished issue has a waiting run itself, the bridge deletes that run. It does not start work on a finished issue.
+  - A failed check of one run does not stop the other runs. The bridge logs the error with its cause.
+  - The bridge stores the delivery after it checks all runs.

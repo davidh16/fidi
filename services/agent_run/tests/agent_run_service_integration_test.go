@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -61,22 +60,11 @@ func newAgentRunTestSetupWithGithubApps(
 ) *agentRunTestSetup {
 	t.Helper()
 
-	t.Setenv("GIT_AUTHOR_NAME", "Bridge Test")
-	t.Setenv("GIT_AUTHOR_EMAIL", "bridge-test@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Bridge Test")
-	t.Setenv("GIT_COMMITTER_EMAIL", "bridge-test@example.com")
+	infrastructure.SetTestGitIdentity(t)
 
-	repositoriesPath := t.TempDir()
-	seedRepositoryPath := filepath.Join(repositoriesPath, "seed")
-	originRepositoryPath := filepath.Join(repositoriesPath, "origin.git")
-	cloneRepositoryPath := filepath.Join(repositoriesPath, "clone")
-
-	runTestGit(t, "init", "-q", "-b", "main", seedRepositoryPath)
-	require.NoError(t, os.WriteFile(filepath.Join(seedRepositoryPath, "README.md"), []byte("seed\n"), 0o600))
-	runTestGit(t, "-C", seedRepositoryPath, "add", ".")
-	runTestGit(t, "-C", seedRepositoryPath, "commit", "-q", "-m", "Seed")
-	runTestGit(t, "clone", "-q", "--bare", seedRepositoryPath, originRepositoryPath)
-	runTestGit(t, "clone", "-q", originRepositoryPath, cloneRepositoryPath)
+	originRepositoryPath := infrastructure.NewTestOriginRepository(t)
+	cloneRepositoryPath := filepath.Join(t.TempDir(), "clone")
+	infrastructure.RunTestGit(t, "clone", "-q", originRepositoryPath, cloneRepositoryPath)
 
 	worktreesPath := filepath.Join(t.TempDir(), "worktrees")
 	t.Setenv("WORKTREES_PATH", worktreesPath)
@@ -188,8 +176,8 @@ func TestStartAgentRun_Success_WhenAgentRunsInNewWorktree(t *testing.T) {
 	assert.Equal(t, expectedWorktreePath, agentRunRequest.WorkingDirectory)
 	assert.Equal(t, "Fix the bug.", agentRunRequest.Prompt)
 	assert.Contains(t, agentRunRequest.BridgeInstructions, "PER-28")
-	assert.Equal(t, "per-28", runTestGit(t, "-C", expectedWorktreePath, "rev-parse", "--abbrev-ref", "HEAD"))
-	assert.Empty(t, runTestGit(t, "-C", expectedWorktreePath, "config", "--get", "--default", "", "branch.per-28.merge"))
+	assert.Equal(t, "per-28", infrastructure.RunTestGit(t, "-C", expectedWorktreePath, "rev-parse", "--abbrev-ref", "HEAD"))
+	assert.Empty(t, infrastructure.RunTestGit(t, "-C", expectedWorktreePath, "config", "--get", "--default", "", "branch.per-28.merge"))
 	require.NotNil(t, issue.WorktreePath)
 	assert.Equal(t, expectedWorktreePath, *issue.WorktreePath)
 	require.NotNil(t, agentSession.CliSessionId)
@@ -984,6 +972,45 @@ func TestStopIssueAgentRuns_Success_WhenActiveRunEndsBeforeReturn(t *testing.T) 
 	assert.Empty(t, testSetup.fakeAgentCli.AgentRunRequests)
 }
 
+func TestContinuePendingAgentRuns_Success_WhenStoredRunIsBlocked(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 1),
+	})
+
+	storeTestBlockedAgentRun(t, testSetup)
+
+	testSetup.stopAgentRunService()
+	testSetup.startAgentRunService(t)
+	require.NoError(t, testSetup.agentRunService.ContinuePendingAgentRuns(context.Background()))
+
+	pendingAgentRuns := listTestPendingAgentRuns(t, testSetup)
+	require.Len(t, pendingAgentRuns, 1)
+	assert.True(t, pendingAgentRuns[0].BlockedByIssues)
+	assert.Empty(t, testSetup.fakeAgentCli.AgentRunRequests)
+
+	require.NoError(t, testSetup.agentRunService.StartBlockedAgentRun(context.Background(), &agentRunServicePackage.StartBlockedAgentRunInput{
+		PendingAgentRunUuid: pendingAgentRuns[0].Uuid,
+	}))
+
+	assert.Equal(t, "Fix the bug.", (<-testSetup.fakeAgentCli.AgentRunRequests).Prompt)
+}
+
+func TestStopIssueAgentRuns_Success_WhenStoredRunIsBlocked(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 1),
+	})
+
+	storeTestBlockedAgentRun(t, testSetup)
+
+	require.NoError(t, testSetup.agentRunService.StopIssueAgentRuns(context.Background(), &agentRunServicePackage.StopIssueAgentRunsInput{
+		IssueUuid: "issue-1",
+		StopReply: "I stopped the work, because the pull request of this issue was merged.",
+	}))
+
+	assert.Empty(t, listTestPendingAgentRuns(t, testSetup))
+	assert.Empty(t, testSetup.fakeLinearClient.PostedActivities())
+}
+
 func TestStartAgentRun_Success_WhenNewWorktreeStartsFromPushedBranch(t *testing.T) {
 	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
 		AgentRunRequests: make(chan infra.AgentRunRequest, 1),
@@ -993,20 +1020,20 @@ func TestStartAgentRun_Success_WhenNewWorktreeStartsFromPushedBranch(t *testing.
 	require.NoError(t, err)
 
 	otherComputerClonePath := filepath.Join(t.TempDir(), "other-computer-clone")
-	originRepositoryUrl := runTestGit(t, "-C", project.LocalRepositoryPath, "remote", "get-url", "origin")
-	runTestGit(t, "clone", "-q", originRepositoryUrl, otherComputerClonePath)
-	runTestGit(t, "-C", otherComputerClonePath, "checkout", "-q", "-b", "per-28")
+	originRepositoryUrl := infrastructure.RunTestGit(t, "-C", project.LocalRepositoryPath, "remote", "get-url", "origin")
+	infrastructure.RunTestGit(t, "clone", "-q", originRepositoryUrl, otherComputerClonePath)
+	infrastructure.RunTestGit(t, "-C", otherComputerClonePath, "checkout", "-q", "-b", "per-28")
 	require.NoError(t, os.WriteFile(filepath.Join(otherComputerClonePath, "parser.go"), []byte("package parser\n"), 0o600))
-	runTestGit(t, "-C", otherComputerClonePath, "add", ".")
-	runTestGit(t, "-C", otherComputerClonePath, "commit", "-q", "-m", "Work in progress")
-	runTestGit(t, "-C", otherComputerClonePath, "push", "-q", "origin", "per-28")
+	infrastructure.RunTestGit(t, "-C", otherComputerClonePath, "add", ".")
+	infrastructure.RunTestGit(t, "-C", otherComputerClonePath, "commit", "-q", "-m", "Work in progress")
+	infrastructure.RunTestGit(t, "-C", otherComputerClonePath, "push", "-q", "origin", "per-28")
 
 	startTestAgentRun(t, testSetup)
 
 	agentRunRequest := <-testSetup.fakeAgentCli.AgentRunRequests
 
 	assert.FileExists(t, filepath.Join(agentRunRequest.WorkingDirectory, "parser.go"))
-	assert.Empty(t, runTestGit(t, "-C", agentRunRequest.WorkingDirectory, "config", "--get", "--default", "", "branch.per-28.merge"))
+	assert.Empty(t, infrastructure.RunTestGit(t, "-C", agentRunRequest.WorkingDirectory, "config", "--get", "--default", "", "branch.per-28.merge"))
 }
 
 func environmentValue(agentEnvironment []string, environmentKey string) string {
@@ -1020,19 +1047,22 @@ func environmentValue(agentEnvironment []string, environmentKey string) string {
 	return ""
 }
 
-func runTestGit(t *testing.T, gitArgs ...string) string {
-	t.Helper()
-
-	gitOutput, err := exec.Command("git", gitArgs...).CombinedOutput()
-	require.NoError(t, err, string(gitOutput))
-
-	return strings.TrimSpace(string(gitOutput))
-}
-
 func startTestAgentRun(t *testing.T, testSetup *agentRunTestSetup) {
 	t.Helper()
 
 	require.NoError(t, testSetup.agentRunService.StartAgentRun(context.Background(), &agentRunServicePackage.StartAgentRunInput{
+		AgentSessionUuid:       testAgentSessionUuid,
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		LinearAgentSessionUuid: "linear-session-1",
+		IssueUuid:              "issue-1",
+		Prompt:                 "Fix the bug.",
+	}))
+}
+
+func storeTestBlockedAgentRun(t *testing.T, testSetup *agentRunTestSetup) {
+	t.Helper()
+
+	require.NoError(t, testSetup.agentRunService.StoreBlockedAgentRun(context.Background(), &agentRunServicePackage.StartAgentRunInput{
 		AgentSessionUuid:       testAgentSessionUuid,
 		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
 		LinearAgentSessionUuid: "linear-session-1",

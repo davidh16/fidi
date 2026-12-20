@@ -1047,6 +1047,57 @@ test("a stop during the move waits, and goes to the new computer", async () => {
   assert.equal(storedIssueOwner(), "computer-linux");
 });
 
+test("an issue that moves to a completed state goes to every computer, and its Computer label is checked", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  changeIssueLabelTo("linux-test");
+
+  await postSignedLinearWebhook(issueFinishedWebhook("completed"));
+  await webhookRelay.alarm();
+
+  assert.deepEqual(relayedLinearIssueStateTypes(macBridgeSocket), ["completed"]);
+  assert.deepEqual(relayedLinearIssueStateTypes(linuxBridgeSocket), ["completed"]);
+  assert.deepEqual(relayedPaths(macBridgeSocket).filter((relayedPath) => relayedPath === issueHandoverRequestPath), [issueHandoverRequestPath]);
+});
+
+test("an issue that moves to a canceled state goes to every computer", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+
+  await postSignedLinearWebhook(issueFinishedWebhook("canceled"));
+
+  assert.deepEqual(relayedLinearIssueStateTypes(macBridgeSocket), ["canceled"]);
+  assert.deepEqual(relayedLinearIssueStateTypes(linuxBridgeSocket), ["canceled"]);
+});
+
+test("an issue that moves to a started state, or that changes without a state change, goes to no computer", async () => {
+  const { macBridgeSocket, linuxBridgeSocket } = await connectComputersWithMacOwner();
+  const completedIssueWithNewTitle = issueFinishedWebhook("completed");
+  completedIssueWithNewTitle.updatedFrom = { title: "Old title" };
+
+  await postSignedLinearWebhook(issueFinishedWebhook("started"));
+  await postSignedLinearWebhook(completedIssueWithNewTitle);
+
+  assert.deepEqual(relayedLinearIssueStateTypes(macBridgeSocket), []);
+  assert.deepEqual(relayedLinearIssueStateTypes(linuxBridgeSocket), []);
+});
+
+// issueFinishedWebhook moves the issue from the started state to a state of stateType.
+function issueFinishedWebhook(stateType) {
+  return {
+    type: "Issue",
+    action: "update",
+    data: { id: linearIssueUuid, identifier: "PER-12", state: { id: `state-${stateType}`, type: stateType } },
+    updatedFrom: { stateId: "state-started" },
+  };
+}
+
+// relayedLinearIssueStateTypes returns the state types of the Issue webhooks that the bridge got.
+function relayedLinearIssueStateTypes(bridgeSocket) {
+  return relayedBodies(bridgeSocket)
+    .map((relayedBody) => JSON.parse(relayedBody))
+    .filter((relayedWebhook) => relayedWebhook.type === "Issue")
+    .map((relayedWebhook) => relayedWebhook.data.state.type);
+}
+
 function requestComputers(requestMethod, requestPath, authorizationHeader = `Bearer ${relaySecret}`) {
   return webhookRelayWorker.fetch(
     new Request(`https://relay.example.workers.dev${requestPath}`, {
