@@ -1036,6 +1036,25 @@ func TestStartAgentRun_Success_WhenNewWorktreeStartsFromPushedBranch(t *testing.
 	assert.Empty(t, infrastructure.RunTestGit(t, "-C", agentRunRequest.WorkingDirectory, "config", "--get", "--default", "", "branch.per-28.merge"))
 }
 
+func TestStartAgentRun_Failure_WhenBranchIsCheckedOutInOtherWorktree(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 1),
+	})
+
+	project, err := testSetup.testDependencies.CentralRepo.ProjectReadRepo.GetProjectByUuid(context.Background(), "project-1")
+	require.NoError(t, err)
+
+	otherWorktreePath := filepath.Join(t.TempDir(), "other-worktree")
+	infrastructure.RunTestGit(t, "-C", project.LocalRepositoryPath, "worktree", "add", "-q", "-b", "per-28", otherWorktreePath)
+
+	startTestAgentRun(t, testSetup)
+
+	errorActivity := waitForActivityType(t, testSetup.fakeLinearClient, infra.ErrorLinearAgentActivityTypeEnum)
+	assert.Contains(t, errorActivity.ActivityContent.Body, "the branch per-28 is checked out in another folder: ")
+	assert.Contains(t, errorActivity.ActivityContent.Body, "other-worktree. Switch that folder to another branch, then write to me again")
+	assert.Empty(t, testSetup.fakeAgentCli.AgentRunRequests)
+}
+
 func environmentValue(agentEnvironment []string, environmentKey string) string {
 	for _, environmentEntry := range agentEnvironment {
 		entryValue, found := strings.CutPrefix(environmentEntry, environmentKey+"=")

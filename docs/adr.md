@@ -1809,3 +1809,15 @@
   - When the finished issue has a waiting run itself, the bridge deletes that run. It does not start work on a finished issue.
   - A failed check of one run does not stop the other runs. The bridge logs the error with its cause.
   - The bridge stores the delivery after it checks all runs.
+
+## ADR-190: The bridge does not use a branch that another worktree has checked out
+
+- Date: 2026-12-20
+- Status: accepted
+- Scope: `services/agent_run/`, `infra/git_client.go`.
+- Decision: Before the bridge makes a worktree for an existing branch, it asks git which worktree has the branch checked out. When another folder has it, the run fails with a message that names the branch and the folder.
+- Why: Git lets only one worktree check out a branch. The other folder can hold the work of a person that is not pushed. So the bridge does not take that folder over. The person frees the branch, and then writes to the agent again.
+- Effect:
+  - The Linear session shows the branch, the folder and the next step, in place of the raw git error.
+  - The bridge never changes the other folder.
+  - A new branch, or a branch that no worktree has, works as before.

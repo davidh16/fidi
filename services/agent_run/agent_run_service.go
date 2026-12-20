@@ -56,6 +56,9 @@ const agentQuestionMarker = "QUESTION:"
 // The bridge gives the database this long for one call.
 const databaseCallTimeout = 5 * time.Second
 
+// The verbs take the branch name and the folder of the other worktree.
+const branchInOtherWorktreeMessageFormat = "the branch %s is checked out in another folder: %s. Switch that folder to another branch, then write to me again"
+
 const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
 
 const agentRunInterruptedMessage = "Fidi stopped. I will continue the work when it starts again."
@@ -1416,6 +1419,15 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 		worktreeAddArgs := []string{"worktree", "add", "--no-track", "-b", branchName, worktreePath, worktreeStartPoint}
 
 		if branchLookupErr == nil {
+			branchWorktreePath, err := agentRunService.gitClient.FindBranchWorktreePath(agentRunCtx, project.LocalRepositoryPath, branchName)
+			if err != nil {
+				return nil, err
+			}
+
+			if branchWorktreePath != "" {
+				return nil, fmt.Errorf(branchInOtherWorktreeMessageFormat, branchName, branchWorktreePath)
+			}
+
 			worktreeAddArgs = []string{"worktree", "add", worktreePath, branchName}
 		}
 
