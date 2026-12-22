@@ -11,6 +11,9 @@ import (
 // The bridge renews the token of a run this long before the token expires.
 const githubTokenRenewalMargin = 15 * time.Minute
 
+// A run compares the clock with the renewal time of its token at least this often.
+const githubTokenRenewalCheckInterval = time.Minute
+
 // After a failed renewal, the bridge tries again after this time.
 const githubTokenRetryInterval = time.Minute
 
@@ -89,16 +92,22 @@ func (githubLogin *agentGithubLogin) renewToken(ctx context.Context) error {
 	return nil
 }
 
-// keepTokenRenewed renews the token before each expiry, until ctx ends.
+// keepTokenRenewed renews the token before each expiry by the clock, until ctx ends.
 func (githubLogin *agentGithubLogin) keepTokenRenewed(ctx context.Context, appLogger *logger.Logger) {
-	for {
-		renewalTimer := time.NewTimer(time.Until(githubLogin.tokenExpiresAt.Add(-githubTokenRenewalMargin)))
+	for ctx.Err() == nil {
+		tokenRenewalWait := min(time.Until(githubLogin.tokenExpiresAt.Add(-githubTokenRenewalMargin)), githubTokenRenewalCheckInterval)
 
-		select {
-		case <-ctx.Done():
-			renewalTimer.Stop()
-			return
-		case <-renewalTimer.C:
+		if tokenRenewalWait > 0 {
+			renewalCheckTimer := time.NewTimer(tokenRenewalWait)
+
+			select {
+			case <-ctx.Done():
+			case <-renewalCheckTimer.C:
+			}
+
+			renewalCheckTimer.Stop()
+
+			continue
 		}
 
 		if err := githubLogin.renewToken(ctx); err != nil {
@@ -107,7 +116,8 @@ func (githubLogin *agentGithubLogin) keepTokenRenewed(ctx context.Context, appLo
 				Str("github_repository", githubLogin.githubRepository).
 				Msg("failed to renew the GitHub token of the agent run")
 
-			githubLogin.tokenExpiresAt = time.Now().Add(githubTokenRenewalMargin + githubTokenRetryInterval)
+			// Round(0) drops the monotonic clock reading, so each comparison uses the clock time.
+			githubLogin.tokenExpiresAt = time.Now().Add(githubTokenRenewalMargin + githubTokenRetryInterval).Round(0)
 
 			continue
 		}

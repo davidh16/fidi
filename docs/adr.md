@@ -1833,3 +1833,15 @@
   - After a computer wakes up, a waiting run starts within one minute when its reset time has passed.
   - The reset time has no monotonic clock reading. So the menu and the wait both compare it with the clock time.
   - This changes the wait of ADR-074.
+
+## ADR-192: The token renewal of a run compares the clock with the renewal time each minute
+
+- Date: 2026-12-22
+- Status: accepted
+- Scope: `services/agent_run/agent_github_login.go`.
+- Decision: A run compares the clock with the renewal time of its GitHub token at least once a minute. It renews the token at the first check after the renewal time.
+- Why: GitHub sets the expiry of a token as a clock time. A Go timer counts only the time when the computer is awake. After a laptop sleeps, the token can expire before the timer runs out, and then the agent cannot push.
+- Effect:
+  - After a computer wakes up, the run renews an expired token within one minute.
+  - The retry time after a failed renewal has no monotonic clock reading, so the check compares it with the clock time.
+  - This changes how the renewal of ADR-030 waits. The margin of 15 minutes and the retry after 1 minute stay the same.
