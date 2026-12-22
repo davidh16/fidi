@@ -1821,3 +1821,15 @@
   - The Linear session shows the branch, the folder and the next step, in place of the raw git error.
   - The bridge never changes the other folder.
   - A new branch, or a branch that no worktree has, works as before.
+
+## ADR-191: A run at its usage limit compares the clock with the reset time each minute
+
+- Date: 2026-12-21
+- Status: accepted
+- Scope: `services/agent_run/`.
+- Decision: A run that waits for its usage limit compares the clock with the reset time at least once a minute. The run starts at the first check after the reset time.
+- Why: The reset time is a clock time. A Go timer counts only the time when the computer is awake. A laptop sleeps, so a timer can run out hours after the reset time.
+- Effect:
+  - After a computer wakes up, a waiting run starts within one minute when its reset time has passed.
+  - The reset time has no monotonic clock reading. So the menu and the wait both compare it with the clock time.
+  - This changes the wait of ADR-074.

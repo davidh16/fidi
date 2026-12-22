@@ -44,6 +44,9 @@ const usageLimitWaitWithoutResetTime = 30 * time.Minute
 // The bridge wakes an agent this long after the reported reset time.
 const usageLimitResetMargin = time.Minute
 
+// A run that waits for its usage limit compares the clock with the reset time at least this often.
+const usageLimitResetCheckInterval = time.Minute
+
 // The bridge gives Linear this long to accept one reply.
 const linearReplyTimeout = 10 * time.Second
 
@@ -1051,14 +1054,21 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 func (agentRunService *AgentRunService) waitForUsageLimitResetTime(stoppableAgentRunCtx context.Context, agentRun *queuedAgentRun, agentRunNotBefore time.Time) bool {
 	input := agentRun.input
 
-	usageLimitResetTimer := time.NewTimer(time.Until(agentRunNotBefore))
+	for stoppableAgentRunCtx.Err() == nil {
+		usageLimitResetWait := min(time.Until(agentRunNotBefore), usageLimitResetCheckInterval)
+		if usageLimitResetWait <= 0 {
+			break
+		}
 
-	select {
-	case <-usageLimitResetTimer.C:
-	case <-stoppableAgentRunCtx.Done():
+		usageLimitResetCheckTimer := time.NewTimer(usageLimitResetWait)
+
+		select {
+		case <-usageLimitResetCheckTimer.C:
+		case <-stoppableAgentRunCtx.Done():
+		}
+
+		usageLimitResetCheckTimer.Stop()
 	}
-
-	usageLimitResetTimer.Stop()
 
 	if stoppableAgentRunCtx.Err() != nil {
 		stopReply := agentRunService.endActiveAgentRun(agentRun)
@@ -1168,7 +1178,8 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 	}
 
 	agentRunService.agentRunQueueMutex.Lock()
-	agentRun.notBefore = usageLimitResetsAt.Add(usageLimitResetMargin)
+	// Round(0) drops the monotonic clock reading, so each comparison uses the clock time.
+	agentRun.notBefore = usageLimitResetsAt.Add(usageLimitResetMargin).Round(0)
 	agentRunService.agentRunQueueMutex.Unlock()
 
 	agentRunService.storeLatestAgentUsage(agentRun.input.AgentKind, infra.AgentUsage{
