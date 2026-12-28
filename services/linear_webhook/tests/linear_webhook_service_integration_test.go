@@ -171,6 +171,44 @@ func TestRegisterAgentSession_Success_WhenSameAgentIgnoresOwnHandoff(t *testing.
 	assert.NotNil(t, issue.HandoffDocument)
 }
 
+func TestRegisterAgentSession_Success_WhenIssueHasNoAssigneeAndNoDelegate(t *testing.T) {
+	linearWebhookService, _, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+
+	assert.Equal(t, []string{"linear-issue-1"}, fakeLinearClient.DelegatedLinearIssueUuids())
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
+func TestRegisterAgentSession_Success_WhenIssueHasAssigneeOrDelegate(t *testing.T) {
+	linearWebhookService, _, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+	fakeLinearClient.OwnedLinearIssueUuids = map[string]bool{"linear-issue-1": true}
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+
+	assert.Empty(t, fakeLinearClient.DelegatedLinearIssueUuids())
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
+func TestRegisterAgentSession_Success_WhenAssigneeAndDelegateCannotBeRead(t *testing.T) {
+	linearWebhookService, _, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+	fakeLinearClient.AssigneeOrDelegateErr = errors.New("linear is down")
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+
+	assert.Empty(t, fakeLinearClient.DelegatedLinearIssueUuids())
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
+func TestRegisterAgentSession_Success_WhenIssueCannotBeDelegated(t *testing.T) {
+	linearWebhookService, _, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+	fakeLinearClient.DelegateIssueErr = errors.New("linear is down")
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
 func TestRouteAgentSessionPrompt_Success_WhenMessageResumesSession(t *testing.T) {
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()
@@ -394,6 +432,7 @@ func TestRegisterAgentSession_Success_WhenOpenIssuesBlockIssue(t *testing.T) {
 	require.Len(t, pendingAgentRuns, 1)
 	assert.True(t, pendingAgentRuns[0].BlockedByIssues)
 	assert.Equal(t, "Work on Linear issue ENG-1: Add the bridge", pendingAgentRuns[0].Prompt)
+	assert.Equal(t, []string{"linear-issue-1"}, testSetup.fakeLinearClient.DelegatedLinearIssueUuids())
 	requireNoAgentRunStart(t, testSetup)
 }
 

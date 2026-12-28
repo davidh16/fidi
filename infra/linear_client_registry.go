@@ -20,6 +20,8 @@ type LinearClientRegistryInterface interface {
 	MoveIssueToCompletedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error
 	MoveIssueToNamedState(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string, stateName string) error
 	ListBlockingIssues(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) ([]LinearBlockingIssue, error)
+	IssueHasAssigneeOrDelegate(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) (bool, error)
+	DelegateIssueToApp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error
 }
 
 type LinearClientRegistry struct {
@@ -103,4 +105,24 @@ func (linearClientRegistry *LinearClientRegistry) ListBlockingIssues(ctx context
 	}
 
 	return agentLinearClient.ListBlockingIssues(ctx, linearIssueUuid)
+}
+
+// IssueHasAssigneeOrDelegate reads the assignee and the delegate of the issue, as the app of agentKind.
+func (linearClientRegistry *LinearClientRegistry) IssueHasAssigneeOrDelegate(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) (bool, error) {
+	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
+	if !found {
+		return false, fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)
+	}
+
+	return agentLinearClient.IssueHasAssigneeOrDelegate(ctx, linearIssueUuid)
+}
+
+// DelegateIssueToApp makes the app of agentKind the delegate of the issue.
+func (linearClientRegistry *LinearClientRegistry) DelegateIssueToApp(ctx context.Context, agentKind agentSessionModel.AgentKindEnum, linearIssueUuid string) error {
+	agentLinearClient, found := linearClientRegistry.linearClientsByAgentKind[agentKind]
+	if !found {
+		return fmt.Errorf("the Linear app of agent %q has no client ID and secret", agentKind)
+	}
+
+	return agentLinearClient.DelegateIssueToApp(ctx, linearIssueUuid)
 }

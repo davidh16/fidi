@@ -207,7 +207,8 @@ func TestMoveIssueToCompletedState_Failure_WhenIssueIsNotUpdated(t *testing.T) {
 
 	err := linearClient.MoveIssueToCompletedState(context.Background(), "issue-uuid-1")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "did not update the issue to state state-done")
+	assert.Contains(t, err.Error(), "update the issue to state state-done")
+	assert.Contains(t, err.Error(), "Linear did not update the issue")
 }
 
 func TestMoveIssueToNamedState_Success_WhenStateNameMatchesInAnyCase(t *testing.T) {
@@ -329,6 +330,105 @@ func TestListBlockingIssues_Failure_WhenGraphqlReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "get the blocking issues of Linear issue issue-uuid-1")
 	assert.Contains(t, err.Error(), "Entity not found")
 	assert.Nil(t, blockingIssues)
+}
+
+func TestIssueHasAssigneeOrDelegate_Success_WhenIssueIsRead(t *testing.T) {
+	testCases := map[string]struct {
+		graphqlBody                string
+		issueHasAssigneeOrDelegate bool
+	}{
+		"no assignee and no delegate": {
+			graphqlBody:                `{"data":{"issue":{"assignee":null,"delegate":null}}}`,
+			issueHasAssigneeOrDelegate: false,
+		},
+		"only an assignee": {
+			graphqlBody:                `{"data":{"issue":{"assignee":{"id":"person-1"},"delegate":null}}}`,
+			issueHasAssigneeOrDelegate: true,
+		},
+		"only a delegate": {
+			graphqlBody:                `{"data":{"issue":{"assignee":null,"delegate":{"id":"app-1"}}}}`,
+			issueHasAssigneeOrDelegate: true,
+		},
+	}
+
+	for testCaseName, testCase := range testCases {
+		t.Run(testCaseName, func(t *testing.T) {
+			fakeApi := &fakeLinearApi{
+				graphqlStatus: http.StatusOK,
+				graphqlBody:   testCase.graphqlBody,
+			}
+
+			linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+			issueHasAssigneeOrDelegate, err := linearClient.IssueHasAssigneeOrDelegate(context.Background(), "issue-uuid-1")
+			require.NoError(t, err)
+			assert.Equal(t, testCase.issueHasAssigneeOrDelegate, issueHasAssigneeOrDelegate)
+		})
+	}
+}
+
+func TestIssueHasAssigneeOrDelegate_Failure_WhenGraphqlReturnsError(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":null,"errors":[{"message":"Entity not found"}]}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	_, err := linearClient.IssueHasAssigneeOrDelegate(context.Background(), "issue-uuid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Entity not found")
+}
+
+func TestDelegateIssueToApp_Success_WhenAppBecomesDelegate(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"viewer":{"id":"app-1"}}}`,
+			`{"data":{"issueUpdate":{"success":true}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	require.NoError(t, linearClient.DelegateIssueToApp(context.Background(), "issue-uuid-1"))
+	require.Len(t, fakeApi.receivedGraphqlBodies, 2)
+
+	var issueUpdateRequest receivedLinearGraphqlRequest
+	require.NoError(t, json.Unmarshal([]byte(fakeApi.receivedGraphqlBodies[1]), &issueUpdateRequest))
+	assert.Contains(t, issueUpdateRequest.Query, "issueUpdate(id: $issueId, input: $input)")
+	assert.Equal(t, "issue-uuid-1", issueUpdateRequest.Variables["issueId"])
+	assert.Equal(t, map[string]any{"delegateId": "app-1"}, issueUpdateRequest.Variables["input"])
+}
+
+func TestDelegateIssueToApp_Failure_WhenAppUserCannotBeRead(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		graphqlBody:   `{"data":null,"errors":[{"message":"Not allowed"}]}`,
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.DelegateIssueToApp(context.Background(), "issue-uuid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "get the Linear user of the app")
+	assert.Len(t, fakeApi.receivedGraphqlBodies, 1)
+}
+
+func TestDelegateIssueToApp_Failure_WhenIssueIsNotUpdated(t *testing.T) {
+	fakeApi := &fakeLinearApi{
+		graphqlStatus: http.StatusOK,
+		queuedGraphqlBodies: []string{
+			`{"data":{"viewer":{"id":"app-1"}}}`,
+			`{"data":{"issueUpdate":{"success":false}}}`,
+		},
+	}
+
+	linearClient := infra.NewLinearClient(newFakeLinearServer(t, fakeApi).URL, "test-client-id", "test-client-secret")
+
+	err := linearClient.DelegateIssueToApp(context.Background(), "issue-uuid-1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Linear did not update the issue")
 }
 
 func newFakeLinearServer(t *testing.T, fakeApi *fakeLinearApi) *httptest.Server {

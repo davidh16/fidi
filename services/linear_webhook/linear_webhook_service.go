@@ -338,6 +338,27 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 			Msg("the issue is blocked, so its agent run waits")
 	}
 
+	issueHasAssigneeOrDelegate, err := linearWebhookService.linearClientRegistry.IssueHasAssigneeOrDelegate(ctx, input.AgentKind, input.LinearIssueUuid)
+	if err != nil {
+		linearWebhookService.appLogger.Error().
+			Err(err).
+			Str("issue_identifier", input.IssueIdentifier).
+			Msg("failed to read the assignee and the delegate of the issue")
+	} else if !issueHasAssigneeOrDelegate {
+		err := linearWebhookService.linearClientRegistry.DelegateIssueToApp(ctx, input.AgentKind, input.LinearIssueUuid)
+		if err != nil {
+			linearWebhookService.appLogger.Error().
+				Err(err).
+				Str("issue_identifier", input.IssueIdentifier).
+				Msg("failed to delegate the issue to the agent")
+		} else {
+			linearWebhookService.appLogger.Info().
+				Str("issue_identifier", input.IssueIdentifier).
+				Str("agent_kind", string(input.AgentKind)).
+				Msg("issue delegated to the agent")
+		}
+	}
+
 	// The handoff is used once.
 	if takesOverHandoff {
 		if err := linearWebhookService.issueWriteRepo.ClearIssueHandoff(ctx, existingIssue.Uuid); err != nil {

@@ -27,7 +27,13 @@ type FakeLinearClient struct {
 	// NamedStateErr fails each move of an issue to a named state.
 	NamedStateErr error
 	// BlockingIssuesErr fails each read of the blocking issues of an issue.
-	BlockingIssuesErr               error
+	BlockingIssuesErr error
+	// OwnedLinearIssueUuids holds the issues that have an assignee or a delegate.
+	OwnedLinearIssueUuids map[string]bool
+	// AssigneeOrDelegateErr fails each read of the assignee and the delegate of an issue.
+	AssigneeOrDelegateErr error
+	// DelegateIssueErr fails each delegation of an issue.
+	DelegateIssueErr                error
 	postedActivitiesMutex           sync.Mutex
 	postedActivities                []PostedLinearActivity
 	completedLinearIssueUuidsMutex  sync.Mutex
@@ -36,6 +42,8 @@ type FakeLinearClient struct {
 	namedStateMoves                 []NamedStateMove
 	blockingIssuesMutex             sync.Mutex
 	blockingIssuesByLinearIssueUuid map[string][]infra.LinearBlockingIssue
+	delegatedLinearIssueUuidsMutex  sync.Mutex
+	delegatedLinearIssueUuids       []string
 }
 
 func (fakeLinearClient *FakeLinearClient) GetIssueProjectUuid(ctx context.Context, linearIssueUuid string) (string, error) {
@@ -115,6 +123,27 @@ func (fakeLinearClient *FakeLinearClient) SetBlockingIssues(linearIssueUuid stri
 	fakeLinearClient.blockingIssuesByLinearIssueUuid[linearIssueUuid] = blockingIssues
 }
 
+func (fakeLinearClient *FakeLinearClient) IssueHasAssigneeOrDelegate(ctx context.Context, linearIssueUuid string) (bool, error) {
+	if fakeLinearClient.AssigneeOrDelegateErr != nil {
+		return false, fakeLinearClient.AssigneeOrDelegateErr
+	}
+
+	return fakeLinearClient.OwnedLinearIssueUuids[linearIssueUuid], nil
+}
+
+func (fakeLinearClient *FakeLinearClient) DelegateIssueToApp(ctx context.Context, linearIssueUuid string) error {
+	if fakeLinearClient.DelegateIssueErr != nil {
+		return fakeLinearClient.DelegateIssueErr
+	}
+
+	fakeLinearClient.delegatedLinearIssueUuidsMutex.Lock()
+	defer fakeLinearClient.delegatedLinearIssueUuidsMutex.Unlock()
+
+	fakeLinearClient.delegatedLinearIssueUuids = append(fakeLinearClient.delegatedLinearIssueUuids, linearIssueUuid)
+
+	return nil
+}
+
 func (fakeLinearClient *FakeLinearClient) PostedActivities() []PostedLinearActivity {
 	fakeLinearClient.postedActivitiesMutex.Lock()
 	defer fakeLinearClient.postedActivitiesMutex.Unlock()
@@ -134,4 +163,11 @@ func (fakeLinearClient *FakeLinearClient) NamedStateMoves() []NamedStateMove {
 	defer fakeLinearClient.namedStateMovesMutex.Unlock()
 
 	return append([]NamedStateMove{}, fakeLinearClient.namedStateMoves...)
+}
+
+func (fakeLinearClient *FakeLinearClient) DelegatedLinearIssueUuids() []string {
+	fakeLinearClient.delegatedLinearIssueUuidsMutex.Lock()
+	defer fakeLinearClient.delegatedLinearIssueUuidsMutex.Unlock()
+
+	return append([]string{}, fakeLinearClient.delegatedLinearIssueUuids...)
 }

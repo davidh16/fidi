@@ -47,6 +47,8 @@ type LinearClientInterface interface {
 	MoveIssueToCompletedState(ctx context.Context, linearIssueUuid string) error
 	MoveIssueToNamedState(ctx context.Context, linearIssueUuid string, stateName string) error
 	ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]LinearBlockingIssue, error)
+	IssueHasAssigneeOrDelegate(ctx context.Context, linearIssueUuid string) (bool, error)
+	DelegateIssueToApp(ctx context.Context, linearIssueUuid string) error
 }
 
 // LinearAgentActivityContent is one message in a Linear agent session, with Action and Parameter for an "action" and Body for the other types.
@@ -148,6 +150,22 @@ type linearIssueRelation struct {
 			Type string `json:"type"`
 		} `json:"state"`
 	} `json:"issue"`
+}
+
+type linearIssueAssigneeAndDelegateData struct {
+	Issue struct {
+		Assignee *linearUser `json:"assignee"`
+		Delegate *linearUser `json:"delegate"`
+	} `json:"issue"`
+}
+
+type linearViewerData struct {
+	Viewer linearUser `json:"viewer"`
+}
+
+// linearUser is a person or an app of the Linear workspace.
+type linearUser struct {
+	Id string `json:"id"`
 }
 
 type LinearClient struct {
@@ -293,6 +311,42 @@ func (linearClient *LinearClient) ListBlockingIssues(ctx context.Context, linear
 	return blockingIssues, nil
 }
 
+// IssueHasAssigneeOrDelegate returns true when a person is the assignee of the issue, or an agent app is its delegate.
+func (linearClient *LinearClient) IssueHasAssigneeOrDelegate(ctx context.Context, linearIssueUuid string) (bool, error) {
+	var issueAssigneeAndDelegateData linearIssueAssigneeAndDelegateData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`query IssueAssigneeAndDelegate($issueId: String!) { issue(id: $issueId) { assignee { id } delegate { id } } }`,
+		map[string]any{"issueId": linearIssueUuid},
+		&issueAssigneeAndDelegateData,
+	)
+	if err != nil {
+		return false, fmt.Errorf("get the assignee and the delegate of Linear issue %s: %w", linearIssueUuid, err)
+	}
+
+	return issueAssigneeAndDelegateData.Issue.Assignee != nil || issueAssigneeAndDelegateData.Issue.Delegate != nil, nil
+}
+
+// DelegateIssueToApp makes the app of this client the delegate of the issue.
+func (linearClient *LinearClient) DelegateIssueToApp(ctx context.Context, linearIssueUuid string) error {
+	var viewerData linearViewerData
+
+	err := linearClient.queryGraphql(ctx, `query Viewer { viewer { id } }`, map[string]any{}, &viewerData)
+	if err != nil {
+		return fmt.Errorf("get the Linear user of the app: %w", err)
+	}
+
+	err = linearClient.updateIssue(ctx, linearIssueUuid, map[string]any{
+		"delegateId": viewerData.Viewer.Id,
+	})
+	if err != nil {
+		return fmt.Errorf("delegate Linear issue %s to the app: %w", linearIssueUuid, err)
+	}
+
+	return nil
+}
+
 // moveIssueToFirstMatchingTeamState moves the issue to the first team state by position that stateMatches accepts.
 func (linearClient *LinearClient) moveIssueToFirstMatchingTeamState(ctx context.Context, linearIssueUuid string, stateMatches func(teamState linearWorkflowState) bool) error {
 	var issueTeamStatesData linearIssueTeamStatesData
@@ -319,25 +373,35 @@ func (linearClient *LinearClient) moveIssueToFirstMatchingTeamState(ctx context.
 		return cmp.Compare(firstState.Position, secondState.Position)
 	})
 
-	var issueUpdateData linearIssueUpdateData
-
-	err = linearClient.queryGraphql(
-		ctx,
-		`mutation IssueUpdate($issueId: String!, $input: IssueUpdateInput!) { issueUpdate(id: $issueId, input: $input) { success } }`,
-		map[string]any{
-			"issueId": linearIssueUuid,
-			"input": map[string]any{
-				"stateId": firstMatchingState.Id,
-			},
-		},
-		&issueUpdateData,
-	)
+	err = linearClient.updateIssue(ctx, linearIssueUuid, map[string]any{
+		"stateId": firstMatchingState.Id,
+	})
 	if err != nil {
 		return fmt.Errorf("update the issue to state %s: %w", firstMatchingState.Id, err)
 	}
 
+	return nil
+}
+
+// updateIssue changes the fields of the issue that issueUpdateInput holds, by their names in Linear's IssueUpdateInput.
+func (linearClient *LinearClient) updateIssue(ctx context.Context, linearIssueUuid string, issueUpdateInput map[string]any) error {
+	var issueUpdateData linearIssueUpdateData
+
+	err := linearClient.queryGraphql(
+		ctx,
+		`mutation IssueUpdate($issueId: String!, $input: IssueUpdateInput!) { issueUpdate(id: $issueId, input: $input) { success } }`,
+		map[string]any{
+			"issueId": linearIssueUuid,
+			"input":   issueUpdateInput,
+		},
+		&issueUpdateData,
+	)
+	if err != nil {
+		return err
+	}
+
 	if !issueUpdateData.IssueUpdate.Success {
-		return fmt.Errorf("Linear did not update the issue to state %s", firstMatchingState.Id)
+		return errors.New("Linear did not update the issue")
 	}
 
 	return nil
@@ -461,4 +525,12 @@ func (missingLinearClient missingLinearClient) MoveIssueToNamedState(ctx context
 
 func (missingLinearClient missingLinearClient) ListBlockingIssues(ctx context.Context, linearIssueUuid string) ([]LinearBlockingIssue, error) {
 	return nil, ErrLinearAppNotSetUp
+}
+
+func (missingLinearClient missingLinearClient) IssueHasAssigneeOrDelegate(ctx context.Context, linearIssueUuid string) (bool, error) {
+	return false, ErrLinearAppNotSetUp
+}
+
+func (missingLinearClient missingLinearClient) DelegateIssueToApp(ctx context.Context, linearIssueUuid string) error {
+	return ErrLinearAppNotSetUp
 }

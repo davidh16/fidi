@@ -162,6 +162,7 @@ The number next to the helmet is the number of runs that work or wait for a usag
 Each issue has its own git worktree and its own branch. The branch name is the issue identifier in lowercase, such as `eng-123`. An agent keeps one CLI session for each issue. Fidi continues that session for each new message, so the agent keeps what it knows about the issue.
 
 - **Replies in Linear:** a reply in the agent session continues its CLI session. A new mention of the same agent on the issue also continues it.
+- **Issue with no owner:** when you mention an agent on an issue with no assignee and no agent, Fidi assigns the issue to that agent.
 - **Pull request comments:** comments, review comments and reviews go to the newest agent session of the issue. Fidi waits 10 seconds after the last comment. Then it sends all the comments to the agent together.
 - **Questions:** when the issue is not clear, the agent asks in Linear and stops. Your answer continues the same session.
 - **One run at a time:** each issue has at most one run. A new message waits until the current run ends. Linear shows that it waits.

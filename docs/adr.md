@@ -1845,3 +1845,16 @@
   - After a computer wakes up, the run renews an expired token within one minute.
   - The retry time after a failed renewal has no monotonic clock reading, so the check compares it with the clock time.
   - This changes how the renewal of ADR-030 waits. The margin of 15 minutes and the retry after 1 minute stay the same.
+
+## ADR-193: A mentioned agent becomes the delegate of an issue that has no owner
+
+- Date: 2026-12-28
+- Status: accepted
+- Scope: `services/linear_webhook/`, `infra/linear_client.go`.
+- Decision: When the bridge accepts a new agent session, it reads the assignee and the delegate of the issue. When both are empty, it makes the app of the agent the delegate.
+- Why: A mention starts the work, but Linear does not set a delegate. The issue then looks as if nobody works on it. Linear holds an agent app in the delegate field, and keeps the assignee field for people.
+- Effect:
+  - The bridge does not change an issue that has an assignee or a delegate.
+  - An issue that waits for its blocking issues also gets the delegate.
+  - Linear does not start a second agent session when an app delegates an issue to itself.
+  - The delegation comes after the start of the run, so it does not delay the run. When it fails, the bridge logs the error, and the run continues.
