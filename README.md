@@ -166,6 +166,7 @@ Each issue has its own git worktree and its own branch. The branch name is the i
 - **Pull request comments:** comments, review comments and reviews go to the newest agent session of the issue. Fidi waits 10 seconds after the last comment. Then it sends all the comments to the agent together.
 - **Questions:** when the issue is not clear, the agent asks in Linear and stops. Your answer continues the same session.
 - **One run at a time:** each issue has at most one run. A new message waits until the current run ends. Linear shows that it waits.
+- **Assigned again:** when you assign an issue to an agent that already works on it, Fidi starts no second run. The new session shows a short reply, and the work continues in the first session.
 - **Time limit:** a run stops after 2 hours.
 - **Blocked issues:** when an open issue blocks the issue, the agent waits. It starts when all blocking issues are done or canceled.
 - **New pull request:** when the agent opens the pull request, Fidi moves the issue to "In Review". The team of the issue must have a state with that name.

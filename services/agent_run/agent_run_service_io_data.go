@@ -31,6 +31,11 @@ type BlockedAgentRunOutput struct {
 	IssueIdentifier        string
 }
 
+type IssueHasAgentRunInput struct {
+	IssueUuid string                          `validate:"required"`
+	AgentKind agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
+}
+
 type SaveContextHandoffTokensInput struct {
 	AgentKind            agentSessionModel.AgentKindEnum `validate:"required,oneof=claude codex"`
 	ContextHandoffTokens int                             `validate:"min=50000,max=1000000"`

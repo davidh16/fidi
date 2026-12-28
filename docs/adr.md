@@ -1858,3 +1858,23 @@
   - An issue that waits for its blocking issues also gets the delegate.
   - Linear does not start a second agent session when an app delegates an issue to itself.
   - The delegation comes after the start of the run, so it does not delay the run. When it fails, the bridge logs the error, and the run continues.
+
+## ADR-194: An assignment to an agent that already works on the issue starts no run
+
+- Date: 2026-12-28
+- Status: accepted
+- Scope: `controllers/linear_webhook/`, `services/linear_webhook/`, `services/agent_run/`.
+- Decision: The bridge starts no run for a new agent session when all these conditions are true:
+  - The session comes from an assignment.
+  - The main session of the issue belongs to the same agent.
+  - A run of that agent works or waits on the issue.
+- Why: Linear creates a new session for each assignment. Such a session has no new instructions, so a second run does the same work again and uses the subscription of the person.
+- Effect:
+  - The bridge answers in the new session that the work continues in the other session. It does not store the new session.
+  - The first session stays the main session, so pull request comments still go to it.
+  - A run waits when it is in the queue, when its usage limit is reached, or when open issues block its issue.
+  - Linear attaches a comment to a session that a mention starts. The bridge treats a session without a comment as an assignment.
+  - A mention still starts a run, because its comment can hold new instructions.
+  - When the other agent took over the issue, the waiting run of the first agent does not continue. So an assignment to the first agent then starts a run.
+  - When a person writes in the new session, the bridge registers the session and starts a run with the message.
+  - This changes ADR-026, in which each new session became the main session and started a run.

@@ -45,9 +45,17 @@ type LinearAgentActivity struct {
 	Signal string `json:"signal" validate:"omitempty"`
 }
 
+// LinearAgentSession has a comment only when a mention started it, and SourceCommentUuid when the comment is in another thread.
 type LinearAgentSession struct {
-	Uuid  string       `json:"id" validate:"required"`
-	Issue *LinearIssue `json:"issue" validate:"omitempty"`
+	Uuid              string         `json:"id" validate:"required"`
+	Issue             *LinearIssue   `json:"issue" validate:"omitempty"`
+	Comment           *LinearComment `json:"comment" validate:"omitempty"`
+	CommentUuid       string         `json:"commentId" validate:"omitempty"`
+	SourceCommentUuid string         `json:"sourceCommentId" validate:"omitempty"`
+}
+
+type LinearComment struct {
+	Uuid string `json:"id" validate:"omitempty"`
 }
 
 type LinearIssue struct {

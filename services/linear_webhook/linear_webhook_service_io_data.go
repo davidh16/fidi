@@ -10,6 +10,8 @@ type RegisterAgentSessionInput struct {
 	IssueIdentifier        string `validate:"required_with=LinearIssueUuid"`
 	IssueTitle             string
 	PromptContext          string
+	// StartedByAssignment is true when a person assigned the issue to the agent and wrote no comment to it.
+	StartedByAssignment bool
 }
 
 type RouteAgentSessionPromptInput struct {

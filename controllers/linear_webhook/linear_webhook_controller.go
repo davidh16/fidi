@@ -85,6 +85,9 @@ func (linearWebhookController *LinearWebhookController) ReceiveLinearWebhook(ech
 			DeliveryUuid:           linearRequest.DeliveryUuid,
 			LinearAgentSessionUuid: linearRequest.AgentSession.Uuid,
 			PromptContext:          linearRequest.PromptContext,
+			StartedByAssignment: linearRequest.AgentSession.Comment == nil &&
+				linearRequest.AgentSession.CommentUuid == "" &&
+				linearRequest.AgentSession.SourceCommentUuid == "",
 		}
 
 		if linearRequest.AgentSession.Issue != nil {

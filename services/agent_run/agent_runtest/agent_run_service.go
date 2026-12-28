@@ -13,12 +13,16 @@ import (
 type FakeAgentRunService struct {
 	// IssueAgentRunsStopping is called at each stop of the runs of an issue, when it is set.
 	IssueAgentRunsStopping func(input *agentRunServicePackage.StopIssueAgentRunsInput)
-	recordedRunsMutex      sync.Mutex
-	startedRuns            []agentRunServicePackage.StartAgentRunInput
-	stoppedRuns            []agentRunServicePackage.StopAgentRunsInput
-	stoppedIssueRuns       []agentRunServicePackage.StopIssueAgentRunsInput
-	storedBlockedRuns      []agentRunServicePackage.StartAgentRunInput
-	startedBlockedRuns     []agentRunServicePackage.StartBlockedAgentRunInput
+	// AgentKindsWithIssueRun holds the agents that have a run on every issue.
+	AgentKindsWithIssueRun map[agentSessionModel.AgentKindEnum]bool
+	// IssueHasAgentRunErr fails each question about the runs of an issue.
+	IssueHasAgentRunErr error
+	recordedRunsMutex   sync.Mutex
+	startedRuns         []agentRunServicePackage.StartAgentRunInput
+	stoppedRuns         []agentRunServicePackage.StopAgentRunsInput
+	stoppedIssueRuns    []agentRunServicePackage.StopIssueAgentRunsInput
+	storedBlockedRuns   []agentRunServicePackage.StartAgentRunInput
+	startedBlockedRuns  []agentRunServicePackage.StartBlockedAgentRunInput
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartAgentRun(ctx context.Context, input *agentRunServicePackage.StartAgentRunInput) error {
@@ -41,6 +45,14 @@ func (fakeAgentRunService *FakeAgentRunService) StoreBlockedAgentRun(ctx context
 
 func (fakeAgentRunService *FakeAgentRunService) ListBlockedAgentRuns(ctx context.Context) ([]agentRunServicePackage.BlockedAgentRunOutput, error) {
 	return []agentRunServicePackage.BlockedAgentRunOutput{}, nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) IssueHasAgentRun(ctx context.Context, input *agentRunServicePackage.IssueHasAgentRunInput) (bool, error) {
+	if fakeAgentRunService.IssueHasAgentRunErr != nil {
+		return false, fakeAgentRunService.IssueHasAgentRunErr
+	}
+
+	return fakeAgentRunService.AgentKindsWithIssueRun[input.AgentKind], nil
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartBlockedAgentRun(ctx context.Context, input *agentRunServicePackage.StartBlockedAgentRunInput) error {

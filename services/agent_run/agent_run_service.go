@@ -170,6 +170,8 @@ type AgentRunServiceInterface interface {
 	StoreBlockedAgentRun(ctx context.Context, input *StartAgentRunInput) error
 	// ListBlockedAgentRuns returns the blocked runs from the oldest to the newest.
 	ListBlockedAgentRuns(ctx context.Context) ([]BlockedAgentRunOutput, error)
+	// IssueHasAgentRun returns true when a run of the agent works or waits on the issue, also when open issues block the run.
+	IssueHasAgentRun(ctx context.Context, input *IssueHasAgentRunInput) (bool, error)
 	// StartBlockedAgentRun starts the blocked run, and does nothing when the run is no longer stored or no longer blocked.
 	StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error
 	StopAgentRuns(ctx context.Context, input *StopAgentRunsInput) error
@@ -427,6 +429,41 @@ func (agentRunService *AgentRunService) ListBlockedAgentRuns(ctx context.Context
 	}
 
 	return blockedAgentRuns, nil
+}
+
+func (agentRunService *AgentRunService) IssueHasAgentRun(ctx context.Context, input *IssueHasAgentRunInput) (bool, error) {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return false, services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	pendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListPendingAgentRuns(ctx)
+	if err != nil {
+		return false, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the stored agent runs: %w", err))
+	}
+
+	for _, pendingAgentRun := range pendingAgentRuns {
+		if pendingAgentRun.IssueUuid != input.IssueUuid {
+			continue
+		}
+
+		agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(ctx, pendingAgentRun.AgentSessionUuid)
+		if err != nil {
+			return false, services.Internal(
+				sentinel_errors.AgentRunStorageFailedErrCategory,
+				fmt.Errorf("read the agent session %s of a stored agent run: %w", pendingAgentRun.AgentSessionUuid, err),
+			)
+		}
+
+		if agentSession != nil && agentSession.AgentKind == input.AgentKind {
+			return true, nil
+		}
+	}
+
+	return false, nil
 }
 
 func (agentRunService *AgentRunService) StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error {

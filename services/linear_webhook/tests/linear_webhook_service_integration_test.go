@@ -17,6 +17,7 @@ import (
 	pendingAgentRunModel "github.com/davidh16/fidi/models/pending_agent_run"
 	projectModel "github.com/davidh16/fidi/models/project"
 	receivedIssueHandoffModel "github.com/davidh16/fidi/models/received_issue_handoff"
+	webhookDeliveryModel "github.com/davidh16/fidi/models/webhook_delivery"
 	agentRunServicePackage "github.com/davidh16/fidi/services/agent_run"
 	"github.com/davidh16/fidi/services/agent_run/agent_runtest"
 	linearWebhookServicePackage "github.com/davidh16/fidi/services/linear_webhook"
@@ -207,6 +208,133 @@ func TestRegisterAgentSession_Success_WhenIssueCannotBeDelegated(t *testing.T) {
 	require.NoError(t, linearWebhookService.RegisterAgentSession(context.Background(), newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
 
 	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
+func TestRegisterAgentSession_Success_WhenAssignedIssueAlreadyHasRunOfAgent(t *testing.T) {
+	linearWebhookService, testDependencies, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.AgentKindsWithIssueRun = map[agentSessionModel.AgentKindEnum]bool{agentSessionModel.ClaudeAgentKindEnum: true}
+
+	assignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")
+	assignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput))
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput))
+
+	firstAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-1")
+	require.NoError(t, err)
+
+	assignedAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-2")
+	require.NoError(t, err)
+
+	issue, err := testDependencies.CentralRepo.IssueReadRepo.GetIssueByLinearIssueUuid(ctx, "linear-issue-1")
+	require.NoError(t, err)
+
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+	assert.Nil(t, assignedAgentSession)
+	assert.Equal(t, firstAgentSession.Uuid, *issue.MainAgentSessionUuid)
+
+	postedActivities := fakeLinearClient.PostedActivities()
+	require.Len(t, postedActivities, 2)
+	assert.Equal(t, "linear-session-2", postedActivities[1].LinearAgentSessionUuid)
+	assert.Equal(t, infra.ResponseLinearAgentActivityTypeEnum, postedActivities[1].ActivityContent.Type)
+	assert.Equal(t, "I already work on this issue in my other session. I continue there.", postedActivities[1].ActivityContent.Body)
+}
+
+func TestRegisterAgentSession_Success_WhenMentionedIssueAlreadyHasRunOfAgent(t *testing.T) {
+	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.AgentKindsWithIssueRun = map[agentSessionModel.AgentKindEnum]bool{agentSessionModel.ClaudeAgentKindEnum: true}
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")))
+
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 2)
+}
+
+func TestRegisterAgentSession_Success_WhenAssignedIssueHasNoRun(t *testing.T) {
+	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+
+	assignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")
+	assignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput))
+
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 2)
+}
+
+func TestRegisterAgentSession_Success_WhenIssueWithRunIsAssignedToOtherAgent(t *testing.T) {
+	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.AgentKindsWithIssueRun = map[agentSessionModel.AgentKindEnum]bool{agentSessionModel.ClaudeAgentKindEnum: true}
+
+	codexAssignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.CodexAgentKindEnum, "linear-session-2", "linear-issue-1")
+	codexAssignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, codexAssignmentInput))
+
+	// The issue belongs to Codex now, so the waiting run of Claude does not continue.
+	claudeAssignmentInput := newRegisterAgentSessionInput("delivery-3", agentSessionModel.ClaudeAgentKindEnum, "linear-session-3", "linear-issue-1")
+	claudeAssignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, claudeAssignmentInput))
+
+	startedRuns := fakeAgentRunService.StartedRuns()
+	require.Len(t, startedRuns, 3)
+	assert.Equal(t, agentSessionModel.CodexAgentKindEnum, startedRuns[1].AgentKind)
+	assert.Equal(t, agentSessionModel.ClaudeAgentKindEnum, startedRuns[2].AgentKind)
+}
+
+func TestRegisterAgentSession_Failure_WhenRunsOfAssignedIssueCannotBeRead(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.IssueHasAgentRunErr = errors.New("the database is locked")
+
+	assignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")
+	assignmentInput.StartedByAssignment = true
+	require.ErrorIs(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput), fakeAgentRunService.IssueHasAgentRunErr)
+
+	deliveryExists, err := testDependencies.CentralRepo.WebhookDeliveryReadRepo.WebhookDeliveryExists(ctx, webhookDeliveryModel.LinearWebhookProviderEnum, "delivery-2")
+	require.NoError(t, err)
+	assert.False(t, deliveryExists)
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
+func TestRouteAgentSessionPrompt_Success_WhenPersonWritesInClosedAssignmentSession(t *testing.T) {
+	linearWebhookService, testDependencies, _, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.AgentKindsWithIssueRun = map[agentSessionModel.AgentKindEnum]bool{agentSessionModel.ClaudeAgentKindEnum: true}
+
+	assignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")
+	assignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput))
+
+	require.NoError(t, linearWebhookService.RouteAgentSessionPrompt(ctx, &linearWebhookServicePackage.RouteAgentSessionPromptInput{
+		AgentKind:              agentSessionModel.ClaudeAgentKindEnum,
+		DeliveryUuid:           "delivery-3",
+		LinearAgentSessionUuid: "linear-session-2",
+		PromptBody:             "Also add a test.",
+		LinearIssueUuid:        "linear-issue-1",
+		IssueIdentifier:        "ENG-1",
+		IssueTitle:             "Add the bridge",
+	}))
+
+	writtenAgentSession, err := testDependencies.CentralRepo.AgentSessionReadRepo.GetAgentSessionByLinearAgentSessionUuid(ctx, "linear-session-2")
+	require.NoError(t, err)
+	require.NotNil(t, writtenAgentSession)
+
+	startedRuns := fakeAgentRunService.StartedRuns()
+	require.Len(t, startedRuns, 2)
+	assert.Equal(t, writtenAgentSession.Uuid, startedRuns[1].AgentSessionUuid)
+	assert.Contains(t, startedRuns[1].Prompt, "Also add a test.")
 }
 
 func TestRouteAgentSessionPrompt_Success_WhenMessageResumesSession(t *testing.T) {

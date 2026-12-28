@@ -692,6 +692,66 @@ func TestNewAgentRunService_Failure_WhenWorktreesPathIsRelative(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestIssueHasAgentRun_Success_WhenRunWorksAndThenEnds(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
+		AgentRunRequests: make(chan infra.AgentRunRequest, 1),
+		ReleaseRun:       make(chan struct{}),
+	})
+	claudeRunInput := &agentRunServicePackage.IssueHasAgentRunInput{
+		IssueUuid: "issue-1",
+		AgentKind: agentSessionModel.ClaudeAgentKindEnum,
+	}
+
+	startTestAgentRun(t, testSetup)
+	<-testSetup.fakeAgentCli.AgentRunRequests
+
+	issueHasClaudeRun, err := testSetup.agentRunService.IssueHasAgentRun(context.Background(), claudeRunInput)
+	require.NoError(t, err)
+	assert.True(t, issueHasClaudeRun)
+
+	issueHasCodexRun, err := testSetup.agentRunService.IssueHasAgentRun(context.Background(), &agentRunServicePackage.IssueHasAgentRunInput{
+		IssueUuid: "issue-1",
+		AgentKind: agentSessionModel.CodexAgentKindEnum,
+	})
+	require.NoError(t, err)
+	assert.False(t, issueHasCodexRun)
+
+	otherIssueHasClaudeRun, err := testSetup.agentRunService.IssueHasAgentRun(context.Background(), &agentRunServicePackage.IssueHasAgentRunInput{
+		IssueUuid: "issue-2",
+		AgentKind: agentSessionModel.ClaudeAgentKindEnum,
+	})
+	require.NoError(t, err)
+	assert.False(t, otherIssueHasClaudeRun)
+
+	close(testSetup.fakeAgentCli.ReleaseRun)
+	require.NoError(t, testSetup.agentRunService.WaitForAgentRuns(context.Background()))
+
+	issueHasClaudeRun, err = testSetup.agentRunService.IssueHasAgentRun(context.Background(), claudeRunInput)
+	require.NoError(t, err)
+	assert.False(t, issueHasClaudeRun)
+}
+
+func TestIssueHasAgentRun_Success_WhenRunIsBlocked(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{})
+	storeTestBlockedAgentRun(t, testSetup)
+
+	issueHasAgentRun, err := testSetup.agentRunService.IssueHasAgentRun(context.Background(), &agentRunServicePackage.IssueHasAgentRunInput{
+		IssueUuid: "issue-1",
+		AgentKind: agentSessionModel.ClaudeAgentKindEnum,
+	})
+	require.NoError(t, err)
+	assert.True(t, issueHasAgentRun)
+}
+
+func TestIssueHasAgentRun_Failure_WhenIssueUuidIsMissing(t *testing.T) {
+	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{})
+
+	_, err := testSetup.agentRunService.IssueHasAgentRun(context.Background(), &agentRunServicePackage.IssueHasAgentRunInput{
+		AgentKind: agentSessionModel.ClaudeAgentKindEnum,
+	})
+	infrastructure.RequireBusinessStatus(t, err, http.StatusBadRequest)
+}
+
 func TestListAgentRunStatuses_Success_WhenRunWorksAndFollowUpWaits(t *testing.T) {
 	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
 		AgentRunRequests: make(chan infra.AgentRunRequest, 2),
