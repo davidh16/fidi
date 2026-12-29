@@ -33,6 +33,15 @@ const agentStepParameterMaxRunes = 200
 // Claude sets this status on a usage window at its limit.
 const claudeRejectedStatus = "rejected"
 
+const claudeFiveHourWindowName = "five_hour"
+
+// Claude has a weekly window for all models, and others for one model, such as "seven_day_opus".
+const claudeWeeklyWindowNamePrefix = "seven_day"
+
+const codexFiveHourWindowMinutes = 5 * 60
+
+const codexWeeklyWindowMinutes = 7 * 24 * 60
+
 // Codex reports the usage of the subscription under this limit ID.
 const codexUsageLimitId = "codex"
 
@@ -96,15 +105,25 @@ type AgentRunResult struct {
 	Usage *AgentUsage
 }
 
+// AgentUsageWindowEnum is the period of a usage limit, and empty when the CLI reported no known period.
+type AgentUsageWindowEnum string
+
+const (
+	FiveHourAgentUsageWindowEnum AgentUsageWindowEnum = "5-hour"
+	WeeklyAgentUsageWindowEnum   AgentUsageWindowEnum = "weekly"
+)
+
 // AgentUsage is the usage of the subscription of the agent, in its fullest window, such as the 5-hour window.
 type AgentUsage struct {
+	UsageWindow AgentUsageWindowEnum
 	UsedPercent float64
 	ResetsAt    time.Time
 }
 
 // AgentUsageLimitError means that the agent stopped at the usage limit of its subscription.
 type AgentUsageLimitError struct {
-	AgentKind agentSessionModel.AgentKindEnum
+	AgentKind   agentSessionModel.AgentKindEnum
+	UsageWindow AgentUsageWindowEnum
 	// ResetsAt is zero when the CLI did not report it.
 	ResetsAt     time.Time
 	LimitMessage string
@@ -207,8 +226,9 @@ type codexTokenCountLine struct {
 }
 
 type codexUsageWindow struct {
-	UsedPercent float64 `json:"used_percent"`
-	ResetsAt    int64   `json:"resets_at"`
+	UsedPercent   float64 `json:"used_percent"`
+	WindowMinutes int     `json:"window_minutes"`
+	ResetsAt      int64   `json:"resets_at"`
 }
 
 type AgentCliClient struct {
@@ -285,6 +305,7 @@ func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequ
 		}
 
 		if agentUsage != nil {
+			usageLimitError.UsageWindow = agentUsage.UsageWindow
 			usageLimitError.ResetsAt = agentUsage.ResetsAt
 		}
 
@@ -509,10 +530,17 @@ func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) (*AgentUsage, bool) {
 
 	var fullestUsage *AgentUsage
 
-	for _, usageWindow := range rateLimitInfo.UnifiedWindows {
+	for usageWindowName, usageWindow := range rateLimitInfo.UnifiedWindows {
 		windowUsage := &AgentUsage{
 			UsedPercent: usageWindow.Utilization * 100,
 			ResetsAt:    time.Unix(usageWindow.ResetsAt, 0),
+		}
+
+		switch {
+		case usageWindowName == claudeFiveHourWindowName:
+			windowUsage.UsageWindow = FiveHourAgentUsageWindowEnum
+		case strings.HasPrefix(usageWindowName, claudeWeeklyWindowNamePrefix):
+			windowUsage.UsageWindow = WeeklyAgentUsageWindowEnum
 		}
 
 		if usageWindow.Status == claudeRejectedStatus {
@@ -591,6 +619,13 @@ func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *A
 				agentUsage = &AgentUsage{
 					UsedPercent: usageWindow.UsedPercent,
 					ResetsAt:    time.Unix(usageWindow.ResetsAt, 0),
+				}
+
+				switch usageWindow.WindowMinutes {
+				case codexFiveHourWindowMinutes:
+					agentUsage.UsageWindow = FiveHourAgentUsageWindowEnum
+				case codexWeeklyWindowMinutes:
+					agentUsage.UsageWindow = WeeklyAgentUsageWindowEnum
 				}
 			}
 		}

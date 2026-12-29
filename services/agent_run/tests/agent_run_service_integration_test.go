@@ -769,11 +769,13 @@ func TestListAgentRunStatuses_Success_WhenRunWorksAndFollowUpWaits(t *testing.T)
 		{
 			AgentKind:       agentSessionModel.ClaudeAgentKindEnum,
 			IssueIdentifier: "PER-28",
+			ProjectName:     "Bridge",
 			State:           agentRunServicePackage.WorkingAgentRunStateEnum,
 		},
 		{
 			AgentKind:       agentSessionModel.ClaudeAgentKindEnum,
 			IssueIdentifier: "PER-28",
+			ProjectName:     "Bridge",
 			State:           agentRunServicePackage.QueuedAgentRunStateEnum,
 		},
 	}, agentRunStatuses)
@@ -793,8 +795,9 @@ func TestListAgentRunStatuses_Success_WhenRunWaitsForUsageLimit(t *testing.T) {
 	testSetup := newAgentRunTestSetup(t, &infratest.FakeAgentCliClient{
 		AgentRunRequests: make(chan infra.AgentRunRequest, 2),
 		FirstRunErr: &infra.AgentUsageLimitError{
-			AgentKind: agentSessionModel.ClaudeAgentKindEnum,
-			ResetsAt:  usageLimitResetsAt,
+			AgentKind:   agentSessionModel.ClaudeAgentKindEnum,
+			UsageWindow: infra.WeeklyAgentUsageWindowEnum,
+			ResetsAt:    usageLimitResetsAt,
 		},
 	})
 
@@ -808,9 +811,17 @@ func TestListAgentRunStatuses_Success_WhenRunWaitsForUsageLimit(t *testing.T) {
 		return err == nil && len(agentRunStatuses) == 1 && agentRunStatuses[0].State == agentRunServicePackage.WaitingForUsageLimitAgentRunStateEnum
 	}, 10*time.Second, 20*time.Millisecond)
 
-	assert.Equal(t, usageLimitResetsAt.Add(time.Minute), agentRunStatuses[0].ContinuesAt)
+	assert.Equal(t, agentRunServicePackage.AgentRunStatus{
+		AgentKind:        agentSessionModel.ClaudeAgentKindEnum,
+		IssueIdentifier:  "PER-28",
+		ProjectName:      "Bridge",
+		State:            agentRunServicePackage.WaitingForUsageLimitAgentRunStateEnum,
+		UsageLimitWindow: infra.WeeklyAgentUsageWindowEnum,
+		ContinuesAt:      usageLimitResetsAt.Add(time.Minute),
+	}, agentRunStatuses[0])
 	assert.Equal(t, map[agentSessionModel.AgentKindEnum]infra.AgentUsage{
 		agentSessionModel.ClaudeAgentKindEnum: {
+			UsageWindow: infra.WeeklyAgentUsageWindowEnum,
 			UsedPercent: 100,
 			ResetsAt:    usageLimitResetsAt,
 		},

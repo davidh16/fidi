@@ -1878,3 +1878,17 @@
   - When the other agent took over the issue, the waiting run of the first agent does not continue. So an assignment to the first agent then starts a run.
   - When a person writes in the new session, the bridge registers the session and starts a run with the message.
   - This changes ADR-026, in which each new session became the main session and started a run.
+
+## ADR-195: The menu shows the project of each run and the period of each usage limit
+
+- Date: 2026-12-29
+- Status: accepted
+- Scope: `menubar/`, `services/agent_run/`, `infra/agent_cli_client.go`.
+- Decision: The menu shows the project name of each run. It also shows whether a usage limit is the 5-hour limit or the weekly limit.
+- Why: An issue identifier does not tell which project the run belongs to. A usage number without its period does not tell the person how long a full limit lasts.
+- Effect:
+  - The menu still shows one usage for each agent, from its fullest window. This adds to ADR-042.
+  - Claude reports the name of each window. A name that starts with `seven_day` is a weekly limit, also when it applies to one model.
+  - Codex reports the length of each window in minutes.
+  - When the period is not known, the menu shows only the word "usage".
+  - The bridge does not store the period. After a restart, a run that waits for a usage limit shows no period.

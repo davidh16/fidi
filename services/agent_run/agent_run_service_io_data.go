@@ -3,6 +3,7 @@ package agent_run
 import (
 	"time"
 
+	"github.com/davidh16/fidi/infra"
 	agentSessionModel "github.com/davidh16/fidi/models/agent_session"
 )
 
@@ -66,10 +67,14 @@ const (
 	QueuedAgentRunStateEnum               AgentRunStateEnum = "queued"
 )
 
-// AgentRunStatus is one run that works or waits, and ContinuesAt is set only for a run that waits for the usage limit.
+// AgentRunStatus is one run that works or waits.
 type AgentRunStatus struct {
 	AgentKind       agentSessionModel.AgentKindEnum
 	IssueIdentifier string
+	ProjectName     string
 	State           AgentRunStateEnum
-	ContinuesAt     time.Time
+	// UsageLimitWindow is set only for a run that waits for the usage limit, and empty when the window is not known.
+	UsageLimitWindow infra.AgentUsageWindowEnum
+	// ContinuesAt is set only for a run that waits for the usage limit.
+	ContinuesAt time.Time
 }

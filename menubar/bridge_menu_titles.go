@@ -48,7 +48,7 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 	activeAgentRunCount := 0
 
 	for _, agentRunStatus := range bridgeMenuState.AgentRunStatuses {
-		agentRunTitle := fmt.Sprintf("%s · %s · ", agentRunStatus.IssueIdentifier, agentRunStatus.AgentKind)
+		agentRunTitle := fmt.Sprintf("%s · %s · %s · ", agentRunStatus.IssueIdentifier, agentRunStatus.ProjectName, agentRunStatus.AgentKind)
 
 		switch agentRunStatus.State {
 		case agentRunServicePackage.WorkingAgentRunStateEnum:
@@ -56,7 +56,13 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 			agentRunTitle += "working"
 		case agentRunServicePackage.WaitingForUsageLimitAgentRunStateEnum:
 			activeAgentRunCount++
-			agentRunTitle += "usage limit, continues " + formatMenuTime(agentRunStatus.ContinuesAt, bridgeMenuState.ReadAt)
+
+			usageLimitName := "usage"
+			if agentRunStatus.UsageLimitWindow != "" {
+				usageLimitName = string(agentRunStatus.UsageLimitWindow)
+			}
+
+			agentRunTitle += fmt.Sprintf("%s limit, continues %s", usageLimitName, formatMenuTime(agentRunStatus.ContinuesAt, bridgeMenuState.ReadAt))
 		default:
 			agentRunTitle += "queued"
 		}
@@ -86,7 +92,12 @@ func BuildBridgeMenuTitles(bridgeMenuState *BridgeMenuState) BridgeMenuTitles {
 			continue
 		}
 
-		agentUsageTitle := fmt.Sprintf("%s usage: %.0f%%", usageAgentKind, agentUsage.UsedPercent)
+		usageName := "usage"
+		if agentUsage.UsageWindow != "" {
+			usageName = string(agentUsage.UsageWindow) + " usage"
+		}
+
+		agentUsageTitle := fmt.Sprintf("%s %s: %.0f%%", usageAgentKind, usageName, agentUsage.UsedPercent)
 
 		if !agentUsage.ResetsAt.IsZero() {
 			agentUsageTitle += ", resets " + formatMenuTime(agentUsage.ResetsAt, bridgeMenuState.ReadAt)

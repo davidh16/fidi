@@ -223,8 +223,57 @@ func TestRunAgent_Success_WhenClaudeReportsUsage(t *testing.T) {
 `)
 
 	require.NotNil(t, agentRunResult.Usage)
+	assert.Equal(t, infra.FiveHourAgentUsageWindowEnum, agentRunResult.Usage.UsageWindow)
 	assert.InDelta(t, 69, agentRunResult.Usage.UsedPercent, 0.001)
 	assert.Equal(t, time.Unix(1797078600, 0), agentRunResult.Usage.ResetsAt)
+}
+
+func TestRunAgent_Success_WhenClaudeReportsOtherFullestWindow(t *testing.T) {
+	testCases := map[string]struct {
+		windowName          string
+		expectedUsageWindow infra.AgentUsageWindowEnum
+	}{
+		"weekly window of all models": {
+			windowName:          "seven_day",
+			expectedUsageWindow: infra.WeeklyAgentUsageWindowEnum,
+		},
+		"weekly window of one model": {
+			windowName:          "seven_day_opus",
+			expectedUsageWindow: infra.WeeklyAgentUsageWindowEnum,
+		},
+		"unknown window": {
+			windowName:          "one_month",
+			expectedUsageWindow: "",
+		},
+	}
+
+	for testCaseName, testCase := range testCases {
+		t.Run(testCaseName, func(t *testing.T) {
+			agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1797078600,"status":"allowed"},"`+testCase.windowName+`":{"utilization":0.82,"resetsAt":1797231600,"status":"allowed"}}}}
+{"type":"result","is_error":false,"result":"Done."}
+`)
+
+			require.NotNil(t, agentRunResult.Usage)
+			assert.Equal(t, testCase.expectedUsageWindow, agentRunResult.Usage.UsageWindow)
+			assert.InDelta(t, 82, agentRunResult.Usage.UsedPercent, 0.001)
+			assert.Equal(t, time.Unix(1797231600, 0), agentRunResult.Usage.ResetsAt)
+		})
+	}
+}
+
+func TestRunAgent_Success_WhenWeeklyWindowOfCodexIsFullest(t *testing.T) {
+	writeTestCodexLog(t, "codex-thread-1", `{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":10.0,"window_minutes":300,"resets_at":1796684258},"secondary":{"used_percent":62.0,"window_minutes":10080,"resets_at":1796901522}}}}
+`)
+
+	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}
+`)
+
+	assert.Equal(t, &infra.AgentUsage{
+		UsageWindow: infra.WeeklyAgentUsageWindowEnum,
+		UsedPercent: 62,
+		ResetsAt:    time.Unix(1796901522, 0),
+	}, agentRunResult.Usage)
 }
 
 func TestRunAgent_Failure_WhenClaudeReachesUsageLimit(t *testing.T) {
@@ -234,6 +283,7 @@ func TestRunAgent_Failure_WhenClaudeReachesUsageLimit(t *testing.T) {
 
 	var usageLimitError *infra.AgentUsageLimitError
 	require.ErrorAs(t, err, &usageLimitError)
+	assert.Equal(t, infra.FiveHourAgentUsageWindowEnum, usageLimitError.UsageWindow)
 	assert.Equal(t, time.Unix(1797078600, 0), usageLimitError.ResetsAt)
 }
 
@@ -249,6 +299,7 @@ func TestRunAgent_Failure_WhenCodexReachesUsageLimit(t *testing.T) {
 
 	var usageLimitError *infra.AgentUsageLimitError
 	require.ErrorAs(t, err, &usageLimitError)
+	assert.Equal(t, infra.FiveHourAgentUsageWindowEnum, usageLimitError.UsageWindow)
 	assert.Equal(t, time.Unix(1796684258, 0), usageLimitError.ResetsAt)
 }
 

@@ -151,8 +151,8 @@ Fidi sends a pull request comment to an agent only when the comment comes from a
 The menu shows:
 
 - the state of the relay;
-- each run that works or waits, with its issue and its agent;
-- the last usage of each agent subscription, and its reset time;
+- each run that works or waits, with its issue, its project and its agent;
+- the last usage of each agent subscription, and its reset time. Fidi shows the 5-hour limit or the weekly limit, whichever is fuller;
 - the **Projects** menu, the **Setup** menu, **Open at Login** and **Quit Fidi**.
 
 The number next to the helmet is the number of runs that work or wait for a usage limit.

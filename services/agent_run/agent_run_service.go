@@ -158,6 +158,8 @@ type queuedAgentRun struct {
 	continuesInterruptedRun bool
 	// notBefore is the reset time of the usage limit, zero for at once, and guarded by agentRunQueueMutex.
 	notBefore time.Time
+	// usageLimitWindow is the window of the reached usage limit, empty after a restart, and guarded by agentRunQueueMutex.
+	usageLimitWindow infra.AgentUsageWindowEnum
 	// cancelAgentRun is set while the agent runs, and guarded by agentRunQueueMutex.
 	cancelAgentRun context.CancelFunc
 	// stopReply is the reply of a run that the person or an issue move stopped, and guarded by agentRunQueueMutex.
@@ -797,6 +799,7 @@ func (agentRunService *AgentRunService) ListAgentRunStatuses(ctx context.Context
 
 		if time.Now().Before(activeAgentRun.notBefore) {
 			activeAgentRunStatus.State = WaitingForUsageLimitAgentRunStateEnum
+			activeAgentRunStatus.UsageLimitWindow = activeAgentRun.usageLimitWindow
 			activeAgentRunStatus.ContinuesAt = activeAgentRun.notBefore
 		}
 
@@ -828,7 +831,13 @@ func (agentRunService *AgentRunService) ListAgentRunStatuses(ctx context.Context
 			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, err)
 		}
 
+		project, err := agentRunService.projectReadRepo.GetProjectByUuid(ctx, issue.ProjectUuid)
+		if err != nil {
+			return nil, services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, err)
+		}
+
 		agentRunSnapshot.agentRunStatus.IssueIdentifier = issue.Identifier
+		agentRunSnapshot.agentRunStatus.ProjectName = project.Name
 		agentRunStatuses = append(agentRunStatuses, agentRunSnapshot.agentRunStatus)
 	}
 
@@ -1217,9 +1226,11 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 	agentRunService.agentRunQueueMutex.Lock()
 	// Round(0) drops the monotonic clock reading, so each comparison uses the clock time.
 	agentRun.notBefore = usageLimitResetsAt.Add(usageLimitResetMargin).Round(0)
+	agentRun.usageLimitWindow = usageLimitError.UsageWindow
 	agentRunService.agentRunQueueMutex.Unlock()
 
 	agentRunService.storeLatestAgentUsage(agentRun.input.AgentKind, infra.AgentUsage{
+		UsageWindow: usageLimitError.UsageWindow,
 		UsedPercent: 100,
 		ResetsAt:    usageLimitResetsAt,
 	})
