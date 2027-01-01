@@ -15,6 +15,8 @@ type FakeAgentRunService struct {
 	IssueAgentRunsStopping func(input *agentRunServicePackage.StopIssueAgentRunsInput)
 	// AgentKindsWithIssueRun holds the agents that have a run on every issue.
 	AgentKindsWithIssueRun map[agentSessionModel.AgentKindEnum]bool
+	// UsageLimitedRunIsRetried is the answer to each retry of a run that waits for its usage limit.
+	UsageLimitedRunIsRetried bool
 	// IssueHasAgentRunErr fails each question about the runs of an issue.
 	IssueHasAgentRunErr error
 	recordedRunsMutex   sync.Mutex
@@ -53,6 +55,10 @@ func (fakeAgentRunService *FakeAgentRunService) IssueHasAgentRun(ctx context.Con
 	}
 
 	return fakeAgentRunService.AgentKindsWithIssueRun[input.AgentKind], nil
+}
+
+func (fakeAgentRunService *FakeAgentRunService) RetryUsageLimitedAgentRun(ctx context.Context, input *agentRunServicePackage.RetryUsageLimitedAgentRunInput) (bool, error) {
+	return fakeAgentRunService.UsageLimitedRunIsRetried, nil
 }
 
 func (fakeAgentRunService *FakeAgentRunService) StartBlockedAgentRun(ctx context.Context, input *agentRunServicePackage.StartBlockedAgentRunInput) error {

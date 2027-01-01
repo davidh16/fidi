@@ -35,6 +35,7 @@ const (
 	projectNotSetUpMessage          = "The project of this issue is not set up in Fidi. Add it with `fidi project add`."
 	agentSessionWithoutIssueMessage = "This agent session has no issue, so Fidi cannot work on it. Delegate an issue to the agent."
 	issueAlreadyInWorkMessage       = "I already work on this issue in my other session. I continue there."
+	usageLimitRetriedMessage        = "My other session on this issue waits for my usage limit. I try again there now."
 )
 
 // The verb takes the identifiers of the open blocking issues, separated by commas.
@@ -205,11 +206,25 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 				return services.Internal(sentinel_errors.WebhookStorageFailedErrCategory, err)
 			}
 
+			waitingRunIsRetried, err := linearWebhookService.agentRunService.RetryUsageLimitedAgentRun(ctx, &agentRunServicePackage.RetryUsageLimitedAgentRunInput{
+				IssueUuid: existingIssue.Uuid,
+				AgentKind: input.AgentKind,
+			})
+			if err != nil {
+				return err
+			}
+
+			assignmentReply := issueAlreadyInWorkMessage
+			if waitingRunIsRetried {
+				assignmentReply = usageLimitRetriedMessage
+			}
+
 			linearWebhookService.appLogger.Info().
 				Str("issue_identifier", input.IssueIdentifier).
 				Str("agent_kind", string(input.AgentKind)).
 				Str("linear_agent_session_uuid", input.LinearAgentSessionUuid).
-				Msg("the agent already works on the assigned issue, so the bridge starts no run")
+				Bool("waiting_run_retried", waitingRunIsRetried).
+				Msg("the agent already has a run on the assigned issue, so the bridge starts no second run")
 
 			linearWebhookService.postAgentActivityOrLogFailure(
 				ctx,
@@ -217,7 +232,7 @@ func (linearWebhookService *LinearWebhookService) RegisterAgentSession(ctx conte
 				input.LinearAgentSessionUuid,
 				&infra.LinearAgentActivityContent{
 					Type: infra.ResponseLinearAgentActivityTypeEnum,
-					Body: issueAlreadyInWorkMessage,
+					Body: assignmentReply,
 				},
 			)
 

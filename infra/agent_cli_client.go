@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,8 @@ type AgentRunRequest struct {
 	CliSessionStarted func(cliSessionId string)
 	// AgentStepTaken receives each step while the agent works, must return fast, and may be nil.
 	AgentStepTaken func(agentStep *AgentStep)
+	// UsageReported receives the usage of each window when the CLI reports it during the run, and may be nil.
+	UsageReported func(windowUsages []AgentUsage)
 }
 
 // AgentStep is an action of the agent, such as a command, or a message of the agent between its actions.
@@ -101,8 +104,6 @@ type AgentRunResult struct {
 	FinalMessage string
 	// ContextTokens is the context size of the CLI session at the end of the run, and zero when unknown.
 	ContextTokens int
-	// Usage is nil when the CLI did not report it.
-	Usage *AgentUsage
 }
 
 // AgentUsageWindowEnum is the period of a usage limit, and empty when the CLI reported no known period.
@@ -113,7 +114,7 @@ const (
 	WeeklyAgentUsageWindowEnum   AgentUsageWindowEnum = "weekly"
 )
 
-// AgentUsage is the usage of the subscription of the agent, in its fullest window, such as the 5-hour window.
+// AgentUsage is the usage of the subscription of the agent in one window.
 type AgentUsage struct {
 	UsageWindow AgentUsageWindowEnum
 	UsedPercent float64
@@ -141,7 +142,7 @@ type agentOutputSummary struct {
 	turnFailureMessage      string
 	lastErrorMessage        string
 	contextTokens           int
-	agentUsage              *AgentUsage
+	windowUsages            []AgentUsage
 	claudeUsageLimitReached bool
 	outputReadErr           error
 }
@@ -250,6 +251,13 @@ func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequ
 		return nil, err
 	}
 
+	sessionLog := &codexSessionLog{}
+
+	// The usage that the log of a continued session already holds can be older than the last reset.
+	if agentRunRequest.AgentKind == agentSessionModel.CodexAgentKindEnum && agentRunRequest.ResumeCliSessionId != "" {
+		sessionLog.readNewLines(agentRunRequest.ResumeCliSessionId)
+	}
+
 	var agentStderr bytes.Buffer
 	agentCommand.Stderr = &agentStderr
 
@@ -266,7 +274,7 @@ func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequ
 		agentRunRequest.CliSessionStarted(cliSessionId)
 	}
 
-	agentOutput := readAgentOutput(agentStdout, agentRunRequest, cliSessionId)
+	agentOutput := readAgentOutput(agentStdout, agentRunRequest, cliSessionId, sessionLog)
 	agentWaitErr := agentCommand.Wait()
 
 	if ctx.Err() != nil {
@@ -274,10 +282,15 @@ func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequ
 	}
 
 	contextTokens := agentOutput.contextTokens
-	agentUsage := agentOutput.agentUsage
+	agentUsage := FindFullestAgentUsage(agentOutput.windowUsages)
 
 	if agentRunRequest.AgentKind == agentSessionModel.CodexAgentKindEnum {
-		contextTokens, agentUsage = readCodexSessionLog(agentOutput.cliSessionId)
+		if sessionLog.readNewLines(agentOutput.cliSessionId) && agentRunRequest.UsageReported != nil {
+			agentRunRequest.UsageReported(sessionLog.windowUsages)
+		}
+
+		contextTokens = sessionLog.contextTokens
+		agentUsage = FindFullestAgentUsage(sessionLog.windowUsages)
 	}
 
 	agentErrorOutput := agentStderr.String()
@@ -341,7 +354,6 @@ func (agentCliClient *AgentCliClient) RunAgent(ctx context.Context, agentRunRequ
 		CliSessionId:  agentOutput.cliSessionId,
 		FinalMessage:  agentOutput.finalMessage,
 		ContextTokens: contextTokens,
-		Usage:         agentUsage,
 	}, nil
 }
 
@@ -404,8 +416,8 @@ func (agentCliClient *AgentCliClient) newAgentCommand(ctx context.Context, agent
 	return agentCommand, cliSessionId, nil
 }
 
-// readAgentOutput reads the JSON output lines of the agent, and passes each step to AgentStepTaken.
-func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cliSessionId string) *agentOutputSummary {
+// readAgentOutput reads the JSON output lines of the agent, and passes each step to AgentStepTaken and each new usage to UsageReported.
+func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cliSessionId string, sessionLog *codexSessionLog) *agentOutputSummary {
 	agentOutput := &agentOutputSummary{
 		cliSessionId: cliSessionId,
 	}
@@ -413,6 +425,11 @@ func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cl
 	agentStepTaken := agentRunRequest.AgentStepTaken
 	if agentStepTaken == nil {
 		agentStepTaken = func(agentStep *AgentStep) {}
+	}
+
+	usageReported := agentRunRequest.UsageReported
+	if usageReported == nil {
+		usageReported = func(windowUsages []AgentUsage) {}
 	}
 
 	// A Claude text becomes a step only when another step follows it.
@@ -468,7 +485,8 @@ func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cl
 			}
 		case "rate_limit_event":
 			if outputLine.RateLimitInfo != nil {
-				agentOutput.agentUsage, agentOutput.claudeUsageLimitReached = readClaudeUsage(outputLine.RateLimitInfo)
+				agentOutput.windowUsages, agentOutput.claudeUsageLimitReached = readClaudeUsage(outputLine.RateLimitInfo)
+				usageReported(agentOutput.windowUsages)
 			}
 		case "result":
 			agentOutput.finalMessage = outputLine.Result
@@ -517,6 +535,10 @@ func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cl
 				continue
 			}
 		}
+
+		if agentRunRequest.AgentKind == agentSessionModel.CodexAgentKindEnum && sessionLog.readNewLines(agentOutput.cliSessionId) {
+			usageReported(sessionLog.windowUsages)
+		}
 	}
 
 	agentOutput.outputReadErr = agentOutputScanner.Err()
@@ -524,14 +546,26 @@ func readAgentOutput(agentStdout io.Reader, agentRunRequest *AgentRunRequest, cl
 	return agentOutput
 }
 
-// readClaudeUsage returns the usage of the fullest window, and whether a window is at its limit.
-func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) (*AgentUsage, bool) {
-	usageLimitReached := rateLimitInfo.Status == claudeRejectedStatus
-
+// FindFullestAgentUsage returns nil when there is no usage.
+func FindFullestAgentUsage(windowUsages []AgentUsage) *AgentUsage {
 	var fullestUsage *AgentUsage
 
+	for _, windowUsage := range windowUsages {
+		if fullestUsage == nil || windowUsage.UsedPercent > fullestUsage.UsedPercent {
+			fullestUsage = &windowUsage
+		}
+	}
+
+	return fullestUsage
+}
+
+// readClaudeUsage returns the usage of each window, and whether a window is at its limit.
+func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) ([]AgentUsage, bool) {
+	usageLimitReached := rateLimitInfo.Status == claudeRejectedStatus
+	windowUsages := []AgentUsage{}
+
 	for usageWindowName, usageWindow := range rateLimitInfo.UnifiedWindows {
-		windowUsage := &AgentUsage{
+		windowUsage := AgentUsage{
 			UsedPercent: usageWindow.Utilization * 100,
 			ResetsAt:    time.Unix(usageWindow.ResetsAt, 0),
 		}
@@ -548,29 +582,39 @@ func readClaudeUsage(rateLimitInfo *claudeRateLimitInfo) (*AgentUsage, bool) {
 			windowUsage.UsedPercent = 100
 		}
 
-		if fullestUsage == nil || windowUsage.UsedPercent > fullestUsage.UsedPercent {
-			fullestUsage = windowUsage
-		}
+		windowUsages = append(windowUsages, windowUsage)
 	}
 
-	if fullestUsage == nil && rateLimitInfo.ResetsAt != 0 && usageLimitReached {
-		fullestUsage = &AgentUsage{
+	if len(windowUsages) == 0 && rateLimitInfo.ResetsAt != 0 && usageLimitReached {
+		windowUsages = append(windowUsages, AgentUsage{
 			UsedPercent: 100,
 			ResetsAt:    time.Unix(rateLimitInfo.ResetsAt, 0),
-		}
+		})
 	}
 
-	return fullestUsage, usageLimitReached
+	return windowUsages, usageLimitReached
 }
 
-// readCodexSessionLog reads the last context size and the last usage from the Codex session log of the thread, with 0 and nil for what it does not find.
-func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *AgentUsage) {
+// codexSessionLog holds the last context size and the last usage that Codex wrote to the log of a session.
+type codexSessionLog struct {
+	path          string
+	readByteCount int64
+	contextTokens int
+	windowUsages  []AgentUsage
+}
+
+// readNewLines reads the lines that Codex added since the last call, and returns true when they report a usage.
+func (sessionLog *codexSessionLog) readNewLines(codexThreadId string) bool {
+	if codexThreadId == "" {
+		return false
+	}
+
 	codexHomePath := os.Getenv("CODEX_HOME")
 
 	if codexHomePath == "" {
 		userHomePath, err := os.UserHomeDir()
 		if err != nil {
-			return 0, nil
+			return false
 		}
 
 		codexHomePath = filepath.Join(userHomePath, ".codex")
@@ -585,15 +629,32 @@ func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *A
 		"rollout-*-"+codexThreadId+".jsonl",
 	))
 	if err != nil || len(codexLogPaths) == 0 {
-		return 0, nil
+		return false
 	}
 
-	codexLog, err := os.ReadFile(codexLogPaths[len(codexLogPaths)-1])
+	newestLogPath := codexLogPaths[len(codexLogPaths)-1]
+	if newestLogPath != sessionLog.path {
+		sessionLog.path = newestLogPath
+		sessionLog.readByteCount = 0
+	}
+
+	codexLogFile, err := os.Open(sessionLog.path)
 	if err != nil {
-		return 0, nil
+		return false
+	}
+	defer codexLogFile.Close()
+
+	newLogBytes, err := io.ReadAll(io.NewSectionReader(codexLogFile, sessionLog.readByteCount, math.MaxInt64-sessionLog.readByteCount))
+	if err != nil {
+		return false
 	}
 
-	for _, codexLogLine := range bytes.Split(codexLog, []byte("\n")) {
+	// Codex can be in the middle of a line, so the next call reads the rest.
+	completeLinesByteCount := bytes.LastIndexByte(newLogBytes, '\n') + 1
+	sessionLog.readByteCount += int64(completeLinesByteCount)
+	usageIsReported := false
+
+	for _, codexLogLine := range bytes.Split(newLogBytes[:completeLinesByteCount], []byte("\n")) {
 		if !bytes.Contains(codexLogLine, []byte(`"token_count"`)) {
 			continue
 		}
@@ -604,7 +665,7 @@ func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *A
 		}
 
 		if tokenCountLine.Payload.Info != nil {
-			contextTokens = tokenCountLine.Payload.Info.LastTokenUsage.InputTokens + tokenCountLine.Payload.Info.LastTokenUsage.OutputTokens
+			sessionLog.contextTokens = tokenCountLine.Payload.Info.LastTokenUsage.InputTokens + tokenCountLine.Payload.Info.LastTokenUsage.OutputTokens
 		}
 
 		// Codex also reports other limits, such as "premium", with no windows.
@@ -612,26 +673,31 @@ func readCodexSessionLog(codexThreadId string) (contextTokens int, agentUsage *A
 			continue
 		}
 
-		agentUsage = nil
+		sessionLog.windowUsages = []AgentUsage{}
+		usageIsReported = true
 
 		for _, usageWindow := range []*codexUsageWindow{tokenCountLine.Payload.RateLimits.Primary, tokenCountLine.Payload.RateLimits.Secondary} {
-			if usageWindow != nil && (agentUsage == nil || usageWindow.UsedPercent > agentUsage.UsedPercent) {
-				agentUsage = &AgentUsage{
-					UsedPercent: usageWindow.UsedPercent,
-					ResetsAt:    time.Unix(usageWindow.ResetsAt, 0),
-				}
-
-				switch usageWindow.WindowMinutes {
-				case codexFiveHourWindowMinutes:
-					agentUsage.UsageWindow = FiveHourAgentUsageWindowEnum
-				case codexWeeklyWindowMinutes:
-					agentUsage.UsageWindow = WeeklyAgentUsageWindowEnum
-				}
+			if usageWindow == nil {
+				continue
 			}
+
+			windowUsage := AgentUsage{
+				UsedPercent: usageWindow.UsedPercent,
+				ResetsAt:    time.Unix(usageWindow.ResetsAt, 0),
+			}
+
+			switch usageWindow.WindowMinutes {
+			case codexFiveHourWindowMinutes:
+				windowUsage.UsageWindow = FiveHourAgentUsageWindowEnum
+			case codexWeeklyWindowMinutes:
+				windowUsage.UsageWindow = WeeklyAgentUsageWindowEnum
+			}
+
+			sessionLog.windowUsages = append(sessionLog.windowUsages, windowUsage)
 		}
 	}
 
-	return contextTokens, agentUsage
+	return usageIsReported
 }
 
 // claudeToolStep names a Claude tool call with a verb and its main input.

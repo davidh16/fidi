@@ -36,9 +36,6 @@ const (
 	MaxContextHandoffTokens     = 1000000
 )
 
-// At this usage of its subscription, an agent writes a handoff for the other agent.
-const usageHandoffPercent = 95
-
 const usageLimitWaitWithoutResetTime = 30 * time.Minute
 
 // The bridge wakes an agent this long after the reported reset time.
@@ -62,7 +59,7 @@ const databaseCallTimeout = 5 * time.Second
 // The verbs take the branch name and the folder of the other worktree.
 const branchInOtherWorktreeMessageFormat = "the branch %s is checked out in another folder: %s. Switch that folder to another branch, then write to me again"
 
-const agentRunQueuedMessage = "I am still working on this issue. I will work on your message when the current run ends."
+const agentRunQueuedMessage = "An earlier run on this issue has not ended yet. I will work on your message when it ends."
 
 const agentRunInterruptedMessage = "Fidi stopped. I will continue the work when it starts again."
 
@@ -115,14 +112,28 @@ const usageHandoffFinishedMessageFormat = "I wrote a handoff. If you delegate th
 const usageHandoffFailedMessage = "I could not write the handoff for the other agent."
 
 // The verb takes the time at which the agent continues.
-const usageLimitReachedMessageFormat = "I stopped because I reached my usage limit. I continue at %s. You can also delegate this issue to the other agent."
+const usageLimitReachedMessageFormat = "I stopped because I reached my usage limit. I continue at %s. Write to me to try again sooner, or delegate this issue to the other agent."
 
-// usageLimitResetTimeLayout is the Go time layout of the reset time in usageLimitReachedMessageFormat, for example "18:00 on 14 December".
+// The verbs take the used percentage, the window of the limit, and the time at which the agent continues.
+const usageStopMessageFormat = "I stopped at %.0f%% of my %s usage limit. I continue at %s. Write to me to try again sooner, or delegate this issue to the other agent."
+
+// The verbs take the used percentage, the name of the limit, and the time at which the agent starts.
+const usageStopBeforeStartMessageFormat = "I am at %.0f%% of my %s, so I start at %s. Write to me to try sooner, or delegate this issue to the other agent."
+
+// usageLimitResetTimeLayout is the Go time layout of the reset time in the usage messages, for example "18:00 on 14 December".
 const usageLimitResetTimeLayout = "15:04 on 2 January"
 
 const usageLimitResetMessage = "My usage limit has reset, so I continue the work."
 
+const usageLimitRetryMessage = "I try again now, before the reset time of my usage limit."
+
 const issueDelegatedMessage = "This issue now belongs to the other agent, so I do not continue."
+
+// The verbs take the agent that stopped, and its unfinished messages.
+const unfinishedMessagesPromptFormat = "\n\nThe %s agent worked on this issue before you, and it stopped at its usage limit. Continue its work on the same branch. It did not finish the messages below, so work on them too.\n\n<unfinished_messages>\n%s\n</unfinished_messages>"
+
+// The verb takes the handoff document of the agent that stopped.
+const unfinishedWorkHandoffPromptFormat = "\n\nIts handoff document follows.\n\n<handoff>\n%s\n</handoff>"
 
 // The agent receives this prompt in its full CLI session near its usage limit.
 const usageHandoffPrompt = `Your usage limit is near, so the other coding agent may continue your work on this issue. Write a handoff document for it.
@@ -144,6 +155,12 @@ On GitHub you act as the GitHub App user %[3]s. gh and git already use its login
 When the work is done, commit the changes, push the branch to origin, and open a pull request with "gh pr create" against the default branch. Put %[1]s at the start of the pull request title.
 Your final message is posted to the Linear issue. Summarize what you did, and give the URL of the pull request.`
 
+// An agent stops at this usage of a window, and it works until the limit of a window that is not in this map.
+var usageStopPercentsByWindow = map[infra.AgentUsageWindowEnum]float64{
+	infra.FiveHourAgentUsageWindowEnum: 95,
+	infra.WeeklyAgentUsageWindowEnum:   99,
+}
+
 // Each agent has its own context handoff limit.
 var contextHandoffTokensSettingNamesByAgentKind = map[agentSessionModel.AgentKindEnum]string{
 	agentSessionModel.ClaudeAgentKindEnum: "CONTEXT_HANDOFF_CLAUDE_TOKENS",
@@ -160,8 +177,14 @@ type queuedAgentRun struct {
 	notBefore time.Time
 	// usageLimitWindow is the window of the reached usage limit, empty after a restart, and guarded by agentRunQueueMutex.
 	usageLimitWindow infra.AgentUsageWindowEnum
+	// handoffUsageResetsAt is the reset time of the usage at which the agent last wrote a handoff in this run, and only the run itself uses it.
+	handoffUsageResetsAt time.Time
 	// cancelAgentRun is set while the agent runs, and guarded by agentRunQueueMutex.
 	cancelAgentRun context.CancelFunc
+	// waitInterrupted receives a signal when this active run must check again whether it still waits for the usage limit.
+	waitInterrupted chan struct{}
+	// retriesBeforeReset is set when the run must not wait for the reset of the usage limit, and guarded by agentRunQueueMutex.
+	retriesBeforeReset bool
 	// stopReply is the reply of a run that the person or an issue move stopped, and guarded by agentRunQueueMutex.
 	stopReply string
 }
@@ -174,6 +197,8 @@ type AgentRunServiceInterface interface {
 	ListBlockedAgentRuns(ctx context.Context) ([]BlockedAgentRunOutput, error)
 	// IssueHasAgentRun returns true when a run of the agent works or waits on the issue, also when open issues block the run.
 	IssueHasAgentRun(ctx context.Context, input *IssueHasAgentRunInput) (bool, error)
+	// RetryUsageLimitedAgentRun starts the run of the agent that waits for its usage limit, and returns false when the issue has no such run.
+	RetryUsageLimitedAgentRun(ctx context.Context, input *RetryUsageLimitedAgentRunInput) (bool, error)
 	// StartBlockedAgentRun starts the blocked run, and does nothing when the run is no longer stored or no longer blocked.
 	StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error
 	StopAgentRuns(ctx context.Context, input *StopAgentRunsInput) error
@@ -220,6 +245,8 @@ type AgentRunService struct {
 	runningIssueQueuesWaitGroup  sync.WaitGroup
 	latestAgentUsageMutex        sync.Mutex
 	latestAgentUsagesByAgentKind map[agentSessionModel.AgentKindEnum]infra.AgentUsage
+	// An agent is in this map while its last known usage is at the stop, and latestAgentUsageMutex guards it.
+	usageStopsByAgentKind map[agentSessionModel.AgentKindEnum]infra.AgentUsage
 }
 
 // NewAgentRunService reads WORKTREES_PATH, AGENT_RUN_TIMEOUT and CONTEXT_HANDOFF_<AGENT>_TOKENS, and stops the agent runs when runContext ends.
@@ -310,6 +337,7 @@ func NewAgentRunService(
 		queuedAgentRunsByIssueUuid:      map[string][]*queuedAgentRun{},
 		activeAgentRunsByIssueUuid:      map[string]*queuedAgentRun{},
 		latestAgentUsagesByAgentKind:    map[agentSessionModel.AgentKindEnum]infra.AgentUsage{},
+		usageStopsByAgentKind:           map[agentSessionModel.AgentKindEnum]infra.AgentUsage{},
 	}, nil
 }
 
@@ -346,10 +374,12 @@ func (agentRunService *AgentRunService) StartAgentRun(ctx context.Context, input
 		return nil
 	}
 
+	agentRunService.agentRunQueueMutex.Lock()
 	runIsQueued := agentRunService.queueAgentRun(&queuedAgentRun{
 		input:               input,
 		pendingAgentRunUuid: pendingAgentRun.Uuid,
 	})
+	agentRunService.agentRunQueueMutex.Unlock()
 
 	if runIsQueued {
 		agentRunService.appLogger.Info().
@@ -468,6 +498,33 @@ func (agentRunService *AgentRunService) IssueHasAgentRun(ctx context.Context, in
 	return false, nil
 }
 
+func (agentRunService *AgentRunService) RetryUsageLimitedAgentRun(ctx context.Context, input *RetryUsageLimitedAgentRunInput) (bool, error) {
+	if err := agentRunService.inputValidator.Struct(input); err != nil {
+		return false, services.BadRequest(
+			sentinel_errors.InvalidAgentRunInputErrCategory,
+			sentinel_errors.InvalidAgentRunInputErrMessage,
+			err,
+		)
+	}
+
+	agentRunService.agentRunQueueMutex.Lock()
+	defer agentRunService.agentRunQueueMutex.Unlock()
+
+	activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid]
+	if activeAgentRun == nil || activeAgentRun.input.AgentKind != input.AgentKind || !time.Now().Before(activeAgentRun.notBefore) {
+		return false, nil
+	}
+
+	activeAgentRun.retriesBeforeReset = true
+
+	select {
+	case activeAgentRun.waitInterrupted <- struct{}{}:
+	default:
+	}
+
+	return true, nil
+}
+
 func (agentRunService *AgentRunService) StartBlockedAgentRun(ctx context.Context, input *StartBlockedAgentRunInput) error {
 	if err := agentRunService.inputValidator.Struct(input); err != nil {
 		return services.BadRequest(
@@ -524,10 +581,12 @@ func (agentRunService *AgentRunService) StartBlockedAgentRun(ctx context.Context
 		ResumeCliSession:       blockedPendingAgentRun.ResumeCliSession,
 	}
 
+	agentRunService.agentRunQueueMutex.Lock()
 	runIsQueued := agentRunService.queueAgentRun(&queuedAgentRun{
 		input:               unblockedAgentRunInput,
 		pendingAgentRunUuid: blockedPendingAgentRun.Uuid,
 	})
+	agentRunService.agentRunQueueMutex.Unlock()
 
 	agentRunService.appLogger.Info().
 		Str("agent_session_uuid", agentSession.Uuid).
@@ -691,7 +750,7 @@ func (agentRunService *AgentRunService) HandOverIssue(ctx context.Context, input
 		IssueUuid:              issue.Uuid,
 		Prompt:                 issueMoveHandoffPrompt,
 		ResumeCliSession:       true,
-	}, false)
+	}, false, nil)
 	if err != nil {
 		return "", services.Internal(sentinel_errors.IssueHandoffFailedErrCategory, fmt.Errorf("write the handoff of the moving issue: %w", err))
 	}
@@ -710,6 +769,8 @@ func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Con
 	if err != nil {
 		return services.Internal(sentinel_errors.AgentRunStorageFailedErrCategory, fmt.Errorf("read the stored agent runs: %w", err))
 	}
+
+	storedAgentRuns := []*queuedAgentRun{}
 
 	for _, pendingAgentRun := range pendingAgentRuns {
 		if pendingAgentRun.BlockedByIssues {
@@ -758,6 +819,14 @@ func (agentRunService *AgentRunService) ContinuePendingAgentRuns(ctx context.Con
 			Bool("continues_interrupted_run", storedAgentRun.continuesInterruptedRun).
 			Msg("stored agent run continued")
 
+		storedAgentRuns = append(storedAgentRuns, storedAgentRun)
+	}
+
+	// No run starts before the queue of each issue is complete.
+	agentRunService.agentRunQueueMutex.Lock()
+	defer agentRunService.agentRunQueueMutex.Unlock()
+
+	for _, storedAgentRun := range storedAgentRuns {
 		agentRunService.queueAgentRun(storedAgentRun)
 	}
 
@@ -956,14 +1025,25 @@ func (agentRunService *AgentRunService) waitUntilIssueRunsEnd(ctx context.Contex
 	}
 }
 
-// queueAgentRun starts the run or adds it to the queue of its issue, and returns true when the run waits.
+// queueAgentRun starts the run or adds it to the queue of its issue, and returns true when the run waits. The caller holds agentRunQueueMutex.
 func (agentRunService *AgentRunService) queueAgentRun(agentRun *queuedAgentRun) bool {
-	agentRunService.agentRunQueueMutex.Lock()
-	defer agentRunService.agentRunQueueMutex.Unlock()
-
 	queuedAgentRuns, issueHasActiveRun := agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid]
 	if issueHasActiveRun {
 		agentRunService.queuedAgentRunsByIssueUuid[agentRun.input.IssueUuid] = append(queuedAgentRuns, agentRun)
+
+		activeAgentRun := agentRunService.activeAgentRunsByIssueUuid[agentRun.input.IssueUuid]
+		if activeAgentRun != nil {
+			// A new message for the same agent also retries its waiting run.
+			if activeAgentRun.input.AgentKind == agentRun.input.AgentKind {
+				activeAgentRun.retriesBeforeReset = true
+			}
+
+			select {
+			case activeAgentRun.waitInterrupted <- struct{}{}:
+			default:
+			}
+		}
+
 		return true
 	}
 
@@ -1017,11 +1097,36 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 
 	agentRunService.agentRunQueueMutex.Lock()
 	agentRun.cancelAgentRun = cancelAgentRun
+	agentRun.waitInterrupted = make(chan struct{}, 1)
+	agentRun.retriesBeforeReset = false
 	agentRunService.activeAgentRunsByIssueUuid[input.IssueUuid] = agentRun
 	agentRunNotBefore := agentRun.notBefore
 	agentRunService.agentRunQueueMutex.Unlock()
 
-	if time.Now().Before(agentRunNotBefore) && !agentRunService.waitForUsageLimitResetTime(stoppableAgentRunCtx, agentRun, agentRunNotBefore) {
+	agentRunService.latestAgentUsageMutex.Lock()
+	usageStop, agentIsAtUsageStop := agentRunService.usageStopsByAgentKind[input.AgentKind]
+	agentRunService.latestAgentUsageMutex.Unlock()
+
+	if agentIsAtUsageStop && time.Now().Before(usageStop.ResetsAt) && !time.Now().Before(agentRunNotBefore) {
+		agentRunNotBefore = agentRunService.setAgentRunNotBefore(agentRun, usageStop.ResetsAt.Add(usageLimitResetMargin), usageStop.UsageWindow)
+
+		usageLimitName := "usage limit"
+		if usageStop.UsageWindow != "" {
+			usageLimitName = string(usageStop.UsageWindow) + " usage limit"
+		}
+
+		agentRunService.postAgentActivityOrLogFailure(input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
+			Type: infra.ResponseLinearAgentActivityTypeEnum,
+			Body: fmt.Sprintf(
+				usageStopBeforeStartMessageFormat,
+				usageStop.UsedPercent,
+				usageLimitName,
+				agentRunNotBefore.Local().Format(usageLimitResetTimeLayout),
+			),
+		})
+	}
+
+	if !agentRunNotBefore.IsZero() && !agentRunService.waitForUsageLimitResetTime(stoppableAgentRunCtx, agentRun, agentRunNotBefore) {
 		return false
 	}
 
@@ -1045,7 +1150,38 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 	agentRunCtx, cancelAgentRunTimeout := context.WithTimeout(stoppableAgentRunCtx, agentRunService.agentRunTimeout)
 	defer cancelAgentRunTimeout()
 
-	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input, true)
+	var reachedUsageStop *infra.AgentUsage
+
+	agentRunResult, err := agentRunService.executeAgentRun(agentRunCtx, input, true, func(windowUsages []infra.AgentUsage) {
+		reportedUsageStop := agentRunService.storeReportedUsage(input.AgentKind, windowUsages)
+		if reportedUsageStop != nil {
+			reachedUsageStop = reportedUsageStop
+			cancelAgentRun()
+		}
+	})
+
+	// At 100%, the CLI refuses the request for a handoff.
+	agentWritesHandoff := err != nil &&
+		agentRunService.runContext.Err() == nil &&
+		reachedUsageStop != nil &&
+		reachedUsageStop.UsedPercent < 100 &&
+		!reachedUsageStop.ResetsAt.Equal(agentRun.handoffUsageResetsAt)
+
+	if agentWritesHandoff {
+		stoppableHandoffCtx, cancelHandoff := context.WithCancel(agentRunService.runContext)
+		defer cancelHandoff()
+
+		agentRunService.agentRunQueueMutex.Lock()
+		personStoppedRun := agentRun.stopReply != ""
+		agentRun.cancelAgentRun = cancelHandoff
+		agentRunService.agentRunQueueMutex.Unlock()
+
+		if !personStoppedRun {
+			agentRun.handoffUsageResetsAt = reachedUsageStop.ResetsAt
+			agentRunService.writeUsageHandoff(stoppableHandoffCtx, input, reachedUsageStop)
+		}
+	}
+
 	stopReply := agentRunService.endActiveAgentRun(agentRun)
 	if err != nil && agentRunService.runContext.Err() != nil && stopReply == "" {
 		agentRunService.appLogger.Info().
@@ -1062,7 +1198,18 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 
 	var usageLimitError *infra.AgentUsageLimitError
 	if err != nil && stopReply == "" && errors.As(err, &usageLimitError) {
-		agentRunService.waitForUsageLimitReset(agentRun, usageLimitError)
+		agentRunService.waitForUsageLimitReset(agentRun, infra.AgentUsage{
+			UsageWindow: usageLimitError.UsageWindow,
+			UsedPercent: 100,
+			ResetsAt:    usageLimitError.ResetsAt,
+		}, usageLimitError.LimitMessage)
+
+		return true
+	}
+
+	if err != nil && stopReply == "" && reachedUsageStop != nil {
+		agentRunService.waitForUsageLimitReset(agentRun, *reachedUsageStop, "")
+
 		return true
 	}
 
@@ -1091,16 +1238,40 @@ func (agentRunService *AgentRunService) runAgent(agentRun *queuedAgentRun) bool 
 		return false
 	}
 
-	agentRunService.finishAgentRun(input, agentRunResult)
+	agentRunService.finishAgentRun(input, agentRunResult, reachedUsageStop)
 
 	return false
 }
 
-// waitForUsageLimitResetTime waits until the usage limit resets, and returns false when the run must not start.
+// waitForUsageLimitResetTime waits until the usage limit resets, the run must retry or the other agent takes over the issue, and returns false when the run must not start.
 func (agentRunService *AgentRunService) waitForUsageLimitResetTime(stoppableAgentRunCtx context.Context, agentRun *queuedAgentRun, agentRunNotBefore time.Time) bool {
 	input := agentRun.input
+	runStartMessage := usageLimitResetMessage
 
 	for stoppableAgentRunCtx.Err() == nil {
+		otherMainAgentSession := agentRunService.findOtherMainAgentSession(input)
+
+		if otherMainAgentSession != nil {
+			agentRunService.agentRunQueueMutex.Lock()
+			otherAgentRunIsQueued := slices.ContainsFunc(agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid], func(waitingAgentRun *queuedAgentRun) bool {
+				return waitingAgentRun.input.AgentSessionUuid == otherMainAgentSession.Uuid
+			})
+			agentRunService.agentRunQueueMutex.Unlock()
+
+			if otherAgentRunIsQueued {
+				break
+			}
+		}
+
+		agentRunService.agentRunQueueMutex.Lock()
+		retriesBeforeReset := agentRun.retriesBeforeReset
+		agentRunService.agentRunQueueMutex.Unlock()
+
+		if retriesBeforeReset && otherMainAgentSession == nil {
+			runStartMessage = usageLimitRetryMessage
+			break
+		}
+
 		usageLimitResetWait := min(time.Until(agentRunNotBefore), usageLimitResetCheckInterval)
 		if usageLimitResetWait <= 0 {
 			break
@@ -1110,6 +1281,7 @@ func (agentRunService *AgentRunService) waitForUsageLimitResetTime(stoppableAgen
 
 		select {
 		case <-usageLimitResetCheckTimer.C:
+		case <-agentRun.waitInterrupted:
 		case <-stoppableAgentRunCtx.Done():
 		}
 
@@ -1130,27 +1302,84 @@ func (agentRunService *AgentRunService) waitForUsageLimitResetTime(stoppableAgen
 		return false
 	}
 
-	if agentRunService.issueBelongsToOtherAgent(input) {
+	otherMainAgentSession := agentRunService.findOtherMainAgentSession(input)
+
+	if otherMainAgentSession != nil {
 		agentRunService.endActiveAgentRun(agentRun)
-		agentRunService.deletePendingAgentRunOrLogFailure(agentRun)
-		agentRunService.postAgentActivityOrLogFailure(input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
-			Type: infra.ResponseLinearAgentActivityTypeEnum,
-			Body: issueDelegatedMessage,
-		})
+
+		endedAgentRuns := []*queuedAgentRun{agentRun}
+		keptAgentRuns := []*queuedAgentRun{}
+
+		agentRunService.agentRunQueueMutex.Lock()
+
+		for _, waitingAgentRun := range agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] {
+			if waitingAgentRun.input.AgentKind == input.AgentKind {
+				endedAgentRuns = append(endedAgentRuns, waitingAgentRun)
+			} else {
+				keptAgentRuns = append(keptAgentRuns, waitingAgentRun)
+			}
+		}
+
+		agentRunService.queuedAgentRunsByIssueUuid[input.IssueUuid] = keptAgentRuns
+		agentRunService.agentRunQueueMutex.Unlock()
+
+		if err := agentRunService.passUnfinishedWork(endedAgentRuns, otherMainAgentSession); err != nil {
+			agentRunService.appLogger.Error().
+				Err(err).
+				Str("agent_session_uuid", input.AgentSessionUuid).
+				Msg("failed to pass the unfinished work to the other agent")
+		}
+
+		answeredLinearAgentSessionUuids := map[string]struct{}{}
+
+		for _, endedAgentRun := range endedAgentRuns {
+			agentRunService.deletePendingAgentRunOrLogFailure(endedAgentRun)
+
+			linearAgentSessionUuid := endedAgentRun.input.LinearAgentSessionUuid
+			if _, sessionIsAnswered := answeredLinearAgentSessionUuids[linearAgentSessionUuid]; sessionIsAnswered {
+				continue
+			}
+
+			answeredLinearAgentSessionUuids[linearAgentSessionUuid] = struct{}{}
+
+			agentRunService.postAgentActivityOrLogFailure(input.AgentKind, linearAgentSessionUuid, &infra.LinearAgentActivityContent{
+				Type: infra.ResponseLinearAgentActivityTypeEnum,
+				Body: issueDelegatedMessage,
+			})
+		}
+
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Str("main_agent_session_uuid", otherMainAgentSession.Uuid).
+			Int("ended_runs", len(endedAgentRuns)).
+			Msg("the other agent took over the issue from the waiting agent")
 
 		return false
 	}
 
+	if runStartMessage == usageLimitRetryMessage {
+		agentRunService.setAgentRunNotBefore(agentRun, time.Now(), agentRun.usageLimitWindow)
+
+		// The next usage report decides again whether the agent must stop.
+		agentRunService.latestAgentUsageMutex.Lock()
+		delete(agentRunService.usageStopsByAgentKind, input.AgentKind)
+		agentRunService.latestAgentUsageMutex.Unlock()
+
+		agentRunService.appLogger.Info().
+			Str("agent_session_uuid", input.AgentSessionUuid).
+			Msg("agent run tries again before the reset of its usage limit")
+	}
+
 	agentRunService.postAgentActivityOrLogFailure(input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
 		Type: infra.ThoughtLinearAgentActivityTypeEnum,
-		Body: usageLimitResetMessage,
+		Body: runStartMessage,
 	})
 
 	return true
 }
 
-// finishAgentRun posts the final message of the agent, and starts the handoffs that the usage and the context need.
-func (agentRunService *AgentRunService) finishAgentRun(input *StartAgentRunInput, agentRunResult *infra.AgentRunResult) {
+// finishAgentRun posts the final message of the agent, and starts the handoff that the usage or the context needs. reachedUsageStop is nil when the agent can still work.
+func (agentRunService *AgentRunService) finishAgentRun(input *StartAgentRunInput, agentRunResult *infra.AgentRunResult, reachedUsageStop *infra.AgentUsage) {
 	agentRunService.appLogger.Info().
 		Str("agent_session_uuid", input.AgentSessionUuid).
 		Str("cli_session_id", agentRunResult.CliSessionId).
@@ -1170,12 +1399,13 @@ func (agentRunService *AgentRunService) finishAgentRun(input *StartAgentRunInput
 
 	agentRunService.postAgentActivityOrLogFailure(input.AgentKind, input.LinearAgentSessionUuid, finalActivityContent)
 
-	if agentRunResult.Usage != nil {
-		agentRunService.storeLatestAgentUsage(input.AgentKind, *agentRunResult.Usage)
-	}
+	// The last usage is only for the handoff of the work, so a full context waits for the next run.
+	if reachedUsageStop != nil {
+		if reachedUsageStop.UsedPercent < 100 {
+			agentRunService.writeUsageHandoff(agentRunService.runContext, input, reachedUsageStop)
+		}
 
-	if agentRunResult.Usage != nil && agentRunResult.Usage.UsedPercent >= usageHandoffPercent {
-		agentRunService.writeUsageHandoff(input, agentRunResult.Usage)
+		return
 	}
 
 	agentRunService.contextHandoffTokensMutex.RLock()
@@ -1187,11 +1417,67 @@ func (agentRunService *AgentRunService) finishAgentRun(input *StartAgentRunInput
 	}
 }
 
-func (agentRunService *AgentRunService) storeLatestAgentUsage(agentKind agentSessionModel.AgentKindEnum, agentUsage infra.AgentUsage) {
+// storeReportedUsage keeps the last usage of the agent, and returns the window at which the agent must stop, or nil when it can work.
+func (agentRunService *AgentRunService) storeReportedUsage(agentKind agentSessionModel.AgentKindEnum, windowUsages []infra.AgentUsage) *infra.AgentUsage {
+	if len(windowUsages) == 0 {
+		return nil
+	}
+
+	var usageStop *infra.AgentUsage
+
+	for _, windowUsage := range windowUsages {
+		usageStopPercent, windowHasStop := usageStopPercentsByWindow[windowUsage.UsageWindow]
+		if !windowHasStop || windowUsage.UsedPercent < usageStopPercent {
+			continue
+		}
+
+		// The agent can work again only after the last reset.
+		if usageStop == nil || windowUsage.ResetsAt.After(usageStop.ResetsAt) {
+			usageStop = &windowUsage
+		}
+	}
+
 	agentRunService.latestAgentUsageMutex.Lock()
 	defer agentRunService.latestAgentUsageMutex.Unlock()
 
-	agentRunService.latestAgentUsagesByAgentKind[agentKind] = agentUsage
+	if usageStop != nil {
+		agentRunService.latestAgentUsagesByAgentKind[agentKind] = *usageStop
+		agentRunService.usageStopsByAgentKind[agentKind] = *usageStop
+
+		return usageStop
+	}
+
+	delete(agentRunService.usageStopsByAgentKind, agentKind)
+
+	fullestUsage := infra.FindFullestAgentUsage(windowUsages)
+	if fullestUsage != nil {
+		agentRunService.latestAgentUsagesByAgentKind[agentKind] = *fullestUsage
+	}
+
+	return nil
+}
+
+// setAgentRunNotBefore stores the time before which the run must not start, and returns it.
+func (agentRunService *AgentRunService) setAgentRunNotBefore(agentRun *queuedAgentRun, notBefore time.Time, usageLimitWindow infra.AgentUsageWindowEnum) time.Time {
+	// Round(0) drops the monotonic clock reading, so each comparison uses the clock time.
+	notBefore = notBefore.Round(0)
+
+	agentRunService.agentRunQueueMutex.Lock()
+	agentRun.notBefore = notBefore
+	agentRun.usageLimitWindow = usageLimitWindow
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
+	defer cancelStore()
+
+	if err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunNotBefore(storeCtx, agentRun.pendingAgentRunUuid, notBefore); err != nil {
+		agentRunService.appLogger.Error().
+			Err(err).
+			Str("agent_session_uuid", agentRun.input.AgentSessionUuid).
+			Msg("failed to store the start time of the waiting agent run")
+	}
+
+	return notBefore
 }
 
 // endActiveAgentRun removes the run from the active runs, and returns its stop reply, or "" when nothing stopped it.
@@ -1217,37 +1503,24 @@ func (agentRunService *AgentRunService) deletePendingAgentRunOrLogFailure(agentR
 }
 
 // waitForUsageLimitReset stores the reset time on the run, and tells the person when the agent continues.
-func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedAgentRun, usageLimitError *infra.AgentUsageLimitError) {
-	usageLimitResetsAt := usageLimitError.ResetsAt
-	if usageLimitResetsAt.Before(time.Now()) {
-		usageLimitResetsAt = time.Now().Add(usageLimitWaitWithoutResetTime)
+func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedAgentRun, reachedUsage infra.AgentUsage, limitMessage string) {
+	if reachedUsage.ResetsAt.Before(time.Now()) {
+		reachedUsage.ResetsAt = time.Now().Add(usageLimitWaitWithoutResetTime)
 	}
 
-	agentRunService.agentRunQueueMutex.Lock()
-	// Round(0) drops the monotonic clock reading, so each comparison uses the clock time.
-	agentRun.notBefore = usageLimitResetsAt.Add(usageLimitResetMargin).Round(0)
-	agentRun.usageLimitWindow = usageLimitError.UsageWindow
-	agentRunService.agentRunQueueMutex.Unlock()
+	continuesAt := agentRunService.setAgentRunNotBefore(agentRun, reachedUsage.ResetsAt.Add(usageLimitResetMargin), reachedUsage.UsageWindow)
 
-	agentRunService.storeLatestAgentUsage(agentRun.input.AgentKind, infra.AgentUsage{
-		UsageWindow: usageLimitError.UsageWindow,
-		UsedPercent: 100,
-		ResetsAt:    usageLimitResetsAt,
-	})
+	agentRunService.latestAgentUsageMutex.Lock()
+	agentRunService.latestAgentUsagesByAgentKind[agentRun.input.AgentKind] = reachedUsage
+	agentRunService.usageStopsByAgentKind[agentRun.input.AgentKind] = reachedUsage
+	agentRunService.latestAgentUsageMutex.Unlock()
 
 	agentRun.continuesInterruptedRun = false
 
-	databaseCtx, cancelStore := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
-	defer cancelStore()
+	readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
+	defer cancelRead()
 
-	if err := agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunNotBefore(databaseCtx, agentRun.pendingAgentRunUuid, agentRun.notBefore); err != nil {
-		agentRunService.appLogger.Error().
-			Err(err).
-			Str("agent_session_uuid", agentRun.input.AgentSessionUuid).
-			Msg("failed to store the reset time of the usage limit")
-	}
-
-	agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(databaseCtx, agentRun.input.AgentSessionUuid)
+	agentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(readCtx, agentRun.input.AgentSessionUuid)
 	if err == nil && agentSession != nil && agentSession.CliSessionId != nil {
 		continueInput := *agentRun.input
 		continueInput.Prompt = usageLimitContinuePrompt
@@ -1258,49 +1531,144 @@ func (agentRunService *AgentRunService) waitForUsageLimitReset(agentRun *queuedA
 	agentRunService.appLogger.Warn().
 		Str("agent_session_uuid", agentRun.input.AgentSessionUuid).
 		Str("agent_kind", string(agentRun.input.AgentKind)).
-		Time("continues_at", agentRun.notBefore).
-		Str("limit_message", usageLimitError.LimitMessage).
+		Str("usage_window", string(reachedUsage.UsageWindow)).
+		Float64("used_percent", reachedUsage.UsedPercent).
+		Time("continues_at", continuesAt).
+		Str("limit_message", limitMessage).
 		Msg("agent reached its usage limit")
+
+	continuesAtText := continuesAt.Local().Format(usageLimitResetTimeLayout)
+	usageStopMessage := fmt.Sprintf(usageLimitReachedMessageFormat, continuesAtText)
+
+	if reachedUsage.UsedPercent < 100 {
+		usageStopMessage = fmt.Sprintf(
+			usageStopMessageFormat,
+			reachedUsage.UsedPercent,
+			reachedUsage.UsageWindow,
+			continuesAtText,
+		)
+	}
 
 	agentRunService.postAgentActivityOrLogFailure(agentRun.input.AgentKind, agentRun.input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
 		Type: infra.ResponseLinearAgentActivityTypeEnum,
-		Body: fmt.Sprintf(usageLimitReachedMessageFormat, agentRun.notBefore.Local().Format(usageLimitResetTimeLayout)),
+		Body: usageStopMessage,
 	})
 }
 
-// issueBelongsToOtherAgent returns true when the main session of the issue is a session of the other agent.
-func (agentRunService *AgentRunService) issueBelongsToOtherAgent(input *StartAgentRunInput) bool {
+// passUnfinishedWork adds the messages of the ended runs and the handoff of their agent to the stored run of the session that took over the issue, and does nothing when it has no run.
+func (agentRunService *AgentRunService) passUnfinishedWork(endedAgentRuns []*queuedAgentRun, newAgentSession *agentSessionModel.AgentSession) error {
+	databaseCtx, cancelDatabaseCalls := context.WithTimeout(context.WithoutCancel(agentRunService.runContext), databaseCallTimeout)
+	defer cancelDatabaseCalls()
+
+	pendingAgentRuns, err := agentRunService.pendingAgentRunReadRepo.ListPendingAgentRuns(databaseCtx)
+	if err != nil {
+		return fmt.Errorf("read the stored agent runs: %w", err)
+	}
+
+	unfinishedMessages := []string{}
+
+	var newPendingAgentRun *pendingAgentRunModel.PendingAgentRun
+
+	for _, pendingAgentRun := range pendingAgentRuns {
+		runIsEnded := slices.ContainsFunc(endedAgentRuns, func(endedAgentRun *queuedAgentRun) bool {
+			return endedAgentRun.pendingAgentRunUuid == pendingAgentRun.Uuid
+		})
+
+		// The stored prompt is the message of the person, also when the run continued with another prompt.
+		if runIsEnded {
+			unfinishedMessages = append(unfinishedMessages, pendingAgentRun.Prompt)
+		}
+
+		if newPendingAgentRun == nil && pendingAgentRun.AgentSessionUuid == newAgentSession.Uuid {
+			newPendingAgentRun = &pendingAgentRun
+		}
+	}
+
+	if newPendingAgentRun == nil || len(unfinishedMessages) == 0 {
+		return nil
+	}
+
+	unfinishedWorkPrompt := fmt.Sprintf(
+		unfinishedMessagesPromptFormat,
+		endedAgentRuns[0].input.AgentKind,
+		strings.Join(unfinishedMessages, "\n\n"),
+	)
+
+	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(databaseCtx, newAgentSession.IssueUuid)
+	if err != nil {
+		return fmt.Errorf("read the issue: %w", err)
+	}
+
+	// A handoff from before the new session is in its prompt already.
+	passesHandoff := issue.HandoffDocument != nil &&
+		issue.HandoffAgentKind != nil &&
+		*issue.HandoffAgentKind == endedAgentRuns[0].input.AgentKind &&
+		!strings.Contains(newPendingAgentRun.Prompt, *issue.HandoffDocument)
+
+	if passesHandoff {
+		unfinishedWorkPrompt += fmt.Sprintf(unfinishedWorkHandoffPromptFormat, *issue.HandoffDocument)
+	}
+
+	err = agentRunService.pendingAgentRunWriteRepo.SetPendingAgentRunPrompt(databaseCtx, newPendingAgentRun.Uuid, newPendingAgentRun.Prompt+unfinishedWorkPrompt)
+	if err != nil {
+		return fmt.Errorf("store the unfinished work: %w", err)
+	}
+
+	agentRunService.agentRunQueueMutex.Lock()
+
+	for _, waitingAgentRun := range agentRunService.queuedAgentRunsByIssueUuid[newAgentSession.IssueUuid] {
+		if waitingAgentRun.pendingAgentRunUuid == newPendingAgentRun.Uuid {
+			inputWithUnfinishedWork := *waitingAgentRun.input
+			inputWithUnfinishedWork.Prompt += unfinishedWorkPrompt
+			waitingAgentRun.input = &inputWithUnfinishedWork
+		}
+	}
+
+	agentRunService.agentRunQueueMutex.Unlock()
+
+	// The handoff is used once.
+	if passesHandoff {
+		if err := agentRunService.issueWriteRepo.ClearIssueHandoff(databaseCtx, issue.Uuid); err != nil {
+			return fmt.Errorf("clear the used handoff: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// findOtherMainAgentSession returns the main session of the issue when it is a session of the other agent, and else nil.
+func (agentRunService *AgentRunService) findOtherMainAgentSession(input *StartAgentRunInput) *agentSessionModel.AgentSession {
 	readCtx, cancelRead := context.WithTimeout(agentRunService.runContext, databaseCallTimeout)
 	defer cancelRead()
 
 	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(readCtx, input.IssueUuid)
 	if err != nil || issue == nil || issue.MainAgentSessionUuid == nil {
-		return false
+		return nil
 	}
 
 	mainAgentSession, err := agentRunService.agentSessionReadRepo.GetAgentSessionByUuid(readCtx, *issue.MainAgentSessionUuid)
-	if err != nil || mainAgentSession == nil {
-		return false
+	if err != nil || mainAgentSession == nil || mainAgentSession.AgentKind == input.AgentKind {
+		return nil
 	}
 
-	return mainAgentSession.AgentKind != input.AgentKind
+	return mainAgentSession
 }
 
 // writeUsageHandoff asks the agent for a handoff, and stores it on the issue for the other agent.
-func (agentRunService *AgentRunService) writeUsageHandoff(input *StartAgentRunInput, agentUsage *infra.AgentUsage) {
+func (agentRunService *AgentRunService) writeUsageHandoff(ctx context.Context, input *StartAgentRunInput, agentUsage *infra.AgentUsage) {
 	agentRunService.postAgentActivityOrLogFailure(input.AgentKind, input.LinearAgentSessionUuid, &infra.LinearAgentActivityContent{
 		Type: infra.ThoughtLinearAgentActivityTypeEnum,
 		Body: fmt.Sprintf(usageHandoffStartedMessageFormat, agentUsage.UsedPercent),
 	})
 
-	handoffCtx, cancelHandoff := context.WithTimeout(agentRunService.runContext, agentRunService.agentRunTimeout)
+	handoffCtx, cancelHandoff := context.WithTimeout(ctx, agentRunService.agentRunTimeout)
 	defer cancelHandoff()
 
 	handoffInput := *input
 	handoffInput.Prompt = usageHandoffPrompt
 	handoffInput.ResumeCliSession = true
 
-	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &handoffInput, false)
+	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &handoffInput, false, nil)
 	if err == nil {
 		err = agentRunService.issueWriteRepo.SetIssueHandoff(
 			handoffCtx,
@@ -1349,7 +1717,7 @@ func (agentRunService *AgentRunService) handOffToFreshCliSession(input *StartAge
 	handoffInput.Prompt = contextHandoffPrompt
 	handoffInput.ResumeCliSession = true
 
-	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &handoffInput, false)
+	handoffResult, err := agentRunService.executeAgentRun(handoffCtx, &handoffInput, false, nil)
 	if err != nil {
 		agentRunService.failContextHandoff(input, fullAgentRunResult.CliSessionId, fmt.Errorf("write the handoff: %w", err))
 		return
@@ -1359,7 +1727,7 @@ func (agentRunService *AgentRunService) handOffToFreshCliSession(input *StartAge
 	freshCliSessionInput.Prompt = fmt.Sprintf(freshCliSessionPromptFormat, handoffResult.FinalMessage)
 	freshCliSessionInput.ResumeCliSession = false
 
-	freshCliSessionResult, err := agentRunService.executeAgentRun(handoffCtx, &freshCliSessionInput, false)
+	freshCliSessionResult, err := agentRunService.executeAgentRun(handoffCtx, &freshCliSessionInput, false, nil)
 	if err != nil {
 		agentRunService.failContextHandoff(input, fullAgentRunResult.CliSessionId, fmt.Errorf("start the fresh session: %w", err))
 		return
@@ -1406,8 +1774,8 @@ func (agentRunService *AgentRunService) failContextHandoff(input *StartAgentRunI
 	})
 }
 
-// executeAgentRun prepares the worktree of the issue and runs the agent in it.
-func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Context, input *StartAgentRunInput, agentStepsArePosted bool) (*infra.AgentRunResult, error) {
+// executeAgentRun prepares the worktree of the issue and runs the agent in it. usageReported may be nil.
+func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Context, input *StartAgentRunInput, agentStepsArePosted bool, usageReported func(windowUsages []infra.AgentUsage)) (*infra.AgentRunResult, error) {
 	issue, err := agentRunService.issueReadRepo.GetIssueByUuid(agentRunCtx, input.IssueUuid)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue: %w", err)
@@ -1586,6 +1954,7 @@ func (agentRunService *AgentRunService) executeAgentRun(agentRunCtx context.Cont
 			githubLogin.botIdentity.Login,
 		),
 		AgentEnvironment: githubLogin.agentEnvironment(),
+		UsageReported:    usageReported,
 		AgentStepTaken: func(agentStep *infra.AgentStep) {
 			if !agentStepsArePosted {
 				return

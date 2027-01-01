@@ -218,14 +218,14 @@ func TestRunAgent_Success_WhenCodexLogHoldsContextSize(t *testing.T) {
 }
 
 func TestRunAgent_Success_WhenClaudeReportsUsage(t *testing.T) {
-	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797078600,"unifiedWindows":{"five_hour":{"utilization":0.69,"resetsAt":1797078600,"status":"allowed"},"seven_day":{"utilization":0.43,"resetsAt":1797231600,"status":"allowed"}}}}
+	agentUsage := runFakeAgentForUsage(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797078600,"unifiedWindows":{"five_hour":{"utilization":0.69,"resetsAt":1797078600,"status":"allowed"},"seven_day":{"utilization":0.43,"resetsAt":1797231600,"status":"allowed"}}}}
 {"type":"result","is_error":false,"result":"Done."}
 `)
 
-	require.NotNil(t, agentRunResult.Usage)
-	assert.Equal(t, infra.FiveHourAgentUsageWindowEnum, agentRunResult.Usage.UsageWindow)
-	assert.InDelta(t, 69, agentRunResult.Usage.UsedPercent, 0.001)
-	assert.Equal(t, time.Unix(1797078600, 0), agentRunResult.Usage.ResetsAt)
+	require.NotNil(t, agentUsage)
+	assert.Equal(t, infra.FiveHourAgentUsageWindowEnum, agentUsage.UsageWindow)
+	assert.InDelta(t, 69, agentUsage.UsedPercent, 0.001)
+	assert.Equal(t, time.Unix(1797078600, 0), agentUsage.ResetsAt)
 }
 
 func TestRunAgent_Success_WhenClaudeReportsOtherFullestWindow(t *testing.T) {
@@ -249,14 +249,14 @@ func TestRunAgent_Success_WhenClaudeReportsOtherFullestWindow(t *testing.T) {
 
 	for testCaseName, testCase := range testCases {
 		t.Run(testCaseName, func(t *testing.T) {
-			agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1797078600,"status":"allowed"},"`+testCase.windowName+`":{"utilization":0.82,"resetsAt":1797231600,"status":"allowed"}}}}
+			agentUsage := runFakeAgentForUsage(t, agentSessionModel.ClaudeAgentKindEnum, `{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1797078600,"status":"allowed"},"`+testCase.windowName+`":{"utilization":0.82,"resetsAt":1797231600,"status":"allowed"}}}}
 {"type":"result","is_error":false,"result":"Done."}
 `)
 
-			require.NotNil(t, agentRunResult.Usage)
-			assert.Equal(t, testCase.expectedUsageWindow, agentRunResult.Usage.UsageWindow)
-			assert.InDelta(t, 82, agentRunResult.Usage.UsedPercent, 0.001)
-			assert.Equal(t, time.Unix(1797231600, 0), agentRunResult.Usage.ResetsAt)
+			require.NotNil(t, agentUsage)
+			assert.Equal(t, testCase.expectedUsageWindow, agentUsage.UsageWindow)
+			assert.InDelta(t, 82, agentUsage.UsedPercent, 0.001)
+			assert.Equal(t, time.Unix(1797231600, 0), agentUsage.ResetsAt)
 		})
 	}
 }
@@ -265,7 +265,7 @@ func TestRunAgent_Success_WhenWeeklyWindowOfCodexIsFullest(t *testing.T) {
 	writeTestCodexLog(t, "codex-thread-1", `{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":10.0,"window_minutes":300,"resets_at":1796684258},"secondary":{"used_percent":62.0,"window_minutes":10080,"resets_at":1796901522}}}}
 `)
 
-	agentRunResult, _ := runFakeAgentForSteps(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
+	agentUsage := runFakeAgentForUsage(t, agentSessionModel.CodexAgentKindEnum, `{"type":"thread.started","thread_id":"codex-thread-1"}
 {"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}
 `)
 
@@ -273,7 +273,76 @@ func TestRunAgent_Success_WhenWeeklyWindowOfCodexIsFullest(t *testing.T) {
 		UsageWindow: infra.WeeklyAgentUsageWindowEnum,
 		UsedPercent: 62,
 		ResetsAt:    time.Unix(1796901522, 0),
-	}, agentRunResult.Usage)
+	}, agentUsage)
+}
+
+func TestRunAgent_Failure_WhenCodexIsStoppedAtUsageReport(t *testing.T) {
+	writeTestCodexLog(t, "codex-thread-1", "")
+
+	codexLogPaths, err := filepath.Glob(filepath.Join(os.Getenv("CODEX_HOME"), "sessions", "*", "*", "*", "*.jsonl"))
+	require.NoError(t, err)
+	require.Len(t, codexLogPaths, 1)
+
+	fakeCliPath := writeFakeCli(t, `echo '{"type":"thread.started","thread_id":"codex-thread-1"}'
+echo '{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","primary":{"used_percent":96.0,"window_minutes":300,"resets_at":1796684258},"secondary":{"used_percent":62.0,"window_minutes":10080,"resets_at":1796901522}}}}' >> '`+codexLogPaths[0]+`'
+echo '{"type":"item.started","item":{"type":"command_execution","command":"go test ./..."}}'
+sleep 30`)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+
+	reportedWindowUsages := [][]infra.AgentUsage{}
+	startedAt := time.Now()
+
+	_, err = infra.NewAgentCliClient(fakeCliPath, fakeCliPath).RunAgent(runCtx, &infra.AgentRunRequest{
+		AgentKind:         agentSessionModel.CodexAgentKindEnum,
+		WorkingDirectory:  t.TempDir(),
+		Prompt:            "Fix the bug.",
+		CliSessionStarted: func(cliSessionId string) {},
+		UsageReported: func(windowUsages []infra.AgentUsage) {
+			reportedWindowUsages = append(reportedWindowUsages, windowUsages)
+			cancelRun()
+		},
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(startedAt), 15*time.Second)
+	assert.Equal(t, [][]infra.AgentUsage{
+		{
+			{
+				UsageWindow: infra.FiveHourAgentUsageWindowEnum,
+				UsedPercent: 96,
+				ResetsAt:    time.Unix(1796684258, 0),
+			},
+			{
+				UsageWindow: infra.WeeklyAgentUsageWindowEnum,
+				UsedPercent: 62,
+				ResetsAt:    time.Unix(1796901522, 0),
+			},
+		},
+	}, reportedWindowUsages)
+}
+
+func TestRunAgent_Success_WhenContinuedCodexLogHoldsOldUsage(t *testing.T) {
+	writeTestCodexLog(t, "codex-thread-1", `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":41000,"output_tokens":200}},"rate_limits":{"limit_id":"codex","primary":{"used_percent":96.0,"window_minutes":300,"resets_at":1796684258},"secondary":null}}}
+`)
+
+	fakeCliPath := writeFakeCli(t, `echo '{"type":"thread.started","thread_id":"codex-thread-1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Done.","phase":"final_answer"}}'`)
+
+	agentRunResult, err := infra.NewAgentCliClient(fakeCliPath, fakeCliPath).RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:          agentSessionModel.CodexAgentKindEnum,
+		ResumeCliSessionId: "codex-thread-1",
+		WorkingDirectory:   t.TempDir(),
+		Prompt:             "Continue.",
+		CliSessionStarted:  func(cliSessionId string) {},
+		UsageReported: func(windowUsages []infra.AgentUsage) {
+			assert.Fail(t, "the old usage was reported")
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 41200, agentRunResult.ContextTokens)
 }
 
 func TestRunAgent_Failure_WhenClaudeReachesUsageLimit(t *testing.T) {
@@ -352,6 +421,31 @@ func runFakeAgentForSteps(t *testing.T, agentKind agentSessionModel.AgentKindEnu
 	require.NoError(t, err)
 
 	return agentRunResult, agentSteps
+}
+
+// runFakeAgentForUsage returns the fullest usage of the last report of the run.
+func runFakeAgentForUsage(t *testing.T, agentKind agentSessionModel.AgentKindEnum, agentOutputLines string) *infra.AgentUsage {
+	t.Helper()
+
+	agentOutputPath := filepath.Join(t.TempDir(), "agent-output.jsonl")
+	require.NoError(t, os.WriteFile(agentOutputPath, []byte(agentOutputLines), 0o600))
+
+	fakeCliPath := writeFakeCli(t, "cat '"+agentOutputPath+"'")
+
+	var fullestUsage *infra.AgentUsage
+
+	_, err := infra.NewAgentCliClient(fakeCliPath, fakeCliPath).RunAgent(context.Background(), &infra.AgentRunRequest{
+		AgentKind:         agentKind,
+		WorkingDirectory:  t.TempDir(),
+		Prompt:            "Fix the bug.",
+		CliSessionStarted: func(cliSessionId string) {},
+		UsageReported: func(windowUsages []infra.AgentUsage) {
+			fullestUsage = infra.FindFullestAgentUsage(windowUsages)
+		},
+	})
+	require.NoError(t, err)
+
+	return fullestUsage
 }
 
 // runFakeAgentFromOutput prints agentOutputLines as the CLI output, and then runs exitCommand.

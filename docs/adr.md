@@ -1892,3 +1892,53 @@
   - Codex reports the length of each window in minutes.
   - When the period is not known, the menu shows only the word "usage".
   - The bridge does not store the period. After a restart, a run that waits for a usage limit shows no period.
+
+## ADR-196: The other agent takes over an issue from an agent that waits for its usage limit
+
+- Date: 2027-01-01
+- Status: accepted
+- Scope: `services/agent_run/`, `repos/pending_agent_run/`.
+- Decision: A run that waits for a usage limit ends when the other agent takes over its issue. The other agent takes over when its session is the main session and its run is in the queue.
+- Why: The person delegates the issue so that the work continues before the limit resets. A waiting agent does not use the worktree, so the other agent can start safely.
+- Effect:
+  - The other agent starts at once. An agent that works still keeps the worktree until its run ends or reaches its limit.
+  - The queued runs of the first agent on the issue end too.
+  - The bridge adds the unfinished messages of the first agent to the prompt of the other agent. Without them, the other agent knows only the issue.
+  - When the run of the other agent is blocked by issues, the first agent waits until its limit resets. Then it ends, and the blocked run gets the messages.
+  - At a start, the bridge builds the complete queue of each issue before a run starts. So a takeover from before the restart also works.
+  - A message in a session that is not the main session does not take over the issue. It waits in the queue.
+  - This changes ADR-038 and ADR-074, in which the waiting run ended only after the reset.
+
+## ADR-197: A new message retries a run that waits for its usage limit
+
+- Date: 2027-01-01
+- Status: accepted
+- Scope: `services/agent_run/`, `services/linear_webhook/`.
+- Decision: A run that waits for its usage limit tries again at once when its agent gets a new message on the issue. An assignment of the issue to the same agent does the same.
+- Why: The person can switch the account of the agent, and the limit then no longer applies. The bridge cannot see this switch. A new message shows that the person wants the work to continue now.
+- Effect:
+  - The waiting run continues its CLI session first. The new message runs after it.
+  - When the limit still applies, the run waits again, and the bridge posts the new reset time. One message causes one retry.
+  - Pull request comments are messages too, so they also cause a retry.
+  - An assignment starts no second run. The bridge answers in the new session that the agent tries again in its other session.
+  - A message that came while the agent worked causes no retry.
+  - This changes ADR-074, in which new messages waited until the reset. It also changes the reply of ADR-194 for a run that waits for its usage limit.
+
+## ADR-198: An agent stops before its usage limit and uses the rest for a handoff
+
+- Date: 2027-01-01
+- Status: accepted
+- Scope: `infra/agent_cli_client.go`, `services/agent_run/`.
+- Decision: An agent stops at 95% of its 5-hour limit or at 99% of its weekly limit, also in the middle of a run. It then writes a handoff, and continues its work only after the reset.
+- Why: At the limit, the CLI refuses every request, so the agent cannot write a handoff there. The last part of the usage is kept for the handoff. 5% of a week is many hours of work, so the weekly stop is later.
+- Effect:
+  - The bridge reads the usage while the agent works. Claude reports it in its output. Codex writes it to its session log, and the bridge reads the new lines of this log after each output line.
+  - When both windows are at their stop, the agent waits for the later reset.
+  - A new run of an agent at its stop waits for the reset before it starts. A new message retries it, as in ADR-197. A retry also lets the other new runs of the agent start, until the next usage report.
+  - One run writes one handoff for each limit period. A retry that is still at the stop writes no second handoff.
+  - An agent that finishes its work at the stop also writes the handoff. A full context then waits for the next run.
+  - When the usage jumps to 100% between two reports, the agent cannot write a handoff. The other agent then still gets the unfinished messages of ADR-196.
+  - When the other agent takes over, the bridge adds a handoff that its prompt does not hold yet.
+  - The bridge keeps the last usage in memory. After a restart, the first run of an agent starts, and stops at its first usage report.
+  - A limit with an unknown period has no stop, so the agent works until that limit.
+  - This changes ADR-038, in which the agent wrote the handoff only after a run ended.

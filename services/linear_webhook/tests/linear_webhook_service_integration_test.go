@@ -242,6 +242,25 @@ func TestRegisterAgentSession_Success_WhenAssignedIssueAlreadyHasRunOfAgent(t *t
 	assert.Equal(t, "I already work on this issue in my other session. I continue there.", postedActivities[1].ActivityContent.Body)
 }
 
+func TestRegisterAgentSession_Success_WhenAssignmentRetriesWaitingRun(t *testing.T) {
+	linearWebhookService, _, fakeLinearClient, fakeAgentRunService := newLinearWebhookTestService(t)
+	ctx := context.Background()
+
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, newRegisterAgentSessionInput("delivery-1", agentSessionModel.ClaudeAgentKindEnum, "linear-session-1", "linear-issue-1")))
+	fakeAgentRunService.AgentKindsWithIssueRun = map[agentSessionModel.AgentKindEnum]bool{agentSessionModel.ClaudeAgentKindEnum: true}
+	fakeAgentRunService.UsageLimitedRunIsRetried = true
+
+	assignmentInput := newRegisterAgentSessionInput("delivery-2", agentSessionModel.ClaudeAgentKindEnum, "linear-session-2", "linear-issue-1")
+	assignmentInput.StartedByAssignment = true
+	require.NoError(t, linearWebhookService.RegisterAgentSession(ctx, assignmentInput))
+
+	postedActivities := fakeLinearClient.PostedActivities()
+	require.Len(t, postedActivities, 2)
+	assert.Equal(t, "linear-session-2", postedActivities[1].LinearAgentSessionUuid)
+	assert.Equal(t, "My other session on this issue waits for my usage limit. I try again there now.", postedActivities[1].ActivityContent.Body)
+	assert.Len(t, fakeAgentRunService.StartedRuns(), 1)
+}
+
 func TestRegisterAgentSession_Success_WhenMentionedIssueAlreadyHasRunOfAgent(t *testing.T) {
 	linearWebhookService, _, _, fakeAgentRunService := newLinearWebhookTestService(t)
 	ctx := context.Background()

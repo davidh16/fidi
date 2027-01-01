@@ -13,6 +13,7 @@ type PendingAgentRunWriteRepoInterface interface {
 	CreatePendingAgentRun(ctx context.Context, pendingAgentRun *pendingAgentRunModel.PendingAgentRun) error
 	SetPendingAgentRunStarted(ctx context.Context, pendingAgentRunUuid string, startedAt time.Time) error
 	SetPendingAgentRunNotBefore(ctx context.Context, pendingAgentRunUuid string, notBefore time.Time) error
+	SetPendingAgentRunPrompt(ctx context.Context, pendingAgentRunUuid string, prompt string) error
 	DeletePendingAgentRun(ctx context.Context, pendingAgentRunUuid string) error
 	SetPendingAgentRunUnblocked(ctx context.Context, pendingAgentRunUuid string) (bool, error)
 	DeleteBlockedPendingAgentRunsByAgentSessionUuid(ctx context.Context, agentSessionUuid string) (int64, error)
@@ -45,6 +46,13 @@ func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) SetPendingAgentRunNotB
 		Model(&pendingAgentRunModel.PendingAgentRun{}).
 		Where("uuid = ?", pendingAgentRunUuid).
 		Update("not_before", notBefore).Error
+}
+
+func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) SetPendingAgentRunPrompt(ctx context.Context, pendingAgentRunUuid string, prompt string) error {
+	return pendingAgentRunWriteRepo.database.WithContext(ctx).
+		Model(&pendingAgentRunModel.PendingAgentRun{}).
+		Where("uuid = ?", pendingAgentRunUuid).
+		Update("prompt", prompt).Error
 }
 
 func (pendingAgentRunWriteRepo *PendingAgentRunWriteRepo) DeletePendingAgentRun(ctx context.Context, pendingAgentRunUuid string) error {

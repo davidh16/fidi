@@ -21,10 +21,14 @@ type FakeAgentCliClient struct {
 	FinalMessage  string
 	AgentSteps    []*infra.AgentStep
 	ContextTokens int
-	Usage         *infra.AgentUsage
+	// UsageReportsByRun holds the usage that each run reports at its start, in the order of the runs.
+	UsageReportsByRun [][]infra.AgentUsage
+	// FinishesAfterUsageStop lets a run finish that the bridge stops at its usage report.
+	FinishesAfterUsageStop bool
 	// FirstRunErr fails only the first run.
-	FirstRunErr error
-	runCount    atomic.Int32
+	FirstRunErr     error
+	runCount        atomic.Int32
+	startedRunCount atomic.Int32
 	// newCliSessionCount numbers the new CLI sessions: cli-session-1, cli-session-2, and so on.
 	newCliSessionCount atomic.Int32
 }
@@ -35,8 +39,18 @@ func (fakeAgentCli *FakeAgentCliClient) RunAgent(ctx context.Context, agentRunRe
 		cliSessionId = fmt.Sprintf("cli-session-%d", fakeAgentCli.newCliSessionCount.Add(1))
 	}
 
+	startedRunIndex := int(fakeAgentCli.startedRunCount.Add(1)) - 1
+
 	agentRunRequest.CliSessionStarted(cliSessionId)
 	fakeAgentCli.AgentRunRequests <- *agentRunRequest
+
+	if startedRunIndex < len(fakeAgentCli.UsageReportsByRun) && agentRunRequest.UsageReported != nil {
+		agentRunRequest.UsageReported(fakeAgentCli.UsageReportsByRun[startedRunIndex])
+
+		if ctx.Err() != nil && !fakeAgentCli.FinishesAfterUsageStop {
+			return nil, ctx.Err()
+		}
+	}
 
 	for _, agentStep := range fakeAgentCli.AgentSteps {
 		agentRunRequest.AgentStepTaken(agentStep)
@@ -71,7 +85,6 @@ func (fakeAgentCli *FakeAgentCliClient) RunAgent(ctx context.Context, agentRunRe
 		CliSessionId:  cliSessionId,
 		FinalMessage:  finalMessage,
 		ContextTokens: fakeAgentCli.ContextTokens,
-		Usage:         fakeAgentCli.Usage,
 	}, nil
 }
 

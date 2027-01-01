@@ -177,12 +177,13 @@ Each issue has its own git worktree and its own branch. The branch name is the i
 A handoff is a document that the agent writes about its work. It holds the goal, the done work, the open work, the decisions and the important files. Fidi uses a handoff in three cases.
 
 - **Full context:** after each run, Fidi reads the context size of the CLI session. At the context handoff limit, the agent writes a handoff. Fidi then starts a fresh CLI session from the handoff. The Linear agent session stays the same.
-- **Near the usage limit:** when a run ends at 95% or more of the usage limit, the agent writes a handoff. Fidi posts it in Linear. When you then delegate the issue to the other agent, the other agent starts from the handoff.
+- **Near the usage limit:** at 95% of its 5-hour limit or 99% of its weekly limit, an agent stops its work and writes a handoff. Fidi posts it in Linear. When you then delegate the issue to the other agent, the other agent starts from the handoff.
 - **Move to another computer:** see [Several computers](#several-computers).
 
 ### Usage limits, restarts and stops
 
-- **Usage limit:** when a run stops at the usage limit, Fidi posts the reset time in Linear. One minute after the reset, the agent continues. When the reset time is not known, the agent continues after 30 minutes. When you delegated the issue to the other agent in the meantime, the first agent does not continue.
+- **Usage limit:** an agent stops at 95% of its 5-hour limit or 99% of its weekly limit, also in the middle of a run. New runs of the agent wait too. Fidi posts the reset time in Linear. One minute after the reset, the agent continues. When the reset time is not known, the agent continues after 30 minutes. When you delegate the issue to the other agent in the meantime, the first agent does not continue. The other agent starts at once, and it also gets the messages that the first agent did not finish.
+- **Try again before the reset:** when you write to an agent that waits for its usage limit, or assign the issue to it again, it tries again at once. Use this after you switch the account of the agent. When the limit still applies, the agent waits again.
 - **Restart:** Fidi stores each run until it ends. When Fidi stops, it tells each interrupted agent session in Linear. At the next start, the agents check their worktrees and continue.
 - **Stop:** when you stop the agent session in Linear, Fidi stops the run of that session. It also removes the waiting messages of that session. The worktree and the CLI session stay, so a new message continues the work.
 
